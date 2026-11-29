@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# oc-herdr: drive opencode children through herdr-core from one session.
+#
+# The API surface for a parent opencode session: spawn, steer, wait, read,
+# kill. Fleet state lives in herdr-core labels (oc.fleet, oc.gen, oc.lane,
+# oc.worktree) — this script is stateless. Children are herdr templates
+# (oc-*) whose command runs opencode interactively, per hc's own rule that
+# agents stay watchable instead of one-shot.
+#
+# Generation guard: every child is labeled oc.gen = parent's gen + 1. spawn
+# refuses when the calling terminal's oc.gen has reached --gen-cap (default
+# 2), so "one session spawns more" cannot recurse forever.
+
+set -euo pipefail
+
+PROG="oc-herdr"
+OC_PREFIX="oc"
+DEFAULT_LANE="oc-coder"
+DEFAULT_GEN_CAP=2
+TREE_ROOT="${OC_HERDR_TREES:-$HOME/.worktrees}"
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not on PATH"; }
+
+usage() {
+  cat <<'EOF'
+usage: oc-herdr <command> [options]
+
+  doctor                       hc, core server, opencode, oc-* templates
+  spawn [opts] -- TASK...      start a lane child (herdr template + opencode)
+  send NAME MSG...             steer a running child
+  wait [NAME|--children all|any] [--timeout S]
+  read NAME [--lines N]        print screen/history
+  ls [--all] [--json]          this fleet's children (oc.* labels)
+  get NAME                     one child's full record
+  kill NAME                    end a child (its children end with it)
+  rm NAME                      forget a finished child
+  report MSG...                child-side: report to the parent terminal
+  gen                          print this terminal's oc.gen (0 = top)
+
+spawn options:
+  --lane NAME     herdr template (default oc-coder)
+  --name NAME     default: oc<gen>-<lane>-<seq>
+  --cwd DIR       working directory
+  --on MACHINE    run on another machine (hc machine ls)
+  --parent ID     bind the child to this terminal (default: auto when
+                  spawned from a herdr terminal; none from plain shells)
+  --worktree      git worktree under $OC_HERDR_TREES/<repo>/<name> as cwd
+  --outlive       keep running when the parent session ends
+  --label K=V     extra hc labels (repeatable)
+  --gen-cap N     refuse spawning at this depth (default 2)
+  --json          print the spawn record
+EOF
+}
+
+# hc get JSON for one terminal, or "{}" when absent.
+terminal_json() {
+  local id="$1"
+  hc get "$id" --json 2>/dev/null || printf '{}'
+}
+
+# This terminal's oc.gen label; 0 when unset (a top-level session or a
+# shell outside herdr).
+own_gen() {
+  local id="${HC_TERMINAL_ID:-}"
+  [[ -n "$id" ]] || { printf 0; return; }
+  local labels
+  labels="$(terminal_json "$id" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("labels",{}).get("oc.gen","0"))' 2>/dev/null || printf 0)"
+  printf '%s' "${labels:-0}"
+}
+
+next_name() {
+  local gen="$1" lane="$2" n=1
+  local live
+  live="$(hc ls --json | python3 -c 'import json,sys; print(" ".join(t.get("name","") for t in json.load(sys.stdin).get("terminals",[])))')"
+  while printf '%s' "$live" | tr ' ' '\n' | grep -qx "${OC_PREFIX}${gen}-${lane}-${n}"; do
+    n=$((n + 1))
+  done
+  printf '%s%s-%s-%s' "$OC_PREFIX" "$gen" "$lane" "$n"
+}
+
+cmd_report() {
+  [[ -n "${HC_TERMINAL_ID:-}" ]] || die "report: HC_TERMINAL_ID unset — am I running inside a herdr terminal?"
+  local parent
+  parent="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("parent") or "")')" || parent=""
+  if [[ -z "$parent" ]]; then
+    printf '%s\n' "report: no parent terminal to receive it — write findings to a file instead" >&2
+    exit 3
+  fi
+  hc send "$parent" "$*"
+}
+
+cmd_gen() { own_gen; }
+
+cmd_doctor() {
+  local rc=0
+  need hc || rc=1
+  need opencode || rc=1
+  hc server status >/dev/null 2>&1 || { echo "core: DOWN (hc server start)"; rc=1; }
+  local t missing="" installed
+  installed="$(hc templates --json 2>/dev/null | python3 -c 'import json,sys; print(" ".join(t["name"] for t in json.load(sys.stdin).get("templates",[])))' 2>/dev/null || true)"
+  for t in oc-coder oc-mechanic oc-reviewer oc-orchestrator; do
+    printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "$t" || missing="$missing $t"
+  done
+  if [[ -n "$missing" ]]; then
+    echo "templates missing:$missing (run bin/install-herdr.sh)"
+    rc=1
+  fi
+  [[ $rc -eq 0 ]] && echo "oc-herdr: ok (core $(hc server status 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version","?"))' 2>/dev/null || echo '?'))"
+  return "$rc"
+}
+
+make_worktree() {
+  local name="$1" repo repo_name
+  repo="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)" || die "--worktree: not inside a git repo"
+  repo_name="$(basename "$repo")"
+  local wt="$TREE_ROOT/$repo_name/$name"
+  [[ -e "$wt" ]] && die "worktree exists: $wt"
+  mkdir -p "$TREE_ROOT/$repo_name"
+  git -C "$repo" worktree add "$wt" -b "herdr/$name" >/dev/null || die "git worktree add failed"
+  printf '%s' "$wt"
+}
+
+cmd_spawn() {
+  local lane="$DEFAULT_LANE" name="" cwd="" on="" worktree=0 outlive=0
+  local gen_cap="$DEFAULT_GEN_CAP" json=0 parent=""
+  local -a labels=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --lane) lane="$2"; shift 2 ;;
+      --name) name="$2"; shift 2 ;;
+      --cwd) cwd="$2"; shift 2 ;;
+      --on) on="$2"; shift 2 ;;
+      --worktree) worktree=1; shift ;;
+      --outlive) outlive=1; shift ;;
+      --label) labels+=("$2"); shift 2 ;;
+      --gen-cap) gen_cap="$2"; shift 2 ;;
+      --parent) parent="$2"; shift 2 ;;
+      --json) json=1; shift ;;
+      --) shift; break ;;
+      *) die "spawn: unknown option $1 (put the task after --)" ;;
+    esac
+  done
+  [[ $# -gt 0 ]] || die "spawn: empty task (usage: spawn [opts] -- TASK...)"
+
+  local gen
+  gen="$(own_gen)"
+  if (( gen >= gen_cap )); then
+    printf 'spawn: refused: generation %s reached cap %s — children of children stop here\n' "$gen" "$gen_cap" >&2
+    exit 3
+  fi
+
+  need hc
+  local installed
+  installed="$(hc templates --json 2>/dev/null | python3 -c 'import json,sys; print(" ".join(t["name"] for t in json.load(sys.stdin).get("templates",[])))' 2>/dev/null || true)"
+  printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "$lane" || die "spawn: template '$lane' not installed (hc templates; bin/install-herdr.sh)"
+
+  [[ -n "$name" ]] || name="$(next_name "$gen" "$lane")"
+  # The ls namespace: fleet children are oc<digit>…. hc ls does not expose
+  # labels, so the name prefix is what makes a terminal discoverable.
+  [[ "$name" =~ ^${OC_PREFIX}[0-9] ]] || die "spawn: custom names must start with ${OC_PREFIX}<gen digit> (e.g. ${OC_PREFIX}${gen}-my-task) so 'oc-herdr ls' can see them"
+
+  local wt=""
+  if [[ $worktree -eq 1 ]]; then
+    wt="$(make_worktree "$name")"
+    cwd="$wt"
+  fi
+
+  local -a argv=(run --bg --json --name "$name")
+  local task_full="$*"$'\n\n'"Report when done or stuck: oc-herdr report \"<result or blocker>\". Write long findings to a file and send its path."
+  [[ -n "$cwd" ]] && argv+=(--cwd "$cwd")
+  [[ -n "$on" ]] && argv+=(--on "$on")
+  [[ -n "$parent" ]] && argv+=(--parent "$parent")
+  [[ $outlive -eq 1 ]] && argv+=(--outlive-parent)
+  argv+=("$lane" "$task_full")
+
+  local out rec address
+  out="$(hc "${argv[@]}")"
+  rec="$out"
+  address="$(printf '%s' "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("address",""))')"
+
+  # Label after spawn: fleet membership + lineage. Best effort — a refused
+  # label must not undo a running child.
+  hc label "$address" "oc.fleet=1" "oc.gen=$((gen + 1))" "oc.lane=$lane" >/dev/null 2>&1 || true
+  [[ -n "$wt" ]] && hc label "$address" "oc.worktree=$wt" >/dev/null 2>&1 || true
+  local extra
+  for extra in "${labels[@]+"${labels[@]}"}"; do
+    hc label "$address" "$extra" >/dev/null 2>&1 || true
+  done
+
+  # Programs that never report OSC 7501 status (opencode's TUI among them)
+  # make hc withhold the launch task: first_message.sent stays false with
+  # "never reported its status". Give readiness a short window, then deliver
+  # once ourselves — hc's own documented recovery. Never a blind resend:
+  # the decision reads first_message.sent, and an exited child is an error,
+  # not a retry.
+  local settle="${OC_HERDR_SETTLE:-8}" waited=0 sent="0"
+  while (( waited < settle )); do
+    sleep 1; waited=$((waited + 1))
+    sent="$(hc get "$address" --json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+fm = d.get("first_message") or {}
+if fm.get("sent"): print("1")
+elif d.get("state") != "live": print("exit")
+else: print("0")' 2>/dev/null || printf '0')" || sent="0"
+    [[ "$sent" != "0" ]] && break
+  done
+  if [[ "$sent" == "exit" ]]; then
+    printf 'spawn: %s exited before readiness — check the lane command in the template\n' "$name" >&2
+    exit 4
+  fi
+  if [[ "$sent" != "1" ]]; then
+    hc send "$address" "$task_full" >/dev/null 2>&1 || true
+    sent="fallback"
+  else
+    sent="auto"
+  fi
+
+  if [[ $json -eq 1 ]]; then
+    printf '{"address":"%s","name":"%s","lane":"%s","gen":%s,"worktree":"%s","task_sent":"%s"}\n' \
+      "$address" "$name" "$lane" "$((gen + 1))" "$wt" "$sent"
+  else
+    printf 'spawned %s (%s, gen %s)%s\n' "$name" "$address" "$((gen + 1))" "${wt:+ worktree $wt}"
+  fi
+}
+
+cmd_send() {
+  local name="$1"; shift
+  hc send "$name" "$*"
+}
+
+cmd_wait() {
+  if [[ "${1:-}" == "--children" ]]; then
+    hc wait --children "${2:-all}"
+  else
+    hc wait "$@"
+  fi
+}
+
+cmd_read() {
+  local name="$1"; shift
+  hc read "$name" "$@"
+}
+
+cmd_ls() {
+  local all="" json=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all) all="--all"; shift ;;
+      --json) json=1; shift ;;
+      *) die "ls: unknown option $1" ;;
+    esac
+  done
+  local out
+  out="$(hc ls $all --json)"
+  OC_JSON="$json" FLEET_JSON="$out" OC_PREFIX="$OC_PREFIX" python3 - <<'PY'
+import json, os, subprocess
+doc = json.loads(os.environ["FLEET_JSON"])
+prefix = os.environ["OC_PREFIX"]
+fleet = [t for t in doc.get("terminals", [])
+         if t.get("name", "").startswith(prefix) and t["name"][len(prefix):len(prefix)+1].isdigit()]
+
+def labels_of(t):
+    # hc ls omits labels; enrich from hc get (N+1 is fine for a fleet of tens).
+    try:
+        rec = json.loads(subprocess.run(["hc", "get", t["address"], "--json"],
+                                        capture_output=True, text=True, timeout=10).stdout)
+        return rec.get("labels", {}) or {}
+    except Exception:
+        return {}
+
+if os.environ.get("OC_JSON") == "1":
+    for t in fleet:
+        t["oc_labels"] = labels_of(t)
+    print(json.dumps(fleet, indent=2))
+else:
+    for t in fleet:
+        l = labels_of(t)
+        print(f"{t.get('name','?'):24} {t.get('address','?'):6} gen {l.get('oc.gen','?'):2} "
+              f"{l.get('oc.lane','?'):16} {t.get('state','?'):9} {l.get('oc.worktree','')}")
+PY
+}
+
+cmd_get() {
+  hc get "$1" --json
+}
+
+cmd_kill() {
+  hc kill "$1"
+}
+
+cmd_rm() {
+  hc rm "$1"
+}
+
+case "${1:-}" in
+  "")    usage; exit 0 ;;
+  -h|--help) usage; exit 0 ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  spawn) shift; cmd_spawn "$@" ;;
+  send)  shift; [[ $# -ge 2 ]] || die "send: usage: send NAME MSG..."; name="$1"; shift; cmd_send "$name" "$@" ;;
+  wait)  shift; cmd_wait "$@" ;;
+  read)  shift; [[ $# -ge 1 ]] || die "read: usage: read NAME [--lines N]"; name="$1"; shift; cmd_read "$name" "$@" ;;
+  ls)    shift; cmd_ls "$@" ;;
+  get)   shift; [[ $# -eq 1 ]] || die "get: usage: get NAME"; cmd_get "$1" ;;
+  kill)  shift; [[ $# -eq 1 ]] || die "kill: usage: kill NAME"; cmd_kill "$1" ;;
+  rm)    shift; [[ $# -eq 1 ]] || die "rm: usage: rm NAME"; cmd_rm "$1" ;;
+  report) shift; cmd_report "$@" ;;
+  gen)   cmd_gen ;;
+  *)     die "unknown command '$1' (oc-herdr --help)" ;;
+esac
