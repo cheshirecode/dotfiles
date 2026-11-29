@@ -651,6 +651,32 @@ PY
     fi
   done
 
+  # Rust crates under packages/: discovered by Cargo.toml, not by listing.
+  # oc-herdr's fixture spent a session red-on-main while `cargo build` was
+  # cited as green -- the test target had never compiled anywhere. If the
+  # lane finds no crates it fails as inert.
+  shopt -s nullglob
+  crates=()
+  for cargo_toml in packages/*/Cargo.toml; do
+    crates+=("$(dirname "$cargo_toml")")
+  done
+  shopt -u nullglob
+  if [ ${#crates[@]} -eq 0 ]; then
+    fail "packages lane found no crates -- the lane is inert"
+  else
+    for crate in "${crates[@]}"; do
+      if command -v cargo >/dev/null 2>&1; then
+        if out=$(cd "$REPO_ROOT/$crate" && cargo test --quiet 2>&1); then
+          ok "$crate cargo test"
+        else
+          fail_with_output "$crate cargo test" "$out"
+        fi
+      else
+        say SKIP "$crate cargo test (cargo not installed)"
+      fi
+    done
+  fi
+
   # Shell fixtures for every other skill. ship-hygiene's test_leak_scan.sh sat
   # here unwired while the runner reported green (observed 2026-09-05: 141
   # pass with that fixture red on main). Glob, don't list; loop-engineering

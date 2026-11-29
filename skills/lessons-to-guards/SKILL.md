@@ -130,6 +130,7 @@ right = { file = "manifest/skills.yaml", line_regex = "- name: (.+)$" }
 | hook's `except Exception: return None` turned a `TypeError` into "could not read" | private service | exit-code laundering |
 | `swallow`'s two-line pattern ran one line at a time and never fired | dotfiles | diagnostic-from-wrong-vantage |
 | eight identical dispatches of MCP-vault work to Task lanes that see the MCP server but not its tools; corrective narration repeated seven times without changing the action primitive | dotfiles | diagnostic-from-wrong-vantage (assumed state) |
+| `cargo build` cited as green while the crate's test target had never compiled anywhere — the fixture's raw-string closer (`"#",` for `r#"..."#`) shipped as a silent 18-error desync | dotfiles | diagnostic-from-wrong-vantage (checked the build, claimed the tests); guard = the packages cargo-test lane |
 
 Honest absences: the a11y class found no incidents in non-UI repos (expected —
 absence of the failure mode is a coverage gap, not evidence the class is wrong).

@@ -56,3 +56,6 @@ coverage/
 # Per-clone direnv overlay: machine-local MCP paths and identity. Never
 # tracked; the tracked template is .envrc.example.
 .envrc
+
+# Rust build outputs (packages/oc-herdr)
+target/
