@@ -5,7 +5,13 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 OC="$ROOT/bin/oc-herdr"
-BIN="$(mktemp -d /tmp/opencode/oc-herdr-mock.XXXXXX)"
+# Sandbox paths stay inside mktemp's own pick: /tmp/opencode is a local
+# convention, not a guarantee (CI has no such dir, and the whole fixture
+# went red there because mktemp could not create the template).
+BIN="$(mktemp -d)"
+# opencode stub: doctor's ground check must not depend on the host.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/opencode"
+chmod +x "$BIN/opencode"
 PASS=0; FAIL=0
 
 ok()   { PASS=$((PASS + 1)); echo "  PASS  $1"; }
