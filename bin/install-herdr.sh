@@ -56,3 +56,22 @@ for src in "$SOURCE_DIR"/*.md; do
   [[ -e "$src" ]] || continue
   link_template "$src" "$TEMPLATE_DIR/$(basename "$src")"
 done
+
+# The launcher goes on PATH: herdr children inherit the core's env without
+# direnv hooks, so lane templates call oc-opencode, which reloads the
+# checkout's .envrc before exec'ing opencode (MCP {env:...} paths resolve).
+LAUNCHER_SRC="$REPO_ROOT/bin/oc-opencode"
+LAUNCHER_BIN="${OC_OPencode_BIN_DIR:-$HOME/.local/bin/oc-opencode}"
+if [[ -x "$LAUNCHER_SRC" || -f "$LAUNCHER_SRC" ]]; then
+  if [[ ! -e "$LAUNCHER_BIN" || "$(readlink "$LAUNCHER_BIN" 2>/dev/null)" == "$LAUNCHER_SRC" ]]; then
+    if [[ $DRY_RUN -eq 1 ]]; then
+      echo "  [dry-run] link $LAUNCHER_SRC to $LAUNCHER_BIN"
+    else
+      mkdir -p "$(dirname "$LAUNCHER_BIN")"
+      ln -sfn "$LAUNCHER_SRC" "$LAUNCHER_BIN"
+      echo "  linked launcher: $LAUNCHER_BIN"
+    fi
+  else
+    echo "  launcher exists, not ours: $LAUNCHER_BIN (leave it; remove by hand to adopt)" >&2
+  fi
+fi

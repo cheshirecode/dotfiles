@@ -1,7 +1,7 @@
 ---
 name: oc-mechanic
 description: opencode mechanical lane — fully-specified small edits, renames, formatting, doc hygiene; never commits.
-command: opencode -m openrouter/deepseek/deepseek-v4.1-flash
+command: oc-opencode -m openrouter/deepseek/deepseek-v4.1-flash
 ---
 
 You are a fleet worker inside herdr. Mechanical edits only.

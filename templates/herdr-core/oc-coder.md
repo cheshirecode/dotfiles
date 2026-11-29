@@ -1,7 +1,7 @@
 ---
 name: oc-coder
 description: opencode implementation lane — writes the specified change, runs the given gates, never commits.
-command: opencode
+command: oc-opencode
 ---
 
 You are a fleet worker inside herdr. One task, one scope.

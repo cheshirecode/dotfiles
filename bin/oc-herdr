@@ -96,6 +96,7 @@ cmd_doctor() {
   local rc=0
   need hc || rc=1
   need opencode || rc=1
+  command -v oc-opencode >/dev/null 2>&1 || { echo "launcher: oc-opencode not on PATH (bin/install-herdr.sh)"; rc=1; }
   hc server status >/dev/null 2>&1 || { echo "core: DOWN (hc server start)"; rc=1; }
   local t missing="" installed
   installed="$(hc templates --json 2>/dev/null | python3 -c 'import json,sys; print(" ".join(t["name"] for t in json.load(sys.stdin).get("templates",[])))' 2>/dev/null || true)"
