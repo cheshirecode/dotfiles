@@ -129,6 +129,7 @@ right = { file = "manifest/skills.yaml", line_regex = "- name: (.+)$" }
 | guard hook validated by calling a CLI that deletes the token on failure and starts a login | private service | diagnostic-from-wrong-vantage |
 | hook's `except Exception: return None` turned a `TypeError` into "could not read" | private service | exit-code laundering |
 | `swallow`'s two-line pattern ran one line at a time and never fired | dotfiles | diagnostic-from-wrong-vantage |
+| eight identical dispatches of MCP-vault work to Task lanes that see the MCP server but not its tools; corrective narration repeated seven times without changing the action primitive | dotfiles | diagnostic-from-wrong-vantage (assumed state) |
 
 Honest absences: the a11y class found no incidents in non-UI repos (expected —
 absence of the failure mode is a coverage gap, not evidence the class is wrong).

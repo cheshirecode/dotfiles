@@ -22,6 +22,27 @@ you only compose its commands. Never run raw `hc` or `herdr-app`.
 | Stop one | `oc-herdr kill NAME` |
 | Report (you are a child) | `oc-herdr report "<result or blocker>"` |
 
+## Capability surface (measured 2026-11-29, eight blocked dispatches)
+
+Who may do what — read this before dispatching anything:
+
+| Surface | MCP tools (worklog-memory, paper) | Vault writes | Role |
+| --- | --- | --- | --- |
+| Parent session | **Yes** — the only surface with tool routing | Yes | orchestrate, verify, checkpoint |
+| Task lanes (in-process) | Server visible, **tools not routed** | No | repo work only |
+| herdr children | Yes, via `oc-opencode` launcher | **No by policy** | repo work; report via `oc-herdr report` |
+
+- Lanes honestly reporting "worklog-memory not connected" are describing
+  their own toolset, not the system's state. Never re-dispatch MCP work to
+  a lane to "retry" — the routing does not change.
+- herdr children have MCP *connectivity*, not vault *authority*: children
+  never checkpoint; the parent aggregates their reports and writes.
+- Loop breaker: after **two** identical dispatch failures on the same
+  capability, the next action is a parent-primitive call — your own tool,
+  or your own shell speaking the service's protocol. Never a third
+  dispatch. (Measured: corrective narration alone repeated the dispatch
+  seven more times.)
+
 ## Rules
 
 - Put the full task in `spawn` — exact spec plus definition of done. A send
