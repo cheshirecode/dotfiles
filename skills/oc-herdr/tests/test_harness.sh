@@ -12,6 +12,9 @@ BIN="$(mktemp -d)"
 # opencode stub: doctor's ground check must not depend on the host.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/opencode"
 chmod +x "$BIN/opencode"
+# Same for the launcher doctor checks for.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/oc-opencode"
+chmod +x "$BIN/oc-opencode"
 PASS=0; FAIL=0
 
 ok()   { PASS=$((PASS + 1)); echo "  PASS  $1"; }
@@ -71,13 +74,13 @@ check "report contract embedded in launch task" $?
 
 # ---------- spawn: unknown template refused ----------
 "$OC" spawn --lane oc-nope -- task 2>/dev/null
-check "spawn refuses unknown template" $([ $? -ne 0 ] && echo 0 || echo 1)
+check "spawn refuses unknown template" "$([ $? -ne 0 ] && echo 0 || echo 1)"
 
 # ---------- generation guard ----------
 echo '{"address":"t7","labels":{"oc.gen":2},"name":"oc1-oc-coder-1"}' > "$BIN/get-t7.json"
 out="$(HC_TERMINAL_ID=t7 "$OC" spawn -- task 2>&1)"
 rc=$?
-check "spawn refuses at gen cap (exit 3)" $([ $rc -eq 3 ] && echo 0 || echo 1)
+check "spawn refuses at gen cap (exit 3)" "$([ $rc -eq 3 ] && echo 0 || echo 1)"
 printf '%s' "$out" | grep -q "generation 2 reached cap"
 check "refusal names the generation and cap" $?
 
@@ -91,7 +94,7 @@ HC_TERMINAL_ID=t7 "$OC" report "x" >/dev/null 2>&1
 rc=$?
 echo '{"address":"t7","parent":null,"labels":{}}' > "$BIN/get-t7.json"
 HC_TERMINAL_ID=t7 "$OC" report "x" >/dev/null 2>&1
-check "report refuses when parentless (exit 3)" $([ $? -eq 3 ] && echo 0 || echo 1)
+check "report refuses when parentless (exit 3)" "$([ $? -eq 3 ] && echo 0 || echo 1)"
 
 # ---------- ls: fleet filter by label ----------
 cat > "$BIN/ls.json" <<'JSON'
@@ -104,7 +107,7 @@ out="$("$OC" ls)"
 printf '%s' "$out" | grep -q "oc1-oc-coder-1"
 check "ls shows labeled fleet children" $?
 printf '%s' "$out" | grep -q "unrelated"
-check "ls hides terminals without the fleet label" $([ $? -ne 0 ] && echo 0 || echo 1)
+check "ls hides terminals without the fleet label" "$([ $? -ne 0 ] && echo 0 || echo 1)"
 out="$("$OC" ls --json)"
 printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)==1 and d[0]["name"]=="oc1-oc-coder-1"'
 check "ls --json emits fleet children only" $?
@@ -118,7 +121,7 @@ check "no-status program: harness delivers the task once itself" $?
 
 echo '{"address":"t9","state":"finished","exit_code":1}' > "$BIN/get-t9.json"
 OC_HERDR_SETTLE=1 "$OC" spawn --name oc0-oc-coder-3 -- task-three >/dev/null 2>&1
-check "child exiting before readiness is an error (exit 4)" $([ $? -eq 4 ] && echo 0 || echo 1)
+check "child exiting before readiness is an error (exit 4)" "$([ $? -eq 4 ] && echo 0 || echo 1)"
 rm -f "$BIN/get-t9.json"   # restore the mock's live+sent default for later tests
 
 # ---------- worktree naming ----------
