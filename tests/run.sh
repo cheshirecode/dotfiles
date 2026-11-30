@@ -45,6 +45,13 @@ WL_SITE=$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).re
 HOOK_BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/suite-hookbin.XXXXXX")"
 export HOOK_BIN_DIR
 trap 'rm -rf "$HOOK_BIN_DIR"' EXIT
+# Same hazard from the other end: install.sh runs this machine's own
+# /workspace/bin/local-start.d/*.sh hooks against each fixture's throwaway
+# HOME. Measured 2026-11-30: a hook relinked a fixture's ~/.gitconfig.local to
+# the live one (two install fixtures failed) and another ran a real cache and
+# docker GC once per fixture. A path that never exists skips the loop.
+LOCAL_START_DIR="$HOOK_BIN_DIR/no-local-start.d"
+export LOCAL_START_DIR
 # macOS has no `timeout` (and often no coreutils `gtimeout`). A bare
 # `timeout 180 cmd` there exits 127 before the fixture starts, so every
 # fixture in the loop reads FAIL for one missing wrapper. Resolve a portable

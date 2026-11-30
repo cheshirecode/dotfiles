@@ -16,7 +16,7 @@ note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
 run_install() {  # <home>
   (cd "$REPO" && env -i HOME="$1" PATH=/usr/bin:/bin:/usr/local/bin CODER_SYMLINK_DIR="$1" \
-    HOOK_BIN_DIR="$1/hookbin" DOTFILES_PRIMARY="$TMP/no-primary" bash install.sh 2>&1)
+    HOOK_BIN_DIR="$1/hookbin" LOCAL_START_DIR="$1/no-local-start.d" DOTFILES_PRIMARY="$TMP/no-primary" bash install.sh 2>&1)
 }
 g() { env -i HOME="$1" PATH=/usr/bin:/bin:/usr/local/bin git "${@:2}"; }  # git as that home sees it
 personal() {  # <home>: the per-machine fallback identity install.sh's include reaches
