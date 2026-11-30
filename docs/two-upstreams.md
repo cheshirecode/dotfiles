@@ -71,3 +71,19 @@ A commit that mixes public and private hunks cannot be published as it
 stands, and `main` on GitLab is never rewritten to split it. Keep the private
 part in its own commit when you make it: one concern per commit is what keeps
 a commit publishable.
+
+## Identities
+
+- **GitLab clone:** commits carry the work identity. Set it per clone with
+  `git config --local user.name` and `user.email`. Repo config beats the tracked `.gitconfig` includes, which
+  would otherwise pick the public identity because the `github` remote URL
+  names this account.
+- **Any other copy:** the tree's `.envrc` decides (`GIT_AUTHOR_*` and
+  `GIT_COMMITTER_*`), and it beats any config.
+- **Publishing:** a commit whose content is clean but whose identity is not
+  public is cherry-picked and re-authored to the identity in
+  `.gitconfig.cheshireCode`, never fast-forwarded. Every pick is committed by
+  that identity, so a work committer never reaches the public history.
+- **The suite:** `leak-guard --authors` scans only the refs of remotes not
+  marked private. The pre-push gate still checks every identity a public push
+  would carry.
