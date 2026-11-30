@@ -8,6 +8,8 @@
 #   4. clean commit built on a private one -> conflict, nothing pushed
 #   5. dry run                 -> never pushes
 #   6. public merged back into main -> fast-forward to main's tip
+#   7. work-identity commit, clean content -> cherry-picked and re-authored
+#                                 to the tracked public identity
 # Runs in a scratch repo with two local bare remotes and the real gate wired.
 
 set -uo pipefail
@@ -26,6 +28,7 @@ git init -q "$TMP/w" && cd "$TMP/w" || exit 1
 mkdir -p bin/git-hooks
 cp "$REPO/bin/leak-guard.sh" "$REPO/bin/publish-public.sh" bin/
 cp "$REPO/bin/git-hooks/pre-push" bin/git-hooks/
+cp "$REPO/.gitconfig.cheshireCode" .
 git add -A && git -c core.hooksPath=/dev/null commit -q -m seed
 git remote add origin "$TMP/origin.git"; git remote add github "$TMP/github.git"
 git config remote.origin.dotfiles-private true
@@ -83,6 +86,24 @@ tip="$(pub)"
 publish --apply
 grep -q 'nothing' <<<"$OUT" || note "rerun did not report nothing to do: $OUT"
 [ "$(pub)" = "$tip" ] || note "rerun pushed again"
+
+# 7. The canonical side commits with a work identity. A clean commit made that
+#    way is cherry-picked and re-authored to the tracked public identity, and
+#    the pick is committed by it too, though the local config is the work one.
+#    Placeholder address; the real one lives only in machine config.
+PUBID=1631630+cheshirecode@users.noreply.github.com
+git config user.email dev@corp-example.invalid && git config user.name "Dev Work"
+commit w.md "omega" "add omega"
+publish --apply
+[ "$RC" = 0 ] || note "publishing a work-identity commit exited $RC: $OUT"
+grep -q 'pick .*add omega' <<<"$OUT" || note "the work-identity commit was not planned as a pick: $OUT"
+git fetch -q github
+git cat-file -e github/main:w.md 2>/dev/null || note "the work-identity commit's content was not published"
+ids="$(git log -1 --format='%an <%ae> | %cn <%ce>' github/main)"
+[ "$ids" = "cheshireCode <$PUBID> | cheshireCode <$PUBID>" ] || note "published commit carries '$ids', not the public identity"
+git log --format='%ae %ce' github/main | grep -q corp-example && note "the work identity reached the public history"
+git config --unset user.email; git config --unset user.name
+tip="$(pub)"
 
 # 4. A clean commit that edits the private file cannot apply: nothing pushed.
 commit p.md "org $LEAK-ai and more" "extend private notes"

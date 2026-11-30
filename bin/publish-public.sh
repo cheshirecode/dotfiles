@@ -14,6 +14,10 @@
 #     the leading run of clean commits. Same hashes, no divergence.
 #   - After the first private commit, cherry-pick each later clean commit onto
 #     the public tip. From then on the two histories differ by design.
+#   - A commit whose content is clean but whose identity is not public (the
+#     canonical side commits with a work identity) is cherry-picked and
+#     re-authored to the identity in the tracked .gitconfig.cheshireCode;
+#     it is never fast-forwarded. Every pick is committed by that identity.
 #   - A private commit is never published. A conflicting cherry-pick (a clean
 #     commit that builds on a private one) aborts the whole run: nothing is
 #     pushed, and the commit is named.
@@ -53,13 +57,19 @@ PUB="$REMOTE/main"
 git rev-parse -q --verify "$PUB^{commit}" >/dev/null || { echo "publish-public: $PUB does not resolve" >&2; exit 2; }
 git rev-parse -q --verify "$SRC^{commit}" >/dev/null || { echo "publish-public: $SRC does not resolve" >&2; exit 2; }
 
-clean() {  # clean <sha>: content, message and identities pass both scanners
-  "$GUARD" --range "$1^..$1" >/dev/null 2>&1 || return 1
+clean() {  # clean <sha> [--range-content]: content, message and identities pass both scanners
+  "$GUARD" "${2:---range}" "$1^..$1" >/dev/null 2>&1 || return 1
   if command -v gitleaks >/dev/null 2>&1; then
     gitleaks git --no-banner --log-level error --log-opts="$1^..$1" "$ROOT" >/dev/null 2>&1 || return 1
   fi
   return 0
 }
+
+# The identity a public commit carries. Read from the tracked file, not the
+# effective config: this checkout commits with the work identity.
+PUB_NAME="$(git config -f "$ROOT/.gitconfig.cheshireCode" user.name 2>/dev/null)"
+PUB_EMAIL="$(git config -f "$ROOT/.gitconfig.cheshireCode" user.email 2>/dev/null)"
+[ -n "$PUB_NAME" ] && [ -n "$PUB_EMAIL" ] || { echo "publish-public: no public identity in $ROOT/.gitconfig.cheshireCode" >&2; exit 2; }
 
 # A while-read, not mapfile: macOS ships bash 3.2.
 todo=()
@@ -70,7 +80,7 @@ if [ "${#todo[@]}" = 0 ]; then
 fi
 
 linear=0; git merge-base --is-ancestor "$PUB" "$SRC" && linear=1
-ff="" picks=() private=0
+ff="" picks=() reauthor=" " private=0
 for c in "${todo[@]}"; do
   subj="$(git log -1 --format='%h %s' "$c")"
   if [ "$(git log -1 --format=%p "$c" | wc -w)" -gt 1 ]; then
@@ -79,6 +89,9 @@ for c in "${todo[@]}"; do
   if clean "$c"; then
     if [ "$linear" = 1 ]; then ff="$c"; echo "  ff       $subj"
     else picks+=("$c"); echo "  pick     $subj"; fi
+  elif clean "$c" --range-content; then
+    picks+=("$c"); reauthor="$reauthor$c "; linear=0
+    echo "  pick     $subj (re-authored as $PUB_NAME)"
   else
     echo "  PRIVATE  $subj (stays on ${SRC%%/*})"; private=$((private + 1)); linear=0
   fi
@@ -107,6 +120,7 @@ WT="$(mktemp -d "${TMPDIR:-/tmp}/publish-public.XXXXXX")"
 cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1; rm -rf "$WT"; }
 trap cleanup EXIT
 git worktree add -q --detach "$WT" "${ff:-$PUB}" || { echo "publish-public: worktree failed" >&2; exit 2; }
+export GIT_COMMITTER_NAME="$PUB_NAME" GIT_COMMITTER_EMAIL="$PUB_EMAIL"
 for c in "${picks[@]}"; do
   if ! git -C "$WT" -c core.hooksPath=/dev/null cherry-pick --allow-empty "$c" >/dev/null 2>&1; then
     git -C "$WT" cherry-pick --abort >/dev/null 2>&1
@@ -114,6 +128,10 @@ for c in "${picks[@]}"; do
     echo "  it likely builds on a private commit. Nothing was pushed." >&2
     exit 1
   fi
+  case "$reauthor" in *" $c "*)
+    git -C "$WT" -c core.hooksPath=/dev/null commit -q --amend --allow-empty --no-edit \
+      --author="$PUB_NAME <$PUB_EMAIL>" || { echo "publish-public: re-authoring $c failed; nothing pushed" >&2; exit 1; } ;;
+  esac
 done
 if git -C "$WT" push -q "$REMOTE" HEAD:refs/heads/main; then
   echo "publish-public: pushed $(git -C "$WT" rev-parse --short HEAD) to $REMOTE/main"

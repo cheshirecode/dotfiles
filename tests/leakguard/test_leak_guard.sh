@@ -132,8 +132,18 @@ printf 'repos: [%s, monorepo]\n' "$WREPO" > repo.md; git add repo.md
 git commit -q -m "repo-case" 2>/dev/null
 committed repo-case && note "committed a work repo name"
 
+# --authors scans only refs of remotes NOT marked dotfiles-private: the
+# canonical private side commits with a work identity by design, and a local
+# branch reaches a public remote only through the pre-push --range gate.
+# publicize <repo>: put its HEAD on an unmarked (public) remote's ref.
+publicize() {
+  git -C "$1" remote get-url pub >/dev/null 2>&1 || git -C "$1" remote add pub "$TMP/none.git"
+  git -C "$1" update-ref refs/remotes/pub/main "$(git -C "$1" rev-parse HEAD)"
+}
+
 # 11. --authors must flag a history that is not the project's noreply identity.
 #     This scratch repo commits as t@t.invalid, so its whole history qualifies.
+publicize "$TMP"
 out="$(bash bin/leak-guard.sh --authors 2>&1)"; rc=$?
 # Branch on rc explicitly. `[ "$rc" -eq 1 ] || note "accepted ..."` read every
 # non-1 status as the guard having approved a dirty history — 127 for
@@ -149,6 +159,31 @@ case "$rc" in
 esac
 printf '%s' "$out" | grep -q 't@t.invalid' || note "--authors did not name the offending address"
 
+# 11b. The same history on a local branch and on a remote marked private is
+#      the canonical side, not a leak: --authors must pass it.
+git remote rename pub priv && git config remote.priv.dotfiles-private true
+out="$(bash bin/leak-guard.sh --authors 2>&1)"; rc=$?
+case "$rc" in
+  0) ;;
+  1) note "--authors flagged refs of a private remote or a local branch: $(printf '%s' "$out" | head -2 | tail -1)" ;;
+  *) note "--authors could not run (rc=$rc): $(printf '%s' "$out" | head -1)" ;;
+esac
+git remote remove priv
+
+# 11c. --range-content scans content and messages but not identities: the
+#      publish script re-authors such a commit instead of keeping it back.
+git reset -q
+echo "plain words" > rc-clean.md && git add rc-clean.md
+git -c core.hooksPath=/dev/null commit -q -m "rc clean"
+bash bin/leak-guard.sh --range-content HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] || note "--range-content rejected a clean commit for its identity (rc=$rc)"
+bash bin/leak-guard.sh --range HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] || note "--range passed the t@t.invalid identity (rc=$rc)"
+printf 'repos: [%s]\n' "$WREPO" > rc-dirty.md && git add rc-dirty.md
+git -c core.hooksPath=/dev/null commit -q -m "rc dirty"
+bash bin/leak-guard.sh --range-content HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] || note "--range-content passed dirty content (rc=$rc)"
+
 # 12. And it must PASS a history carrying only the project identity. A guard
 #     that only ever fails certifies nothing, same as one that only ever passes.
 CLEAN="$TMP/clean-authors"
@@ -156,6 +191,7 @@ git init -q "$CLEAN"
 git -C "$CLEAN" -c user.email=1631630+cheshirecode@users.noreply.github.com \
     -c user.name=cheshireCode -c core.hooksPath=/dev/null \
     commit -q --allow-empty -m clean-authors
+publicize "$CLEAN"
 ( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --authors >/dev/null 2>&1 ) ||
   note "--authors rejected a history authored only by the project noreply identity"
 
@@ -165,6 +201,7 @@ git -C "$CLEAN" -c user.email=1631630+cheshirecode@users.noreply.github.com \
     -c user.name=cheshireCode -c committer.email=hidden@work-example.invalid \
     -c committer.name=hidden -c core.hooksPath=/dev/null \
     commit -q --allow-empty -m committer-only
+publicize "$CLEAN"
 ( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --authors >/dev/null 2>&1 ) &&
   note "--authors missed a dirty committer header while the author was clean"
 

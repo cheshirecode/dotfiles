@@ -3,10 +3,14 @@
 #
 #   --tree     scan tracked files (suite gate)
 #   --staged   scan staged added lines (commit gate)
-#   --authors  scan author/committer headers on every ref (suite gate)
+#   --authors  scan author/committer headers on the refs of every remote not
+#              marked remote.<name>.dotfiles-private (suite gate). The private
+#              canonical side commits with a work identity by design.
 #   --stdin    scan proposed public text before publishing it
 #   --range <rev-list args>  scan each commit's added lines and identities
 #              (pre-push gate for a public remote, e.g. `A..B`)
+#   --range-content <rev-list args>  the same minus identities (publish-public
+#              re-authors a commit whose content is clean)
 #
 # Exit 0 clean, 1 findings, 2 usage.
 #
@@ -19,8 +23,8 @@ set -uo pipefail
 MODE="${1:---tree}"
 case "$MODE" in
   --tree|--staged|--authors|--stdin) ;;
-  --range) shift; [ "$#" -gt 0 ] || { echo "leak-guard: --range needs rev-list args" >&2; exit 2; } ;;
-  *) echo "usage: leak-guard.sh [--tree|--staged|--authors|--stdin|--range <revs>]" >&2; exit 2 ;;
+  --range|--range-content) shift; [ "$#" -gt 0 ] || { echo "leak-guard: --range needs rev-list args" >&2; exit 2; } ;;
+  *) echo "usage: leak-guard.sh [--tree|--staged|--authors|--stdin|--range[-content] <revs>]" >&2; exit 2 ;;
 esac
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 
@@ -36,7 +40,7 @@ if [ "$MODE" = "--stdin" ]; then
 fi
 
 RANGE_ARGS=""
-[ "$MODE" = "--range" ] && RANGE_ARGS="$(printf '%s\n' "$@")"
+case "$MODE" in --range|--range-content) RANGE_ARGS="$(printf '%s\n' "$@")" ;; esac
 MODE="$MODE" INPUT_FILE="$INPUT_FILE" RANGE_ARGS="$RANGE_ARGS" python3 - <<'SCAN'
 import os
 import re
@@ -141,8 +145,21 @@ elif MODE == "--authors":
     # metadata -- and no content gate can see them. Measured 2026-09-17: after
     # exactly such a rewrite, five local refs still carried a prior employer's
     # domain, a personal address and the work address.
-    rows = subprocess.run(["git", "log", "--all", "--format=%h%x00%ae%x00%ce"],
-                          capture_output=True, text=True).stdout.splitlines()
+    #
+    # Only refs bound for a public remote. The canonical private remote (marked
+    # remote.<name>.dotfiles-private) commits with the work identity by design,
+    # and a local branch reaches a public remote only through the pre-push
+    # --range gate, which checks every identity it would publish.
+    remotes = subprocess.run(["git", "remote"], capture_output=True,
+                             text=True).stdout.split()
+    public = [r for r in remotes if subprocess.run(
+        ["git", "config", "--bool", f"remote.{r}.dotfiles-private"],
+        capture_output=True, text=True).stdout.strip() != "true"]
+    if not public:
+        sys.stderr.write("leak-guard: --authors: no public remote; no refs to scan\n")
+    rows = subprocess.run(
+        ["git", "log", *[f"--remotes={r}" for r in public], "--format=%h%x00%ae%x00%ce"],
+        capture_output=True, text=True).stdout.splitlines() if public else []
     first = {}
     for row in rows:
         parts = row.split("\0")
@@ -154,7 +171,7 @@ elif MODE == "--authors":
                 first[addr] = sha
     for addr, sha in sorted(first.items()):
         found.append(f"{sha}: commit identity {addr!r}")
-elif MODE == "--range":
+elif MODE in ("--range", "--range-content"):
     # Every commit, not the range's net diff: a leak added and then removed
     # inside the range still lands in the public history.
     revs = [a for a in os.environ["RANGE_ARGS"].split("\n") if a]
@@ -168,7 +185,7 @@ elif MODE == "--range":
     for line in log.stdout.splitlines():
         if line.startswith("\x01"):
             sha, author, committer = line[1:].split("\0")
-            for addr in (author, committer):
+            for addr in (author, committer) if MODE == "--range" else ():
                 if addr and not ALLOWED_IDENTITY_RE.match(addr):
                     found.append(f"{sha}: commit identity {addr!r}")
         elif line.startswith("+++ b/"):
