@@ -74,10 +74,13 @@ a commit publishable.
 
 ## Identities
 
-- **GitLab clone:** commits carry the work identity. Set it per clone with
-  `git config --local user.name` and `user.email`. Repo config beats the tracked `.gitconfig` includes, which
-  would otherwise pick the public identity because the `github` remote URL
-  names this account.
+- **GitLab clone:** commits carry the work identity or the forge's private
+  commit alias. Set it per clone with `git config --local user.name` and
+  `user.email`. `bin/push-identity.sh` enforces it at push from machine-local
+  rules (`pushidentity.<url-prefix>.allow`), and `install.sh` wires it into
+  every matching clone under `/workspace`. Repo config beats the tracked
+  `.gitconfig` includes, which would otherwise pick the public identity
+  because the `github` remote URL names this account.
 - **Any other copy:** the tree's `.envrc` decides (`GIT_AUTHOR_*` and
   `GIT_COMMITTER_*`), and it beats any config.
 - **Publishing:** a commit whose content is clean but whose identity is not
@@ -87,3 +90,6 @@ a commit publishable.
 - **The suite:** `leak-guard --authors` scans only the refs of remotes not
   marked private. The pre-push gate still checks every identity a public push
   would carry.
+- **Agent markers:** no commit message on any remote carries agent
+  attribution or a session link. The pre-push gate runs
+  `leak-guard --range-messages` for every remote, private ones included.
