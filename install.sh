@@ -523,6 +523,21 @@ if [ -z "${DOTFILES_NO_IMPECCABLE:-}" ] && [ -x "$REPO_DIR/bin/install-impeccabl
   "$REPO_DIR/bin/install-impeccable.sh" --write || echo "  warning: impeccable setup failed (non-fatal)" >&2
 fi
 
+# ECR credential helper: the image's docker-credential-ecr-login panics on the
+# sso-session default profile, so docker builds against ECR fail. Installs a
+# pinned 0.10.1 into ~/.local/bin (first on PATH via .shell_common); the
+# verified binary is cached beside the overlay-repair hook on the persistent
+# volume so a restart re-links instead of re-downloading. Coder only, like the
+# apt block; Linux amd64 only inside the script. Non-fatal; opt out with
+# DOTFILES_NO_ECR_LOGIN=1.
+if [ -n "${CODER_WORKSPACE_ID:-}" ] && [ -z "${DOTFILES_NO_ECR_LOGIN:-}" ] && [ -f "$REPO_DIR/bin/install-ecr-login.sh" ]; then
+  if [ -d "$(dirname "$HOOK_BIN_DIR")" ]; then
+    ECR_LOGIN_CACHE_DIR="${ECR_LOGIN_CACHE_DIR:-$HOOK_BIN_DIR/ecr-login}" bash "$REPO_DIR/bin/install-ecr-login.sh"
+  else
+    bash "$REPO_DIR/bin/install-ecr-login.sh"
+  fi || echo "  warning: ecr-login install failed (non-fatal)" >&2
+fi
+
 # Machine-local start hooks. Anything one box must re-create on every
 # workspace start but that does not belong in this repo goes in
 # /workspace/bin/local-start.d/*.sh on the persistent volume. This is the only
