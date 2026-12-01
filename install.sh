@@ -523,6 +523,11 @@ if [ -z "${DOTFILES_NO_IMPECCABLE:-}" ] && [ -x "$REPO_DIR/bin/install-impeccabl
   "$REPO_DIR/bin/install-impeccable.sh" --write || echo "  warning: impeccable setup failed (non-fatal)" >&2
 fi
 
+# Push identity: wire bin/push-identity.sh into each clone under /workspace
+# whose remote a machine-local pushidentity rule covers. No rules, no-op; a
+# clone made since the last start is picked up on this one.
+"$REPO_DIR/bin/push-identity.sh" --install || echo "  warning: push-identity install failed (non-fatal)" >&2
+
 # Machine-local start hooks. Anything one box must re-create on every
 # workspace start but that does not belong in this repo goes in
 # /workspace/bin/local-start.d/*.sh on the persistent volume. This is the only

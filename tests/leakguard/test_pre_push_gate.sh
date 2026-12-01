@@ -18,7 +18,7 @@ git init -q -b main work && cd work || exit 1
 git config user.email 1631630+cheshirecode@users.noreply.github.com
 git config user.name cheshireCode
 mkdir -p bin/git-hooks
-cp "$REPO/bin/leak-guard.sh" bin/
+cp "$REPO/bin/leak-guard.sh" "$REPO/bin/push-identity.sh" bin/
 cp "$REPO/bin/git-hooks/pre-push" bin/git-hooks/
 git -c core.hooksPath=/dev/null add -A
 git -c core.hooksPath=/dev/null commit -q -m seed

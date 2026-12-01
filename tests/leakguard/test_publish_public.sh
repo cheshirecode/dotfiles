@@ -26,7 +26,7 @@ git config --global init.defaultBranch main
 git init -q --bare "$TMP/origin.git"; git init -q --bare "$TMP/github.git"
 git init -q "$TMP/w" && cd "$TMP/w" || exit 1
 mkdir -p bin/git-hooks
-cp "$REPO/bin/leak-guard.sh" "$REPO/bin/publish-public.sh" bin/
+cp "$REPO/bin/leak-guard.sh" "$REPO/bin/publish-public.sh" "$REPO/bin/push-identity.sh" bin/
 cp "$REPO/bin/git-hooks/pre-push" bin/git-hooks/
 cp "$REPO/.gitconfig.cheshireCode" .
 git add -A && git -c core.hooksPath=/dev/null commit -q -m seed

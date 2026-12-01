@@ -52,6 +52,9 @@ trap 'rm -rf "$HOOK_BIN_DIR"' EXIT
 # docker GC once per fixture. A path that never exists skips the loop.
 LOCAL_START_DIR="$HOOK_BIN_DIR/no-local-start.d"
 export LOCAL_START_DIR
+# And install.sh's push-identity --install scans clones under /workspace.
+PUSH_IDENTITY_ROOTS="$HOOK_BIN_DIR/no-roots"
+export PUSH_IDENTITY_ROOTS
 # macOS has no `timeout` (and often no coreutils `gtimeout`). A bare
 # `timeout 180 cmd` there exits 127 before the fixture starts, so every
 # fixture in the loop reads FAIL for one missing wrapper. Resolve a portable
