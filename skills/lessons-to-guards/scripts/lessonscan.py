@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -104,9 +105,29 @@ RULES: dict[str, dict] = {
 }
 
 
+def git_listed(root: Path) -> set[Path] | None:
+    """Files git would track here: tracked, plus untracked that are not ignored.
+
+    None when root is not in a git work tree. Without this, a git-ignored folder
+    such as nested worktrees (`.worktrees/`) was scanned too, and every finding
+    came once per worktree copy (herdr-fleet, 2026-12-01).
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, check=True, timeout=60,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None  # no git, or not a work tree: fall back to walking every file
+    return {(root / name).resolve() for name in out.decode("utf-8", "replace").split("\0") if name}
+
+
 def iter_text_files(root: Path) -> list[Path]:
     out: list[Path] = []
+    listed = git_listed(root)
     for path in sorted(root.rglob("*")):
+        if listed is not None and path.resolve() not in listed:
+            continue
         if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
             continue
         if SKIP_FILES.search(path.name):
@@ -124,7 +145,16 @@ def iter_text_files(root: Path) -> list[Path]:
 def scan(root: Path, config: dict) -> tuple[list[str], list[str]]:
     strict_findings: list[str] = []
     advisory: list[str] = []
-    allowlist: dict[str, str] = {a["rule"]: a["pattern"] for a in config.get("allowlist", [])}
+    # Several allowlist entries may name the same rule; keep them all (a dict keyed by
+    # rule kept only the last one, herdr-fleet 2026-12-01).
+    allowlist: dict[str, list[str]] = {}
+    for a in config.get("allowlist", []):
+        allowlist.setdefault(a["rule"], []).append(a["pattern"])
+
+    def allowed(rule: str, line: str, rel: str) -> bool:
+        return any(re.search(p, line, re.IGNORECASE) or re.search(p, rel, re.IGNORECASE)
+                   for p in allowlist.get(rule, []))
+
     seen_files: list[Path] = iter_text_files(root)
 
     for path in seen_files:
@@ -148,8 +178,7 @@ def scan(root: Path, config: dict) -> tuple[list[str], list[str]]:
                     exempt = spec.get("exempt")
                     if exempt and exempt(m, line):
                         continue
-                    allow = allowlist.get(rule)
-                    if allow and (re.search(allow, line, re.IGNORECASE) or re.search(allow, rel, re.IGNORECASE)):
+                    if allowed(rule, line, rel):
                         continue
                     entry = f"{rule} {rel}:{lineno}: {line.strip()[:120]}\n    -> {spec['hint']}"
                     if spec["strict"]:
@@ -162,8 +191,7 @@ def scan(root: Path, config: dict) -> tuple[list[str], list[str]]:
                 for m in rx.finditer(text):
                     lineno = text.count("\n", 0, m.start()) + 1
                     line = lines[lineno - 1]
-                    allow = allowlist.get(rule)
-                    if allow and (re.search(allow, line, re.IGNORECASE) or re.search(allow, rel, re.IGNORECASE)):
+                    if allowed(rule, line, rel):
                         continue
                     entry = f"{rule} {rel}:{lineno}: {line.strip()[:120]}\n    -> {spec['hint']}"
                     (strict_findings if spec["strict"] else advisory).append(entry)
