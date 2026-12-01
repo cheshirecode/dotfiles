@@ -55,6 +55,23 @@ export LOCAL_START_DIR
 # And install.sh's push-identity --install scans clones under /workspace.
 PUSH_IDENTITY_ROOTS="$HOOK_BIN_DIR/no-roots"
 export PUSH_IDENTITY_ROOTS
+# And install.sh's ECR helper step links ~/.local/bin/docker-credential-ecr-login
+# to a binary cached under HOOK_BIN_DIR. Measured 2026-12-01: an inline fixture
+# ran install.sh with the real HOME and an inherited CODER_WORKSPACE_ID, so the
+# live link pointed into this run's HOOK_BIN_DIR and dangled after the trap.
+ECR_LOGIN_BIN_DIR="$HOOK_BIN_DIR/ecr-login-bin"
+ECR_LOGIN_CACHE_DIR="$HOOK_BIN_DIR/ecr-login-cache"
+export ECR_LOGIN_BIN_DIR ECR_LOGIN_CACHE_DIR
+# Guard for the above: the live link must read the same after the run as before.
+# Four states, so a link that appears or vanishes counts as a change too.
+ECR_LIVE_LINK="$HOME/.local/bin/docker-credential-ecr-login"
+ecr_live_state() {
+  if [ -L "$ECR_LIVE_LINK" ]; then echo "link -> $(readlink "$ECR_LIVE_LINK")"
+  elif [ -e "$ECR_LIVE_LINK" ]; then echo "file"
+  elif [ -e "$(dirname "$ECR_LIVE_LINK")" ]; then echo "absent"
+  else echo "no dir"; fi
+}
+ECR_LIVE_BEFORE="$(ecr_live_state)"
 # macOS has no `timeout` (and often no coreutils `gtimeout`). A bare
 # `timeout 180 cmd` there exits 127 before the fixture starts, so every
 # fixture in the loop reads FAIL for one missing wrapper. Resolve a portable
@@ -1078,7 +1095,9 @@ PYD
   rm -rf "$install_home"
 
   install_home=$(mktemp -d)
-  if CODER_SYMLINK_DIR="$install_home" ./install.sh >/dev/null 2>&1; then
+  # HOME pinned and CODER_WORKSPACE_ID dropped, as for tests/*/test_*.sh above:
+  # with the real HOME, install.sh's Coder-only steps reach live state.
+  if env -u CODER_WORKSPACE_ID HOME="$install_home" CODER_SYMLINK_DIR="$install_home" ./install.sh >/dev/null 2>&1; then
     rc=0
     for canonical_skill in "$REPO_ROOT"/skills/*/SKILL.md; do
       skill_name=$(basename "$(dirname "$canonical_skill")")
@@ -1119,7 +1138,7 @@ PYD
   mkdir -p "$resolve_repo"
   tar -C "$REPO_ROOT" --exclude=./.git --exclude=./.claude -cf - . | tar -C "$resolve_repo" -xf -
   HOME="$resolve_home" PYTHONPATH="${python_site_path}${PYTHONPATH:+:$PYTHONPATH}" "$resolve_repo/bin/install-skills.sh" >/dev/null 2>&1
-  CODER_SYMLINK_DIR="$resolve_home" "$resolve_repo/install.sh" >/dev/null 2>&1
+  env -u CODER_WORKSPACE_ID HOME="$resolve_home" CODER_SYMLINK_DIR="$resolve_home" "$resolve_repo/install.sh" >/dev/null 2>&1
   bak_count=$(find "$resolve_home" -name "*.bak" 2>/dev/null | wc -l)
   if [[ $bak_count -eq 0 ]]; then
     ok "install.sh preserves existing skill symlinks (no .bak accumulation)"
@@ -2372,6 +2391,13 @@ case "${1:-all}" in
   all)            test_static; test_fixtures; test_worklog_skill; test_packages ;;
   *) echo "usage: $0 {static|fixtures|worklog-skill|packages|all}" >&2; exit 2 ;;
 esac
+
+ecr_live_after="$(ecr_live_state)"
+if [[ "$ecr_live_after" == "$ECR_LIVE_BEFORE" ]]; then
+  ok "live $ECR_LIVE_LINK unchanged by the run"
+else
+  fail "the run changed live $ECR_LIVE_LINK: was '$ECR_LIVE_BEFORE', now '$ecr_live_after'"
+fi
 
 echo
 echo "tests: $PASS pass, $FAIL fail"
