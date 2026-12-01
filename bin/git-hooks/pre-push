@@ -21,6 +21,20 @@ GUARD="$ROOT/bin/leak-guard.sh"
 REFS="$(cat)"
 "$ROOT/bin/push-identity.sh" "$REMOTE" "${2:-}" <<<"$REFS" || exit 1
 
+# Agent attribution and session links go to no remote, private ones included:
+# a session link names a private transcript. Messages only; the full content
+# scan below is for public remotes.
+[ -x "$GUARD" ] || { echo "pre-push: $GUARD missing; refusing the push" >&2; exit 1; }
+while read -r _lref lsha _rref rsha; do
+  [ -n "${lsha:-}" ] || continue
+  [ "$lsha" = "$ZERO" ] && continue
+  if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    "$GUARD" --range-messages "$lsha" --not "--remotes=$REMOTE" || exit 1
+  else
+    "$GUARD" --range-messages "$rsha..$lsha" || exit 1
+  fi
+done <<<"$REFS"
+
 if [ "$(git config --bool --get "remote.$REMOTE.dotfiles-private" 2>/dev/null)" = "true" ]; then
   exit 0
 fi

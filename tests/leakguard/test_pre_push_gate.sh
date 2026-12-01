@@ -47,6 +47,15 @@ remote_has pub main HEAD~1 || note "the public remote moved despite the refusal"
 git push -q priv main 2>/dev/null || note "refused a push to a remote marked private"
 remote_has priv main HEAD || note "the private remote did not receive the commit"
 
+# 3b. A session link or agent attribution goes to no remote, the private one
+#     included: the link names a private transcript.
+printf 'sess\n' > sess.md; git add sess.md
+git -c core.hooksPath=/dev/null commit -q -m "add sess" \
+  -m "Claude-Session: https://claude.ai/code/session_ABCDEFGHIJKLMNOPQRSTUV"
+git push -q priv main 2>/dev/null && note "the private remote took a commit carrying a session link"
+remote_has priv main HEAD && note "the session-link commit reached the private remote"
+git reset -q --hard HEAD~1
+
 # 4. Removing the leak in a later commit does not launder the range.
 git rm -q leak.md; git -c core.hooksPath=/dev/null commit -q -m unleak
 git push -q pub main 2>/dev/null && note "pushed a range whose net diff is clean but whose history leaks"

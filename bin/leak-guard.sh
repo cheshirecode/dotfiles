@@ -11,6 +11,9 @@
 #              (pre-push gate for a public remote, e.g. `A..B`)
 #   --range-content <rev-list args>  the same minus identities (publish-public
 #              re-authors a commit whose content is clean)
+#   --range-messages <rev-list args>  only agent attribution and session
+#              markers in commit messages (pre-push gate for every remote,
+#              private ones included)
 #
 # Exit 0 clean, 1 findings, 2 usage.
 #
@@ -23,8 +26,8 @@ set -uo pipefail
 MODE="${1:---tree}"
 case "$MODE" in
   --tree|--staged|--authors|--stdin) ;;
-  --range|--range-content) shift; [ "$#" -gt 0 ] || { echo "leak-guard: --range needs rev-list args" >&2; exit 2; } ;;
-  *) echo "usage: leak-guard.sh [--tree|--staged|--authors|--stdin|--range[-content] <revs>]" >&2; exit 2 ;;
+  --range|--range-content|--range-messages) shift; [ "$#" -gt 0 ] || { echo "leak-guard: --range needs rev-list args" >&2; exit 2; } ;;
+  *) echo "usage: leak-guard.sh [--tree|--staged|--authors|--stdin|--range[-content|-messages] <revs>]" >&2; exit 2 ;;
 esac
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 
@@ -40,7 +43,7 @@ if [ "$MODE" = "--stdin" ]; then
 fi
 
 RANGE_ARGS=""
-case "$MODE" in --range|--range-content) RANGE_ARGS="$(printf '%s\n' "$@")" ;; esac
+case "$MODE" in --range|--range-content|--range-messages) RANGE_ARGS="$(printf '%s\n' "$@")" ;; esac
 MODE="$MODE" INPUT_FILE="$INPUT_FILE" RANGE_ARGS="$RANGE_ARGS" python3 - <<'SCAN'
 import os
 import re
@@ -97,6 +100,15 @@ OWNER_RE = re.compile("|".join(OWNERS), re.I)
 ALLOWED_IDENTITY_RE = re.compile(
     r"^(?:[0-9]+\+)?cheshirecode@users\.noreply\.github\.com$"
     r"|^noreply@github\.com$", re.I)
+# Agent attribution and session markers in a commit message. Nothing in this
+# history should carry them on any remote: a session link names a private
+# transcript, and attribution is switched off. Checked in every --range mode.
+AGENT_MARKER_RE = re.compile(
+    r"^\s*Co-Authored-By:.*<noreply@anthropic\.com>"
+    r"|Generated with \[?Claude Code"
+    r"|^\s*Claude-Session:"
+    r"|claude\.ai/(?:code/session_|chat/|share/)"
+    r"|\bsession_[A-Za-z0-9]{20,}\b", re.I)
 SKIP_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".pdf", ".ico", ".zip", ".woff",
                ".woff2", ".ttf", ".pyc", ".lock")
 
@@ -171,18 +183,20 @@ elif MODE == "--authors":
                 first[addr] = sha
     for addr, sha in sorted(first.items()):
         found.append(f"{sha}: commit identity {addr!r}")
-elif MODE in ("--range", "--range-content"):
+elif MODE in ("--range", "--range-content", "--range-messages"):
     # Every commit, not the range's net diff: a leak added and then removed
     # inside the range still lands in the public history.
     revs = [a for a in os.environ["RANGE_ARGS"].split("\n") if a]
     log = subprocess.run(
         ["git", "log", "--no-color", "--unified=0", "-p", "--diff-filter=ACMR",
-         "--format=%x01%h%x00%ae%x00%ce", *revs], capture_output=True, text=True)
+         "--format=%x01%h%x00%ae%x00%ce", *revs], capture_output=True, text=True
+    ) if MODE != "--range-messages" else subprocess.run(
+        ["git", "rev-list", "--count", *revs], capture_output=True, text=True)
     if log.returncode != 0:
         sys.stderr.write(f"leak-guard: git log failed: {log.stderr.strip()}\n")
         raise SystemExit(2)
     sha, path = "?", "?"
-    for line in log.stdout.splitlines():
+    for line in log.stdout.splitlines() if MODE != "--range-messages" else ():
         if line.startswith("\x01"):
             sha, author, committer = line[1:].split("\0")
             for addr in (author, committer) if MODE == "--range" else ():
@@ -200,7 +214,10 @@ elif MODE in ("--range", "--range-content"):
     for entry in msgs.split("\x01")[1:]:
         sha, _, body = entry.partition("\0")
         for line in body.splitlines():
-            if offenders_in("stdin", line):
+            if AGENT_MARKER_RE.search(line):
+                found.append(f"{sha} commit message: agent attribution or session link")
+                break
+            if MODE != "--range-messages" and offenders_in("stdin", line):
                 found.append(f"{sha} commit message: private reference")
                 break
 else:

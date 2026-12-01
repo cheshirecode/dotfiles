@@ -184,6 +184,24 @@ git -c core.hooksPath=/dev/null commit -q -m "rc dirty"
 bash bin/leak-guard.sh --range-content HEAD~1..HEAD >/dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] || note "--range-content passed dirty content (rc=$rc)"
 
+# 11d. Agent attribution and session links in a MESSAGE are refused by every
+#      --range mode; --range-messages reads messages only, so the dirty
+#      content of "rc dirty" above does not trip it.
+bash bin/leak-guard.sh --range-messages HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] || note "--range-messages flagged content or identity, not a message (rc=$rc)"
+for m in "Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>" \
+         "Generated with [Claude Code](https://claude.com/claude-code)" \
+         "Claude-Session: https://claude.ai/code/session_ABCDEFGHIJKLMNOPQRSTUV"; do
+  git -c core.hooksPath=/dev/null commit -q --allow-empty -m "marker" -m "$m"
+  for mode in --range --range-content --range-messages; do
+    bash bin/leak-guard.sh "$mode" HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+    [ "$rc" = 1 ] || note "$mode passed a message carrying '${m%% *}…' (rc=$rc)"
+  done
+done
+git -c core.hooksPath=/dev/null commit -q --allow-empty -m "prose" -m "Measured on Claude Code 2.1.275 with session_id unset."
+bash bin/leak-guard.sh --range-messages HEAD~1..HEAD >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] || note "--range-messages flagged technical prose mentioning Claude Code (rc=$rc)"
+
 # 12. And it must PASS a history carrying only the project identity. A guard
 #     that only ever fails certifies nothing, same as one that only ever passes.
 CLEAN="$TMP/clean-authors"
