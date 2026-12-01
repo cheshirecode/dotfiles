@@ -49,7 +49,7 @@ EOF
 run() {  # <dir> <coder workspace id or empty>
   mkdir -p "$1/home"
   (cd "$REPO" && env -i HOME="$1/home" CODER_SYMLINK_DIR="$1/home" HOOK_BIN_DIR="$1/hookbin" LOCAL_START_DIR="$1/no-local-start.d" \
-    PATH="$1/bin" DOTFILES_PRIMARY="$TMP/no-primary" CODER_WORKSPACE_ID="$2" \
+    PATH="$1/bin" DOTFILES_PRIMARY="$TMP/no-primary" CODER_WORKSPACE_ID="$2" DOTFILES_NO_ECR_LOGIN=1 \
     bash install.sh > "$1/out" 2>&1)
 }
 
