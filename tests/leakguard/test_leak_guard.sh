@@ -25,7 +25,7 @@ git init -q . && git config user.email t@t.invalid && git config user.name t
 # being removed here.
 unset GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL GIT_AUTHOR_NAME GIT_COMMITTER_NAME
 mkdir -p bin/git-hooks
-cp "$REPO/bin/leak-guard.sh" bin/
+cp "$REPO/bin/leak-guard.sh" "$REPO/bin/push-identity.sh" bin/
 cp "$REPO/bin/git-hooks/pre-commit" bin/git-hooks/
 cp "$REPO/bin/install-hooks.sh" bin/
 git add -A

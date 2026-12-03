@@ -5,9 +5,14 @@
 
 set -uo pipefail
 
-[ "${DOTFILES_NO_HOOK:-0}" = "1" ] && exit 0
-
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+
+# Identity first, and outside DOTFILES_NO_HOOK: that bypass is for private
+# GitLab-only content, which must still carry the work identity. A ruled repo
+# commits with an allowed identity or not at all (bin/push-identity.sh).
+"$ROOT/bin/push-identity.sh" --commit || exit 1
+
+[ "${DOTFILES_NO_HOOK:-0}" = "1" ] && exit 0
 GUARD="$ROOT/bin/leak-guard.sh"
 [ -x "$GUARD" ] || exit 0   # absent guard must not block a commit
 

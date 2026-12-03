@@ -27,7 +27,9 @@ git remote add origin "$TMP/ns/r.git"; git remote add pub "$TMP/pub/r.git"
 
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
-c() { git -c user.email="$1" -c committer.email="${2:-$1}" commit -q --allow-empty -m "$3"; }
+# --no-verify: these stand for commits made elsewhere; case 8 covers the
+# commit-time refusal itself.
+c() { git -c user.email="$1" -c committer.email="${2:-$1}" commit -q --no-verify --allow-empty -m "$3"; }
 tip() { git --git-dir="$1" rev-parse -q --verify main 2>/dev/null; }
 
 # 0. --install wires this clone (its origin matches the rule) and is idempotent.
@@ -72,6 +74,24 @@ out="$(bash "$REPO/bin/push-identity.sh" --install "$TMP/roots" 2>&1)"
 grep -q 'exit 0' "$TMP/roots/x/.git/hooks/pre-push" && ! grep -q push-identity "$TMP/roots/x/.git/hooks/pre-push" ||
   note "--install replaced a foreign pre-push hook"
 grep -q "x/.git/hooks/pre-push exists and is not ours" <<<"$out" || note "--install did not report the foreign hook: $out"
+
+# 8. Commit time: a ruled repo commits with an allowed identity or not at all.
+cd "$TMP/roots/w" || exit 1
+grep -q push-identity .git/hooks/pre-commit 2>/dev/null || note "--install did not wire a pre-commit hook"
+before="$(git rev-parse HEAD)"
+git -c user.email="$OTHER" commit -q --allow-empty -m "must not exist" 2>/dev/null &&
+  note "a commit under $OTHER was created in a ruled repo"
+GIT_COMMITTER_EMAIL="$OTHER" git commit -q --allow-empty -m "bad committer" 2>/dev/null &&
+  note "a commit with a disallowed committer was created in a ruled repo"
+[ "$(git rev-parse HEAD)" = "$before" ] || { note "HEAD moved after refused commits"; git reset -q --hard "$before"; }
+git commit -q --allow-empty -m "work commit" 2>/dev/null || note "a commit under the allowed work identity was refused"
+out="$(GIT_AUTHOR_EMAIL="$OTHER" bash "$REPO/bin/push-identity.sh" --commit 2>&1)" && note "--commit passed $OTHER in a ruled repo"
+grep -q "$OTHER" <<<"$out" || note "--commit refusal did not name $OTHER: $out"
+
+# 9. A repo no rule covers is not checked at commit time.
+git init -q "$TMP/free"
+( cd "$TMP/free" && GIT_AUTHOR_EMAIL="$OTHER" bash "$REPO/bin/push-identity.sh" --commit >/dev/null 2>&1 ) ||
+  note "--commit refused in a repo with no ruled remote"
 
 [ "$fails" -eq 0 ] || exit 1
 echo "ok: push-identity refuses disallowed authors and committers under a ruled prefix, allows the listed addresses, skips other remotes, and installs without clobbering"
