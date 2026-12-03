@@ -11,11 +11,19 @@
 # commit the remote lacks must be allowed.
 #
 #   push-identity.sh <remote> <url>     pre-push hook mode (ref lines on stdin)
-#   push-identity.sh --install [root]   add a pre-push hook calling this script
-#                                       to each clone under root (default
-#                                       $PUSH_IDENTITY_ROOTS, else /workspace)
-#                                       whose remotes match a rule. Never
-#                                       replaces a hook it did not write.
+#   push-identity.sh --commit           pre-commit mode: in a repo any of whose
+#                                       remotes a rule covers, the resolved
+#                                       author and committer must be allowed.
+#                                       Allowed identity or no commit at all.
+#   push-identity.sh --install [root]   add pre-push and pre-commit hooks
+#                                       calling this script to each clone under
+#                                       root (default $PUSH_IDENTITY_ROOTS,
+#                                       else /workspace) whose remotes match a
+#                                       rule. Never replaces a hook it did not
+#                                       write.
+#
+# The push check is the authoritative one: a pre-commit hook cannot see an
+# identity passed with --author or carried over by --amend or a cherry-pick.
 #
 # Bypass once: PUSH_IDENTITY_NO_HOOK=1. Exit 0 ok, 1 refused, 2 usage.
 
@@ -47,22 +55,48 @@ if [ "${1:-}" = "--install" ]; then
       while IFS= read -r u; do case "$u" in "$p"*) hit=1 ;; esac; done <<<"$urls"
     done <<<"$prefixes"
     [ "$hit" = 1 ] || continue
-    hook="$d/.git/hooks/pre-push"
-    if [ -e "$hook" ]; then
-      grep -qF "push-identity" "$hook" 2>/dev/null && continue
-      echo "push-identity: $hook exists and is not ours; call $SELF from it by hand" >&2
-      continue
-    fi
-    mkdir -p "$d/.git/hooks"
-    printf '#!/usr/bin/env bash\n%s\nexec "%s" "$@"\n' "$MARK" "$SELF" > "$hook"
-    chmod 0755 "$hook"
-    echo "push-identity: installed $hook"
+    for kind in pre-push pre-commit; do
+      hook="$d/.git/hooks/$kind"
+      if [ -e "$hook" ]; then
+        grep -qF "push-identity" "$hook" 2>/dev/null && continue
+        echo "push-identity: $hook exists and is not ours; call $SELF from it by hand" >&2
+        continue
+      fi
+      mkdir -p "$d/.git/hooks"
+      if [ "$kind" = pre-commit ]; then call='exec "%s" --commit'; else call='exec "%s" "$@"'; fi
+      # shellcheck disable=SC2059  # $call is our own format string
+      printf "#!/usr/bin/env bash\n%s\n$call\n" "$MARK" "$SELF" > "$hook"
+      chmod 0755 "$hook"
+      echo "push-identity: installed $hook"
+    done
   done
   exit 0
 fi
 
+if [ "${1:-}" = "--commit" ]; then
+  [ "${PUSH_IDENTITY_NO_HOOK:-0}" = "1" ] && exit 0
+  urls="$(git remote -v 2>/dev/null | awk '{print $2}' | sort -u)"
+  allowed="$(rules | while IFS="$(printf '\t')" read -r p e; do
+    while IFS= read -r u; do case "$u" in "$p"*) printf '%s\n' "$e"; break ;; esac; done <<<"$urls"
+  done | sort -u)"
+  [ -n "$allowed" ] || exit 0
+  bad=""
+  for who in AUTHOR COMMITTER; do
+    a="$(git var "GIT_${who}_IDENT" 2>/dev/null | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+    grep -qixF -- "$a" <<<"$allowed" || bad="$bad  $(printf '%s' "$who" | tr '[:upper:]' '[:lower:]') $a"$'\n'
+  done
+  [ -z "$bad" ] && exit 0
+  echo "push-identity: this repo commits only as:" >&2
+  printf '%s\n' "$allowed" | sed 's/^/  /' >&2
+  echo "  refusing rather than committing as:" >&2
+  printf '%s' "$bad" >&2
+  echo "  Fix the identity (git config --local user.email, or the tree's .envrc)." >&2
+  echo "  Bypass once: PUSH_IDENTITY_NO_HOOK=1" >&2
+  exit 1
+fi
+
 [ "${PUSH_IDENTITY_NO_HOOK:-0}" = "1" ] && { cat >/dev/null; exit 0; }
-[ "$#" -ge 2 ] || { echo "usage: push-identity.sh <remote> <url> | --install [root]" >&2; exit 2; }
+[ "$#" -ge 2 ] || { echo "usage: push-identity.sh <remote> <url> | --commit | --install [root]" >&2; exit 2; }
 REMOTE="$1" URL="$2"
 
 allowed="$(rules | while IFS="$(printf '\t')" read -r p e; do
@@ -88,7 +122,7 @@ done
 
 if [ -n "$bad" ]; then
   echo "push-identity: $URL accepts only these commit identities:" >&2
-  printf '  %s\n' $allowed >&2
+  printf '%s\n' "$allowed" | sed 's/^/  /' >&2
   echo "  and these commits carry others (author or committer):" >&2
   printf '%s' "$bad" | sort -u >&2
   echo "  Fix the identity (git config --local user.email, or the tree's .envrc)" >&2
