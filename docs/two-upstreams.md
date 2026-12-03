@@ -74,11 +74,13 @@ a commit publishable.
 
 ## Identities
 
-- **GitLab clone:** commits carry the work identity or the forge's private
-  commit alias. Set it per clone with `git config --local user.name` and
-  `user.email`. `bin/push-identity.sh` enforces it at push from machine-local
-  rules (`pushidentity.<url-prefix>.allow`), and `install.sh` wires it into
-  every matching clone under `/workspace`. Repo config beats the tracked
+- **GitLab clone:** commits carry the work identity, or no commit is made.
+  Set it per clone with `git config --local user.name` and `user.email`.
+  `bin/push-identity.sh` enforces it from machine-local rules
+  (`pushidentity.<url-prefix>.allow`): at commit time it refuses the commit,
+  and at push time, the authoritative check, it refuses any new commit under
+  another identity. `install.sh` wires both hooks into every matching clone
+  under `/workspace`. Push credentials are separate per host, never shared. Repo config beats the tracked
   `.gitconfig` includes, which would otherwise pick the public identity
   because the `github` remote URL names this account.
 - **Any other copy:** the tree's `.envrc` decides (`GIT_AUTHOR_*` and
