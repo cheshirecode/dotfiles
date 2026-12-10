@@ -22,12 +22,27 @@ Skip if: the question has a clear single right answer, you already know the trad
 
 | # | Stage | What | Sub-agents | Sync/async |
 |---|---|---|---|---|
-| 1 | **Research** | Each angle gets its own sub-agent doing independent research. **Each angle proposes candidate items** in its output. No cross-talk. | 3-5 in parallel | background only if total estimate >10min |
+| 1 | **Research** | Each angle gets its own sub-agent doing independent research. **Each angle proposes candidate items** in its output. No cross-talk. | 2 in parallel (3 only when the question spans 3+ separate domains; never more) | background only if total estimate >10min |
 | 2 | **Findings** | Orchestrator collects and tags findings per angle. | (none, orchestrator) | sync |
 | 3 | **Discussion** | One sub-agent reads all findings, flags agreements/disagreements/gaps/contradictions, and may propose additional candidate items surfaced by cross-angle gaps. | 1 | sync |
-| 4 | **Candidate collation** | One sub-agent gathers the union of candidate items proposed by Stage 1 angles and Stage 3 discussion. **No invention authority**: the collator may only dedupe and normalize phrasing. | 1 | sync |
-| 5 | **Voting** | M independent voters (>=3, odd) each fill a structured ballot per candidate item: APPROVE / REJECT-with-citation / QUALIFY-with-condition. Voters do not see other voters' ballots. | 3+ in parallel | sync |
+| 4 | **Candidate collation** | The orchestrator gathers the union of candidate items proposed by Stage 1 angles and Stage 3 discussion. **No invention authority**: it may only dedupe and normalize phrasing. | (none, orchestrator) | sync |
+| 5 | **Voting** | Exactly 3 independent voters each fill a structured ballot per candidate item: APPROVE / REJECT-with-citation / QUALIFY-with-condition. Voters do not see other voters' ballots. | 3 in parallel | sync |
 | 6 | **Tally + conclude** | Orchestrator validates ballots, counts support per item, resolves QUALIFY conditions, and publishes an outcome-first final report. | (none, orchestrator) | sync |
+
+## Cost defaults
+
+A full council is 6 sub-agents: 2 research angles, 1 discussion agent and 3 voters.
+Every sub-agent starts with roughly 90k tokens of fixed context before it reads
+anything, so the number of agents is the main cost lever; model choice is the second.
+
+- **Models (Claude Code `model` argument):** Stage 1 `sonnet` (`haiku` for a pure
+  inventory/grep angle); Stage 3 `haiku`; Stage 5 `haiku`. Never `opus` for a sub-agent.
+  Escalate one step (haiku -> sonnet) only for a retry after a malformed or empty return.
+- **Pass paths, not pastes:** write Stage 2 findings, the Stage 3 discussion and the
+  Stage 4 list to files in the scratchpad, and give later agents the paths.
+- **Short returns:** ask each angle and the discussion agent for at most 600 words.
+- **Budget line:** before fanout, state the agent count and models, e.g.
+  `6 agents: 2 sonnet, 4 haiku`.
 
 ## Sync vs async
 
@@ -88,7 +103,7 @@ Before tallying, validate every ballot:
 - QUALIFY condition resolved before conclusion -> count as 0.5 support and state the resolution.
 - QUALIFY condition not resolved -> count that ballot as non-support and mark the item `UNVERIFIED` if unresolved conditions determine the outcome. Do not silently count unresolved conditions.
 
-Prefer 3 or 5 voters. Threshold examples: M=3 threshold 3, M=5 threshold 4,
+Use 3 voters; use 5 only when the user asks for it. Threshold examples: M=3 threshold 3, M=5 threshold 4,
 M=7 threshold 5. M=2 or M=4 is `UNVERIFIED` until a replacement restores an
 odd count. Keep each agent prompt under about 800 words; split oversized angles.
 
@@ -135,7 +150,7 @@ stage progress; the final answer is the decision, not the progress log.
 
 ## Stage discipline
 
-Do not reuse the collator as a voter or skip Stage 3 because collation looks easy.
+Do not skip Stage 3 because collation looks easy. Voters are always fresh agents, never the orchestrator or the Stage 3 agent.
 Do not call the majority-plus-one rule "majority approve."
 Do not downgrade a material counterexample to minor merely to keep it voteable.
 Verify time-sensitive factual claims before feeding them to voters.

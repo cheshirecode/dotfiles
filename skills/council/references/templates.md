@@ -54,7 +54,7 @@ Additional candidate items surfaced by cross-angle gaps:
 ## Stage 4 candidate collation
 
 ```
-You are the Stage 4 collator. Gather the union of candidate items from Stage 1 angles and Stage 3 discussion.
+(Run by the orchestrator itself, not a sub-agent.) As the Stage 4 collator, gather the union of candidate items from Stage 1 angles and Stage 3 discussion.
 Deduplicate near-identical items while keeping the strongest phrasing.
 You may not add new items.
 
