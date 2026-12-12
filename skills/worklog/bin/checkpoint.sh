@@ -147,9 +147,14 @@ PUSH_ATTEMPTS="${WORKLOG_CHECKPOINT_PUSH_ATTEMPTS:-3}"
 # Merge damage gate: conflict markers or a duplicate frontmatter key. Named by
 # line, never committed. See _integrity.py for the incidents behind each.
 integrity_gate() {
-  local out
+  local out l
   if ! out="$(python3 "$SCRIPT_DIR/_integrity.py" "$1" 2>&1)"; then
-    printf '%s\n' "${out//"$1:"/"$FILE:"}" >&2   # a snapshot is reported as the task file
+    # A snapshot is reported as the task file. Prefix strip, not ${out//p/"r"}:
+    # bash 3.2 (macOS /bin/bash) keeps the quotes of a quoted replacement.
+    while IFS= read -r l; do
+      case "$l" in "$1:"*) l="$FILE:${l#"$1:"}" ;; esac
+      printf '%s\n' "$l"
+    done <<<"$out" >&2
     echo "checkpoint: refusing to commit $FILE — merge damage at the line(s) above; repair by hand, then re-run" >&2
     exit 1
   fi
