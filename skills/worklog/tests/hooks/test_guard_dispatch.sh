@@ -6,7 +6,10 @@
 set -uo pipefail
 
 SKILL_BIN="$(cd "$(dirname "$0")/../../bin" && pwd -P)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/gd-fixture.XXXXXX")"
+# Resolved: macOS TMPDIR ends in "/" (and /var is a symlink), while
+# install-hooks.sh stores the data root as `cd && pwd` prints it; the grep
+# below compares the two literally.
+TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gd-fixture.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 # Match the path the installer gets by entering the directory.
 TMP="$(cd "$TMP" && pwd -P)"
