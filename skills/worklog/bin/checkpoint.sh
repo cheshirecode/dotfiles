@@ -9,6 +9,15 @@
 #   bin/checkpoint.sh <slug> --pr=11262
 #   bin/checkpoint.sh <new-slug> --rename=<old-slug>
 #   bin/checkpoint.sh <slug> --include=README.md --include=bin/foo.sh
+#   bin/checkpoint.sh <slug> --next="..." --evidence="command: make test — 12 passed"
+#
+# Concurrency (2026-12-12): this used to edit the file and then run
+# `git pull --no-rebase --autostash`, so its own uncommitted edit was stashed,
+# another session's push to the same file was pulled, and the pop conflicted —
+# leaving a stash behind, then conflict markers in the working file, then a
+# crash in okf.py on them. Now it pulls first with the task file at HEAD and no
+# autostash, applies its edit to the pulled text, and on a rejected push takes
+# upstream's file again and re-applies the same edit (bounded, then loud).
 
 set -euo pipefail
 
@@ -18,6 +27,7 @@ NEXT=""
 PR=""
 RENAME_FROM=""
 INCLUDES=()
+EVIDENCE=()
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -27,18 +37,25 @@ while [[ $# -gt 0 ]]; do
     --pr=*)      PR="${1#--pr=}" ;;
     --rename=*)  RENAME_FROM="${1#--rename=}" ;;
     --include=*) INCLUDES+=("${1#--include=}") ;;
+    --evidence=*) EVIDENCE+=("${1#--evidence=}") ;;
     --status)    STATUS="$2"; shift ;;
     --next)      NEXT="$2"; shift ;;
     --pr)        PR="$2"; shift ;;
     --rename)    RENAME_FROM="$2"; shift ;;
     --include)   INCLUDES+=("$2"); shift ;;
+    --evidence)  EVIDENCE+=("$2"); shift ;;
     -h|--help)
       cat <<EOF
 usage: checkpoint.sh <slug> [--status=X] [--next="..."] [--pr=N]
+                            [--evidence="kind: text" ...]
                             [--rename=OLD_SLUG] [--include=PATH ...]
   --status    flip frontmatter status (emits Worklog-Status trailer)
   --next      rewrite next_action
   --pr        attach a PR number to this commit (emits Worklog-PR trailer)
+  --evidence  add "- <today>: <text>" at the top of ## Evidence (repeatable).
+              Prefer it to a hand edit: checkpoint can re-apply its own edit
+              onto a concurrent session's push; a hand edit to the same lines
+              makes it stop and ask instead.
   --rename    this commit renames OLD_SLUG to <slug> (emits Worklog-Previous-Slug trailer)
   --include   stage an additional path alongside the task file (repeatable).
               Use when work for this slug touches sibling files (README,
@@ -125,10 +142,82 @@ if [[ "$STATUS" == "blocked" ]]; then
 fi
 
 TODAY="$(date +%Y-%m-%d)"
+PUSH_ATTEMPTS="${WORKLOG_CHECKPOINT_PUSH_ATTEMPTS:-3}"
 
-python3 - "$FILE" "$TODAY" "$STATUS" "$NEXT" "$PR" <<'PY'
+# Merge damage gate: conflict markers or a duplicate frontmatter key. Named by
+# line, never committed. See _integrity.py for the incidents behind each.
+integrity_gate() {
+  local out
+  if ! out="$(python3 "$SCRIPT_DIR/_integrity.py" "$1" 2>&1)"; then
+    printf '%s\n' "${out//"$1:"/"$FILE:"}" >&2   # a snapshot is reported as the task file
+    echo "checkpoint: refusing to commit $FILE — merge damage at the line(s) above; repair by hand, then re-run" >&2
+    exit 1
+  fi
+}
+
+# Snapshot the working copy before anything moves. A hand edit already in the
+# file (W) is carried as its diff against HEAD (B) and 3-way merged onto
+# whatever upstream holds; it is never stashed.
+SAVED="$(mktemp)"
+BASE="$(mktemp)"
+trap 'rm -f "$SAVED" "$BASE"' EXIT
+cp "$FILE" "$SAVED"
+integrity_gate "$SAVED"
+HAND_EDITED=0
+if [[ $IS_NEW_FILE -eq 0 ]]; then
+  git show "HEAD:$FILE" > "$BASE"
+  cmp -s "$SAVED" "$BASE" || HAND_EDITED=1
+fi
+
+# Bring the task file to upstream's version, then lay the hand edit back on.
+# The task file sits at HEAD during the pull, so the pull never needs to stash
+# it; anything else dirty that upstream also changed makes the pull refuse,
+# loudly, rather than be stashed and popped.
+sync_upstream() {
+  [[ $IS_NEW_FILE -eq 0 ]] && git checkout -q HEAD -- "$FILE"
+  local err; err="$(mktemp)"
+  if ! git pull --no-rebase --no-edit -q 2>"$err"; then
+    # HEAD did not move, so the saved copy is still the right working text.
+    cp "$SAVED" "$FILE"
+    echo "checkpoint: pull failed; nothing committed, $FILE left as it was:" >&2
+    sed 's/^/  /' "$err" >&2
+    rm -f "$err"
+    exit 1
+  fi
+  rm -f "$err"
+  [[ $IS_NEW_FILE -eq 1 || $HAND_EDITED -eq 0 ]] && return 0
+  local up merged
+  up="$(mktemp)"; merged="$(mktemp)"
+  git show "HEAD:$FILE" > "$up"
+  cp "$SAVED" "$merged"
+  if ! git merge-file -q "$merged" "$BASE" "$up"; then
+    # Upstream's text stays in the working file (HEAD moved; restoring the old
+    # copy would silently revert the other session). Markers stay in the scratch
+    # merge, never in the task file.
+    mkdir -p .cache
+    keep=".cache/checkpoint-$SLUG.mine.md"
+    cp "$SAVED" "$keep"
+    {
+      echo "checkpoint: your uncommitted edits to $FILE overlap a change another session pushed; nothing committed."
+      echo "  $FILE now holds upstream's version; your version is saved at $keep"
+      echo "  overlapping lines (in the trial merge):"
+      grep -n -E '^(<{7}|>{7})( |$)' "$merged" | sed 's/^/    line /'
+      echo "  re-apply your edit by hand, or pass it as --next / --evidence so checkpoint can re-apply it"
+    } >&2
+    rm -f "$up" "$merged"
+    exit 1
+  fi
+  cp "$merged" "$FILE"
+  rm -f "$up" "$merged"
+}
+
+sync_upstream
+
+apply_edit() {
+python3 - "$FILE" "$TODAY" "$STATUS" "$NEXT" "$PR" ${EVIDENCE[@]+"${EVIDENCE[@]}"} <<'PY'
 import sys, re, pathlib
 path, today, status, next_action, pr = sys.argv[1:6]
+evidence = sys.argv[6:]
 p = pathlib.Path(path)
 text = p.read_text()
 def yaml_double_quote(s):
@@ -164,6 +253,17 @@ if pr:
         if pr not in existing:
             existing.append(pr)
             sub('pr', '[' + ', '.join(existing) + ']')
+# Evidence: "- <today>: <text>" newest-first under ## Evidence. Idempotent, so
+# re-applying onto upstream's text after a rejected push adds each line once.
+for ev in reversed(evidence):
+    line = f'- {today}: {ev}'
+    if line in text.split('\n'):
+        continue
+    m = re.search(r'^## Evidence[ \t]*\n(?:[ \t]*\n)?', text, re.MULTILINE)
+    if m:
+        text = text[:m.end()] + line + '\n' + text[m.end():]
+    else:
+        text = text.rstrip('\n') + '\n\n## Evidence\n' + line + '\n'
 p.write_text(text)
 PY
 
@@ -187,6 +287,11 @@ fi
 if [[ -z "${WORKLOG_NO_AUTOLINK:-}" ]] && [[ -x "$SCRIPT_DIR/auto-slug-link.py" ]]; then
   "$SCRIPT_DIR/auto-slug-link.py" --apply --file="$FILE" >/dev/null 2>&1 || true
 fi
+integrity_gate "$FILE"
+}
+
+integrity_gate "$FILE"
+apply_edit
 
 # Soft lint gate — single-file scope. Stderr-only, never blocks the checkpoint.
 # Bypass with WORKLOG_NO_LINT=1 (e.g. in hooks / non-interactive contexts).
@@ -231,11 +336,11 @@ for item in data.get("issues", []):
   rm -f "$lint_err"
 fi
 
-git pull --no-rebase --autostash -q
 # Every path this run stages, collected so the commit can name them. A bare
 # commit writes whatever is in the index, and this vault checkout is shared
 # with other sessions — see CLAUDE.md, "Never a bare `git commit` in a
 # checkout another session may use".
+stage_paths() {
 COMMIT_PATHS=("$FILE")
 git add "$FILE"
 
@@ -258,6 +363,8 @@ if [[ -n "$RENAME_FROM" ]]; then
     COMMIT_PATHS+=("$OLD_FILE")
   fi
 fi
+}
+stage_paths
 
 if git diff --cached --quiet && [[ -n "$STATUS" ]]; then
   # An explicit --status is an ASSERTION, and the Worklog-Status: trailer is the
@@ -481,7 +588,33 @@ COMMIT_ARGS=(-q -m "$SUBJECT")
 [[ -n "$BODY" ]] && COMMIT_ARGS+=(-m "$BODY")
 [[ -n "$TRAILERS" ]] && COMMIT_ARGS+=(-m "$TRAILERS")
 git commit --only "${COMMIT_ARGS[@]}" -- "${COMMIT_PATHS[@]}"
-push_with_retry || exit 1
+
+# A rejected push means another session pushed after our pull. Merging the two
+# commits can conflict on the very lines both edited, and a clean textual merge
+# can still leave two `next_action:` keys. So drop our unpushed commit, take
+# upstream's file, re-apply the same edit, and commit again — bounded.
+attempt=1
+push_err="$(mktemp)"
+until git push -q 2>"$push_err"; do
+  if (( attempt >= PUSH_ATTEMPTS )); then
+    {
+      echo "checkpoint: push failed after $attempt attempts; commit $(git rev-parse --short HEAD) for $SLUG is local only:"
+      sed 's/^/  /' "$push_err"
+    } >&2
+    rm -f "$push_err"
+    exit 1
+  fi
+  echo "checkpoint: push attempt $attempt rejected; re-applying $SLUG's checkpoint onto upstream's $FILE" >&2
+  git reset -q --soft HEAD~1          # our own commit, just made and not pushed
+  git reset -q -- "${COMMIT_PATHS[@]}"
+  [[ -n "$RENAME_FROM" && -n "${OLD_FILE:-}" ]] && git checkout -q HEAD -- "$OLD_FILE" 2>/dev/null
+  sync_upstream
+  apply_edit
+  stage_paths
+  git commit --only "${COMMIT_ARGS[@]}" -- "${COMMIT_PATHS[@]}"
+  attempt=$((attempt + 1))
+done
+rm -f "$push_err"
 if [[ -x "$SCRIPT_DIR/autosave-flush.sh" ]]; then
   "$SCRIPT_DIR/autosave-flush.sh" >/dev/null 2>&1 || true
 fi
