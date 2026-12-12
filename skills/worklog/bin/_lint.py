@@ -48,6 +48,9 @@ from typing import Any
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _integrity import problems as integrity_problems  # noqa: E402
+
 # Directories under people/<ldap>/ that hold content rather than tasks.
 NON_TASK_DIRS = {"transcripts", "artifacts"}
 
@@ -534,6 +537,14 @@ def _lint_file(
   errors: list[str] = []
   warnings: list[str] = []
   text = path.read_text()
+  # Merge damage first: a conflict marker makes the YAML error below name the
+  # parser, not the line, and a duplicate key parses cleanly with one value
+  # silently dropped. Either way the file must not pass.
+  damage = integrity_problems(text)
+  for line_no, what in damage:
+    errors.append(f"line {line_no}: {what}")
+  if damage:
+    return errors, warnings
   m = FRONTMATTER_RE.match(text)
   if not m:
     errors.append("missing frontmatter block")

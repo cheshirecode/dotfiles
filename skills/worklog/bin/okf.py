@@ -30,6 +30,9 @@ from typing import Any
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _integrity import problems as integrity_problems  # noqa: E402
+
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?", re.DOTALL)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ISO_TS_RE = re.compile(
@@ -297,7 +300,15 @@ def cmd_sync_task(args: argparse.Namespace) -> int:
   if not path.is_absolute():
     path = root / path
   path = path.resolve()
-  updated, changed = sync_task_text(root, path, _read(path), date_override=args.date)
+  text = _read(path)
+  # Refuse merge damage by line instead of crashing in yaml on it (a conflict
+  # marker), or syncing past it (a duplicate key yaml silently collapses).
+  damage = integrity_problems(text)
+  if damage:
+    for line_no, what in damage:
+      print(f"okf: {path}:{line_no}: {what}", file=sys.stderr)
+    return 1
+  updated, changed = sync_task_text(root, path, text, date_override=args.date)
   if changed:
     _write(path, updated)
   print(json.dumps({"file": str(path.relative_to(root)), "changed": changed}, indent=2))
