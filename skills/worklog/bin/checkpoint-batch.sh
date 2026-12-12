@@ -36,6 +36,9 @@ LDAP="$(resolve_ldap)"
 INPUT="$(cat)"
 [[ -z "$INPUT" ]] && { echo "checkpoint-batch: no JSON on stdin" >&2; exit 2; }
 
+# Pull before the rewrites below, so they apply to upstream's text.
+pull_before_edit checkpoint-batch || exit 1
+
 # Validate JSON + drive frontmatter rewrites via Python.
 # Output: TSV per record — slug, action_summary, status_flipped (true/false), task_file
 PLAN="$(BATCH_LDAP="$LDAP" python3 - "$INPUT" <<'PY'
@@ -182,8 +185,7 @@ PY
 
 [[ -z "$PLAN" ]] && { echo "checkpoint-batch: no records to process" >&2; exit 2; }
 
-# Pull, then stage each touched file.
-git pull --no-rebase --autostash -q
+# Stage each touched file (already pulled, before the rewrites).
 COUNT=0
 SUBJECT_LINES=()
 TRAILER_LINES=()

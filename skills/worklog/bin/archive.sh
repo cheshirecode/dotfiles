@@ -174,6 +174,9 @@ fi
 
 TODAY="$(date +%Y-%m-%d)"
 
+# Pull before any edit below, so the edits apply to upstream's text.
+pull_before_edit archive || exit 1
+
 # Capture this session's tail into people/$LDAP/transcripts/<slug>.md before
 # the body-edit so the body-edit can decide whether to add a Transcript: link.
 # Silent skip if env not present.
@@ -251,7 +254,6 @@ PY
 
 python3 "$SCRIPT_DIR/okf.py" sync-task "$SRC" --repo "$REPO_ROOT" --date "$TODAY" >/dev/null
 
-git pull --no-rebase --autostash -q
 mkdir -p "$(dirname "$DST")"
 git mv "$SRC" "$DST"
 git add "$DST"

@@ -116,27 +116,80 @@ verify_provenance() {
   return 0
 }
 
-# Push with bounded retry. Default 3 attempts. On failure, `git pull
-# --no-rebase --autostash` then retry — handles the common non-fast-forward
-# / push-lock case from concurrent sessions. Surfaces the final error to
+# Pull BEFORE editing, never with --autostash. Incident 2026-12-12: scripts
+# edited a task file and then ran `git pull --no-rebase --autostash`, so their
+# own edit was stashed, another session's push to the same file was pulled,
+# and the pop conflicted — a stash left behind, then conflict markers in the
+# working file. Pulling first means the edit is applied to upstream's text. A
+# dirty path that upstream also changed makes git refuse the pull; that is
+# reported and returned, never stashed. No upstream branch: nothing to pull.
+pull_before_edit() {
+  local who="${1:-worklog}" err
+  git rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || return 0
+  err="$(mktemp "${TMPDIR:-/tmp}/worklog-pull-err.XXXXXX")"
+  if git pull --no-rebase --no-edit -q 2>"$err"; then
+    rm -f "$err"
+    return 0
+  fi
+  echo "$who: pull failed; nothing edited or committed:" >&2
+  sed 's/^/  /' "$err" >&2
+  rm -f "$err"
+  git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && git merge --abort 2>/dev/null
+  return 1
+}
+
+# Merge damage a clean textual merge can still leave: a duplicate frontmatter
+# key (two sessions each added next_action in different places). Checks the
+# Markdown files both sides of the merge at HEAD changed. Prints findings.
+_merge_damage() {
+  local f out="" both
+  both="$(comm -12 <(git diff --name-only HEAD^1 HEAD -- '*.md' | sort) \
+                   <(git diff --name-only HEAD^2 HEAD -- '*.md' | sort))"
+  [[ -z "$both" ]] && return 1
+  while IFS= read -r f; do
+    [[ -f "$f" ]] || continue
+    out+="$(python3 "$(dirname "${BASH_SOURCE[0]}")/_integrity.py" "$f" 2>&1)" || true
+  done <<< "$both"
+  [[ -n "$out" ]] && { printf '%s\n' "$out"; return 0; }
+  return 1
+}
+
+# Push with bounded retry. Default 3 attempts. On a rejected push, merge
+# upstream WITHOUT --autostash: a conflicting merge is aborted (no markers left
+# in the tree) and a clean merge that still damaged a shared file is undone,
+# both loudly, with the caller's commit kept local. Surfaces the final error to
 # stderr instead of swallowing with `|| true`. Why: silent push failures
 # left commits stuck locally for hours without surfacing — caller has no
 # idea state has drifted.
 push_with_retry() {
-  local attempts=3 i=1
+  local attempts=3 i=1 err damage
+  err="$(mktemp "${TMPDIR:-/tmp}/worklog-push-err.XXXXXX")"
   while (( i <= attempts )); do
-    if git push -q 2>/tmp/worklog-push-err.$$; then
-      rm -f /tmp/worklog-push-err.$$
+    if git push -q 2>"$err"; then
+      rm -f "$err"
       return 0
     fi
     if (( i == attempts )); then
       echo "push: failed after $attempts attempts:" >&2
-      cat /tmp/worklog-push-err.$$ >&2
-      rm -f /tmp/worklog-push-err.$$
+      cat "$err" >&2
+      rm -f "$err"
       return 1
     fi
-    echo "push: attempt $i failed; pulling --autostash and retrying" >&2
-    git pull --no-rebase --autostash -q 2>/dev/null || true
+    echo "push: attempt $i failed; merging upstream and retrying" >&2
+    if ! git pull --no-rebase --no-edit -q 2>"$err"; then
+      git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && git merge --abort 2>/dev/null
+      echo "push: upstream changed the same lines; merge aborted, commit $(git rev-parse --short HEAD) is local only:" >&2
+      sed 's/^/  /' "$err" >&2
+      rm -f "$err"
+      return 1
+    fi
+    if git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && damage="$(_merge_damage)"; then
+      git reset -q --keep ORIG_HEAD
+      echo "push: merging upstream left damage; merge undone, commit $(git rev-parse --short HEAD) is local only:" >&2
+      printf '%s\n' "$damage" | sed 's/^/  /' >&2
+      rm -f "$err"
+      return 1
+    fi
     i=$((i+1))
     sleep 1
   done
@@ -144,7 +197,7 @@ push_with_retry() {
 
 # Detect uncommitted edits under the worklog-managed surfaces (people/, docs/,
 # bin/). Returns 0 if clean, 1 + lists dirty files on stderr if not. Used by
-# the SKILL.md preamble before `git pull --autostash`: silent autostashes can
+# the SKILL.md preamble before a pull: silent autostashes can
 # pop with conflicts that go unnoticed; running bin/autosave.sh first is the
 # safer path. Advisory only — never short-circuits the pull itself.
 detect_dirty_worklog() {

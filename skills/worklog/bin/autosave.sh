@@ -32,7 +32,10 @@ if [[ -z "$(git status --porcelain)" ]]; then
   exit 0
 fi
 
-git pull --no-rebase --autostash -q 2>/dev/null || true
+# No pull here. The tree is dirty by definition, so a pull would have to
+# stash the very edits being saved; an --autostash pop that conflicted left a
+# stash behind and markers in the file (2026-12-12). Commit first; a rejected
+# push merges in push_with_retry, which aborts or undoes a damaging merge.
 
 if ! autosave_stage_paths; then
   if [[ -z "${WORKLOG_AUTOSAVE_WIDE:-}" || "${WORKLOG_AUTOSAVE_WIDE:-0}" != "1" ]]; then

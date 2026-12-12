@@ -79,7 +79,9 @@ if [[ "$mode" == "--full" ]]; then
     if ! detect_dirty_worklog >/dev/null 2>&1; then
       bash "$SCRIPT_DIR/autosave.sh" >/dev/null 2>&1 || true
     fi
-    if git pull --no-rebase --autostash --quiet >/dev/null 2>&1; then
+    # No --autostash: a dirty file upstream also changed makes the pull
+    # refuse (PULL=failed) instead of stashing it and popping a conflict.
+    if git pull --no-rebase --no-edit --quiet >/dev/null 2>&1; then
       mkdir -p .cache
       touch "$PULL_STAMP"
       printf 'PULL=fresh\n'

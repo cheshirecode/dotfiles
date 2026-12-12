@@ -121,6 +121,8 @@ EOF
   # Validate JSON + emit plan: project YAML on stdout fd 3, then for each child
   # a "STUB<TAB>slug<TAB>kind<TAB>YAML-as-base64" line on fd 4. Easier: do
   # everything in Python and emit a single JSON plan we then materialize in shell.
+  # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
+  if (( ! DRY )); then pull_before_edit "project new" || return 1; fi
   local PLAN
   PLAN="$(SLUG="$SLUG" GOAL="$GOAL" OBJECTIVE="$OBJECTIVE" STALE_AFTER="$STALE_AFTER" \
           LDAP="$LDAP" TODAY="$TODAY" TASKS_JSON="$TASKS_JSON" REPOS="$REPOS" ADOPT="$ADOPT" \
@@ -146,7 +148,6 @@ EOF
 
   # Stage everything + commit + push in one shot (parent + children atomic).
   verify_provenance || return 1
-  git pull --no-rebase --autostash -q
 
   local META
   META="$(echo "$PLAN" | python3 "$SCRIPT_DIR/_project.py" print-create-meta)"
@@ -237,6 +238,8 @@ EOF
   LDAP="$(resolve_ldap)"
   TODAY="$(date +%Y-%m-%d)"
 
+  # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
+  if (( ! DRY )); then pull_before_edit "project add-child" || return 1; fi
   PLAN="$(PROJECT_SLUG="$PROJECT" CHILD_SLUG="$CHILD" KIND="$KIND" TITLE="$TITLE" \
           DEPENDS_ON="$DEPENDS" REPOS="$REPOS" LDAP="$LDAP" TODAY="$TODAY" \
           python3 "$SCRIPT_DIR/_project.py" plan-add-child)" || return 1
@@ -257,7 +260,6 @@ EOF
   echo "$PLAN" | python3 "$SCRIPT_DIR/_project.py" materialize-add-child || return 1
 
   verify_provenance || return 1
-  git pull --no-rebase --autostash -q || true
 
   local COMMIT_PATHS=()
   while IFS= read -r path; do
@@ -364,6 +366,9 @@ _do_claim() {
     return 1
   fi
 
+  # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
+  pull_before_edit claim || return 1
+
   # Write claim block (refuses if non-stale + different session).
   if ! python3 "$SCRIPT_DIR/_claim.py" write "$CHILD_PATH" \
         --session="$SESSION" --stale-after="$STALE"; then
@@ -374,9 +379,7 @@ _do_claim() {
 
   # Commit + push (claim-aware: refuse to merge over a winning race).
   verify_provenance || return 1
-  git pull --no-rebase --autostash -q || true
-  # After pull, the on-disk file may have changed. Re-write the claim to
-  # reassert it (write enforces arbitration again).
+  # Re-write the claim to reassert it (write enforces arbitration again).
   if ! python3 "$SCRIPT_DIR/_claim.py" write "$CHILD_PATH" \
         --session="$SESSION" --stale-after="$STALE"; then
     echo "claim: lost race after pull — another session holds $CHILD" >&2
@@ -455,11 +458,12 @@ cmd_release() {
   [[ -z "$CHILD_PATH" ]] && { echo "release: no task file for '$CHILD'" >&2; return 1; }
   SESSION="$(resolve_session_id)"
 
+  # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
+  pull_before_edit release || return 1
   if ! python3 "$SCRIPT_DIR/_claim.py" clear "$CHILD_PATH" --session="$SESSION"; then
     return 1
   fi
   verify_provenance || return 1
-  git pull --no-rebase --autostash -q || true
   python3 "$SCRIPT_DIR/_claim.py" clear "$CHILD_PATH" --session="$SESSION" || true
   git add "$CHILD_PATH"
   if git diff --cached --quiet; then
@@ -487,6 +491,9 @@ cmd_reap() {
     esac
     shift
   done
+
+  # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
+  pull_before_edit reap || return 1
 
   # Walk every active task; for each claim block, decide whether to clear.
   local CLEARED=()
@@ -530,7 +537,6 @@ cmd_reap() {
   fi
 
   verify_provenance || return 1
-  git pull --no-rebase --autostash -q || true
   local COMMIT_PATHS=()
   for entry in "${CLEARED[@]}"; do
     local slug="${entry%%:*}"
