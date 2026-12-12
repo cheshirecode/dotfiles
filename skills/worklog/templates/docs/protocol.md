@@ -281,9 +281,15 @@ Never leave a proposal in `kind: proposal` after a decision has been made — th
 
 ```bash
 # from the worklog repo root (the kickoff prompt places you here)
-git pull --no-rebase --autostash
+git pull --no-rebase
 ls people/<ldap>/active/
 ```
+
+**No `--autostash`.** If the pull refuses because a task file is dirty, commit
+it first (`bin/autosave.sh` or `bin/checkpoint.sh`). An autostash that pops onto
+another session's change to the same file leaves a stash behind and conflict
+markers in the file (2026-12-12); the worklog helpers pull before they edit for
+the same reason.
 
 **Merge policy:** this repo preserves full linear history — `pull.rebase=false`, `pull.ff=true`. Pulls fast-forward when possible and create a merge commit when they can't. Never `git pull --rebase` or `git rebase` in `_worklog` (the skill configures the local repo on clone; don't override). Rationale: checkpoint commits are the audit trail; rewriting them loses the per-session signal.
 

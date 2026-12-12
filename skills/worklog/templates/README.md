@@ -127,7 +127,7 @@ missing, clone it into the parent of the current repo (or ~/Documents/projects /
   # export WORKLOG_LDAP=<ldap>   # pin for writes; omit --ldap on discovery sweeps
   cd "$WORKLOG_REPO"
   git config pull.rebase false && git config pull.ff true
-  git pull --no-rebase --autostash
+  git pull --no-rebase   # no --autostash: a dirty task file makes it refuse, not stash and pop a conflict
   read AGENTS.md and follow it
   # Prefer: direnv exec "$WORKLOG_REPO" "$WORKLOG_BIN/<helper>.sh" …
 
