@@ -11,6 +11,13 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
+# BASH_ENV is sourced by every non-interactive bash, so a profile that exports
+# WORKLOG_REPO there re-exports the real vault inside each fixture AFTER the
+# `env -u` scrub below. Observed 2026-12-12: a suite run from an agent tool
+# shell (BASH_ENV=~/.shell_common.local) committed and pushed fixture tasks
+# (p2-proj, transcripts/dumptest.md) into the real vault. Drop it for good.
+unset BASH_ENV ENV
+
 pass=0
 fail=0
 skip=0
