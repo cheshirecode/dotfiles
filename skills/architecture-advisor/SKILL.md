@@ -44,6 +44,10 @@ or cloud vendor is a choice to justify, never the default conclusion of this ski
   downstream latency, bandwidth, retries, and activation/coordination time. For web
   experience, inspect the browser waterfall, rendering/interactions and actual
   media/cache behavior; HTML status or server RPS alone cannot answer that question.
+  For startup dependency analysis, identify the build, route and selected experience;
+  follow emitted HTML and static imports, then the dynamic imports actually invoked
+  by bootstrap and the initial route. Chunk names and general reachability do not
+  establish startup loading; verify fetched assets before making runtime claims.
 - **Experiments and load tests:** read [measurement.md](references/measurement.md).
   Use existing raw artifacts first; run only the smallest authorized experiment
   that distinguishes competing explanations. Fixture success establishes harness

@@ -265,6 +265,90 @@ skills:
       path: skills/artifact-gate
     install_to: ~/.claude/skills/artifact-gate
 
+  # Go guidance from github.com/samber/cc-skills-golang (MIT). Only the
+  # library-neutral skills that apply to plain net/http services are listed.
+  # One SHA pins all of them; bump it for every entry together.
+  - name: golang-code-style
+    description: "Golang code style conventions — line length and breaking, variable declarations, control flow clarity, when comments help vs hurt."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-code-style
+    install_to: ~/.claude/skills/golang-code-style
+
+  - name: golang-naming
+    description: "Go (Golang) naming conventions — covers packages, constructors, structs, interfaces, constants, enums, errors, booleans, receivers, getters/setters, functional options, acronyms, test functions, and subtest names."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-naming
+    install_to: ~/.claude/skills/golang-naming
+
+  - name: golang-error-handling
+    description: "Idiomatic Golang error handling — creation, wrapping with %w, errors.Is/As, errors.Join, custom error types, sentinel errors, panic/recover, the single handling rule, structured logging with slog, HTTP request logging middleware, and samber/oops for production errors."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-error-handling
+    install_to: ~/.claude/skills/golang-error-handling
+
+  - name: golang-concurrency
+    description: "Golang concurrency design — goroutine lifecycle and leak prevention, channels and `select`, channel ownership and direction, `sync.Mutex`/`RWMutex`/`sync.Map`/`sync.Once`/atomics, `errgroup`, `singleflight`, worker pools, and fan-out/fan-in pipelines."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-concurrency
+    install_to: ~/.claude/skills/golang-concurrency
+
+  - name: golang-context
+    description: "Idiomatic context.Context usage in Golang — propagation through API boundaries, cancellation, timeouts and deadlines, request-scoped values, context.WithoutCancel for background work outliving requests."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-context
+    install_to: ~/.claude/skills/golang-context
+
+  - name: golang-safety
+    description: "Defensive Golang coding against accidental bugs — nil panics, typed-nil interfaces, `append` backing-array aliasing, silent int64-to-int32 truncation, float `==` comparison, `defer` inside loops, defensive copies of slices and maps, and usable zero values."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-safety
+    install_to: ~/.claude/skills/golang-safety
+
+  - name: golang-testing
+    description: "Production-ready Golang tests — table-driven tests, testify suites and mocks, parallel tests, fuzzing, fixtures, goroutine leak detection with goleak, snapshot testing, code coverage, integration tests, idiomatic test naming."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-testing
+    install_to: ~/.claude/skills/golang-testing
+
+  - name: golang-lint
+    description: "Linting best practices and golangci-lint configuration for Golang projects — running linters, configuring .golangci.yml, suppressing warnings with nolint directives, interpreting lint output, and selecting linters."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-lint
+    install_to: ~/.claude/skills/golang-lint
+
+  - name: golang-modernize
+    description: "Modernize Golang code to use recent language features, standard library improvements, and idiomatic patterns."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-modernize
+    install_to: ~/.claude/skills/golang-modernize
+
 # Notes:
 # - `source.ref: HEAD` is a placeholder for skills that live inside THIS repo
 #   (vendored under skills/<name>/). When a skill graduates to its own repo,

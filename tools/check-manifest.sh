@@ -70,6 +70,11 @@ for s in m.get("skills", []):
         ref = src.get("ref", "")
         if not re.fullmatch(r"[0-9a-f]{40}", ref):
             problems.append(f"{name}: source.ref='{ref}' not a 40-hex SHA (type:git requires SHA pinning)")
+        if not src.get("repo"):
+            problems.append(f"{name}: source.type='git' requires source.repo")
+        gpath = src.get("path")
+        if gpath and (gpath.startswith("/") or ".." in pathlib.PurePosixPath(gpath).parts):
+            problems.append(f"{name}: source.path '{gpath}' must be a relative path inside the repo")
     inst = s.get("install_to")
     if inst in seen_install_to:
         problems.append(f"{name}: install_to '{inst}' collides with '{seen_install_to[inst]}'")

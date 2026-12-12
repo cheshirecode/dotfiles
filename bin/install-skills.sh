@@ -290,12 +290,22 @@ def install_git(entry):
         print(f"  upgrade {name}: {cache} → {ref[:12]}")
         run(["git", "-C", str(cache), "fetch", "--quiet", "origin"])
         run(["git", "-C", str(cache), "checkout", "--quiet", ref])
-    source_info = f"git:{repo}@{ref}"
+    # An optional source.path installs one skill directory from a repo that
+    # ships many. The checkout itself stays whole so one SHA pins them all.
+    subdir = entry["source"].get("path", "")
+    skill_dir = cache / subdir if subdir else cache
+    if subdir and (pathlib.PurePosixPath(subdir).is_absolute() or ".." in pathlib.PurePosixPath(subdir).parts):
+        sys.stderr.write(f"install-skills: refusing {name}: source.path='{subdir}' must stay inside the repo\n")
+        sys.exit(3)
+    if not dry and not (skill_dir / "SKILL.md").is_file():
+        sys.stderr.write(f"install-skills: refusing {name}: {skill_dir} has no SKILL.md at {ref[:12]}\n")
+        sys.exit(3)
+    source_info = f"git:{repo}@{ref}" + (f":{subdir}" if subdir else "")
     destinations = install_destinations(entry)
     for dst in destinations:
-        refuse_if_unowned(dst, name, cache, source_info)
+        refuse_if_unowned(dst, name, skill_dir, source_info)
     for dst in destinations:
-        link_or_copy(cache, dst, name, source_info)
+        link_or_copy(skill_dir, dst, name, source_info)
     return True
 
 installed = 0
