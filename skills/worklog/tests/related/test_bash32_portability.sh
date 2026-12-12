@@ -4,11 +4,11 @@
 # shell without set -e the same call leaves the array silently empty
 # (fixed in 2bdaaac, which shipped without a test). The suite
 # runs under `env bash` — Homebrew bash 5 on the machines that develop this
-# repo — so nothing here would catch the builtin coming back. Two guards:
-#   1. static: no bash-4-only builtin appears in skills/worklog/bin/*.sh
-#      (portable; works even where /bin/bash is bash 5)
-#   2. functional: related-search.sh produces real output under /bin/bash
-#      (on macOS that is bash 3.2, the interpreter that actually broke)
+# repo — so nothing here would catch the builtin coming back. The static
+# guard (no bash-4-only construct anywhere under skills/worklog) lives in
+# tests/hygiene/test_bash32_portable.sh. This one is functional:
+# related-search.sh produces real output under /bin/bash (on macOS that is
+# bash 3.2, the interpreter that actually broke).
 #
 # Exit: 0 all cases pass, 1 otherwise.
 
@@ -24,20 +24,7 @@ fail() { FAIL=1; printf '  FAIL   %s\n' "$1" >&2; }
 
 unset WORKLOG_LDAP || true
 
-echo "=== 1. no bash-4-only builtins in bin/*.sh ==="
-# mapfile/readarray and `declare -A` do not exist in bash 3.2. Without set -e
-# the failed mapfile leaves an empty array and the script keeps going on data
-# it never read. Keep them out rather than trusting review to spot them.
-set +e
-HITS="$(grep -nE '\bmapfile\b|\breadarray\b|declare -A' "$ROOT"/bin/*.sh 2>/dev/null)"
-set -e
-if [ -z "$HITS" ]; then
-  pass "bin/*.sh is free of mapfile/readarray/declare -A"
-else
-  fail "bash-4-only builtins found: $(tr '\n' '/' <<<"$HITS")"
-fi
-
-echo "=== 2. related-search.sh works under /bin/bash ==="
+echo "=== related-search.sh works under /bin/bash ==="
 REPO="$TMP/repo"
 mkdir -p "$REPO/people/tester/active" "$REPO/people/tester/archive"
 cat > "$REPO/people/tester/active/t.md" <<'EOF'
