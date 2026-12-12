@@ -79,6 +79,17 @@ for shape in markers dupkey; do
   ck "$shape: origin unchanged" "[ \"\$(git -C '$TMP/origin.git' rev-parse main)\" = '$BEFORE' ]"
 done
 
+echo "worktree: markers only in the working file (the incident's exact shape)"
+fresh setext
+markers > "$TMP/wl/$REL"
+BEFORE=$(git -C "$TMP/wl" rev-parse HEAD)
+OUT=$(cd "$TMP/wl" && bash "$ROOT/bin/checkpoint.sh" thing --next="new" 2>&1); RC=$?
+PAT="$REL:9: conflict marker"
+ck "worktree: checkpoint refuses" "[ $RC != 0 ]" "$OUT"
+ck "worktree: checkpoint names the file and line 9" 'printf "%s" "$OUT" | grep -qF -- "$PAT"' "$OUT"
+ck "worktree: checkpoint committed nothing" "[ \"\$(git -C '$TMP/wl' rev-parse HEAD)\" = '$BEFORE' ]"
+ck "worktree: the damaged file is left for repair, not discarded" "grep -q '^<<<<<<< Updated upstream' '$TMP/wl/$REL'"
+
 echo "control: setext underline"
 fresh setext
 OUT=$(bash "$ROOT/bin/lint.sh" --file="$REL" 2>&1)
@@ -87,4 +98,4 @@ OUT=$(python3 "$ROOT/bin/_integrity.py" "$TMP/wl/$REL" 2>&1); RC=$?
 ck "control: _integrity.py passes it" "[ $RC = 0 ]" "$OUT"
 
 printf '\n  %d passed, %d failed\n' "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ] && [ "$PASS" -ge 20 ]  # inert-lane floor: both shapes and the control ran
+[ "$FAIL" -eq 0 ] && [ "$PASS" -ge 24 ]  # inert-lane floor: both shapes, the worktree case and the control ran
