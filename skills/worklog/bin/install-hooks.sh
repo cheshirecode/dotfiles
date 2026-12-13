@@ -8,9 +8,9 @@
 #     - bin/autosave.sh        → uncommitted worklog edits land in git
 #                                 before the compact summary / session ends.
 #     - bin/autosave-flush.sh  → SessionEnd only: push debounced autosaves.
-#     - bin/compact-kernels.sh → one resume kernel per active task is dumped
-#                                 to _worklog/.cache/compact-kernels.md so
-#                                 the next session re-orients on one file.
+#     - bin/compact-kernels.sh is NOT a hook (2026-12-13): it cost ~0.55 s on
+#       every compaction and session end, and only preamble.sh reads its cache,
+#       so preamble.sh builds the cache when stale. Install removes old entries.
 #     - bin/guard-dispatch.py  → PreToolUse: runs the guard modules in
 #                                 people/<namespace>/guards/ (injected, not
 #                                 shipped here). Installed only when that
@@ -195,10 +195,11 @@ except (json.JSONDecodeError, ValueError) as e:
 # the caller's guards directory exists.
 EVENTS = ("PreCompact", "SessionEnd", "PreToolUse")
 has_guards = os.path.isdir(guards_dir)
-# SessionEnd adds autosave-flush after kernels to push debounced autosaves.
+# SessionEnd adds autosave-flush to push debounced autosaves. compact-kernels
+# is not wired (preamble.sh builds the cache); install strips old entries.
 SCRIPTS_BY_EVENT = {
-  "PreCompact": (autosave, kernels),
-  "SessionEnd": (autosave, kernels, flush),
+  "PreCompact": (autosave,),
+  "SessionEnd": (autosave, flush),
   "PreToolUse": (dispatch,) if has_guards else (),
 }
 AUTOSAVE_FLAGS = {"PreCompact": "--trigger=pre-compact", "SessionEnd": "--trigger=session-end"}
@@ -282,7 +283,7 @@ if not changed:
 
 if write:
   p.write_text(rendered)
-  print(f"install-hooks: {mode}ed worklog hooks (PreCompact + SessionEnd × autosave + compact-kernels + flush)")
+  print(f"install-hooks: {mode}ed worklog hooks (PreCompact + SessionEnd × autosave + flush)")
   if mode == "install":
     print(f"install-hooks: guards {'from ' + guards_dir if has_guards else 'none (no ' + guards_dir + ')'}")
   print(f"install-hooks: wrote {settings_path}")

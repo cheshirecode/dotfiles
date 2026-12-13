@@ -101,15 +101,15 @@ active_namespace="$(find "people/$LDAP/active" -maxdepth 1 -name '*.md' -type f 
 # line is intentionally separate so fresh agents can tell degraded cache state
 # from "no work".
 printf '\n### roster\n'
-if [[ -f .cache/compact-kernels.json ]]; then
+# probe_kernels sets kernel_state (missing|stale|invalid|mismatch|fresh) and the
+# kernel_* numbers. No hook writes the cache any more (2026-12-13; it cost
+# ~0.55 s on every compaction and session end), so a missing, stale or drifted
+# cache is rebuilt here. An invalid cache stays as it is for a person to read.
+probe_kernels() {
+  kernel_state="missing"
+  [[ -f .cache/compact-kernels.json ]] || return 0
   kernel_mtime="$(stat -c %Y .cache/compact-kernels.json 2>/dev/null || stat -f %m .cache/compact-kernels.json 2>/dev/null || echo 0)"
   kernel_age=$(( $(date +%s) - kernel_mtime ))
-  # Counts alone cannot detect drift: archive one task and create another inside
-  # the freshness window and the totals still match while the roster is wrong
-  # (missing the new task, listing the archived one). Compare the slug *sets*.
-  # Prints "<count>\t<missing>\t<extra>" — missing = active on disk but absent
-  # from the cache (includes tasks compact-kernels.sh silently skipped for
-  # unparseable frontmatter), extra = cached but no longer active.
   kernel_probe="$(python3 - .cache/compact-kernels.json "people/$LDAP/active" "$SCRIPT_DIR" <<'PY' 2>/dev/null || echo invalid
 import json
 import pathlib
@@ -136,32 +136,49 @@ for path in sorted(pathlib.Path(sys.argv[2]).glob("*.md")):
 print("%d\t%d\t%d" % (len(value), len(live - cached), len(cached - live)))
 PY
 )"
-  roster_mode="kernels"
   if [[ "$kernel_age" -gt 3600 || "$kernel_probe" == "stale" ]]; then
-    printf '!! roster-health: stale age=%ss active_namespace=%s active_total=%s\n' "$kernel_age" "${active_namespace:-0}" "${active_total:-0}"
-    roster_mode="raw"
+    kernel_state="stale"
   elif [[ "$kernel_probe" == "invalid" ]]; then
-    printf '!! roster-health: invalid kernels active_namespace=%s active_total=%s\n' "${active_namespace:-0}" "${active_total:-0}"
-    roster_mode="raw"
+    kernel_state="invalid"
   else
     kernel_count="${kernel_probe%%$'\t'*}"
     kernel_drift="${kernel_probe#*$'\t'}"
     kernel_missing="${kernel_drift%%$'\t'*}"
     kernel_extra="${kernel_drift##*$'\t'}"
     if [[ "$kernel_count" != "${active_namespace:-0}" ]] || (( kernel_missing + kernel_extra > 0 )); then
-      printf '!! roster-health: mismatch kernels=%s active_namespace=%s active_total=%s missing=%s extra=%s\n' \
-        "$kernel_count" "${active_namespace:-0}" "${active_total:-0}" "$kernel_missing" "$kernel_extra"
-      roster_mode="raw"
+      kernel_state="mismatch"
     else
-      printf '# roster-health: fresh kernels=%s active_namespace=%s active_total=%s\n' "$kernel_count" "${active_namespace:-0}" "${active_total:-0}"
+      kernel_state="fresh"
     fi
   fi
-  if [[ "$roster_mode" == "raw" ]]; then
-    bash "$SCRIPT_DIR/kernels-roster.sh" --raw
-  else
-    bash "$SCRIPT_DIR/kernels-roster.sh"
-  fi
-else
-  printf '!! roster-health: missing active_namespace=%s active_total=%s\n' "${active_namespace:-0}" "${active_total:-0}"
+}
+probe_kernels
+case "$kernel_state" in
+  missing|stale|mismatch)
+    kernel_was="$kernel_state"
+    if bash "$SCRIPT_DIR/compact-kernels.sh" >/dev/null 2>&1; then
+      printf '# roster-health: rebuilt kernels (was %s)\n' "$kernel_was"
+      probe_kernels
+    fi
+    ;;
+esac
+roster_mode="raw"
+case "$kernel_state" in
+  missing)
+    printf '!! roster-health: missing active_namespace=%s active_total=%s\n' "${active_namespace:-0}" "${active_total:-0}" ;;
+  stale)
+    printf '!! roster-health: stale age=%ss active_namespace=%s active_total=%s\n' "$kernel_age" "${active_namespace:-0}" "${active_total:-0}" ;;
+  invalid)
+    printf '!! roster-health: invalid kernels active_namespace=%s active_total=%s\n' "${active_namespace:-0}" "${active_total:-0}" ;;
+  mismatch)
+    printf '!! roster-health: mismatch kernels=%s active_namespace=%s active_total=%s missing=%s extra=%s\n' \
+      "$kernel_count" "${active_namespace:-0}" "${active_total:-0}" "$kernel_missing" "$kernel_extra" ;;
+  fresh)
+    roster_mode="kernels"
+    printf '# roster-health: fresh kernels=%s active_namespace=%s active_total=%s\n' "$kernel_count" "${active_namespace:-0}" "${active_total:-0}" ;;
+esac
+if [[ "$roster_mode" == "raw" ]]; then
   bash "$SCRIPT_DIR/kernels-roster.sh" --raw
+else
+  bash "$SCRIPT_DIR/kernels-roster.sh"
 fi

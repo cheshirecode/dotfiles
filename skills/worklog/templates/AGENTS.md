@@ -320,7 +320,7 @@ full detail, using this mtime gate:
 ```
 If the gate passes, read it once for all-active-tasks orientation (~7 lines per task). The file also carries a `# Stale after: <ISO>` header as a secondary cue. If stale or absent, skip and fall through to per-task reads. Then **re-read `people/<ldap>/active/<slug>.md` before your first action**, and state the slug + `next_action:` back to the user as a verification check. If the compact summary and the file disagree, the file wins.
 
-Claude Code only: wire `"$WORKLOG_BIN/autosave.sh"` + `"$WORKLOG_BIN/compact-kernels.sh"` as `PreCompact` and `SessionEnd` hooks so uncommitted task edits land in git before the summary bakes in, AND a resume kernel per active task is dumped to `.cache/compact-kernels.md` for the next session. `"$WORKLOG_BIN/install-hooks.sh" --write` (idempotent). Codex CLI / Cursor have no hook equivalent; they rely on layer 3 (re-read the file on resume — and may manually run `"$WORKLOG_BIN/compact-kernels.sh"` before ending a session). Full detail: [docs/protocol.md § Surviving compaction](./docs/protocol.md#surviving-compaction).
+Claude Code only: wire `"$WORKLOG_BIN/autosave.sh"` as `PreCompact` and `SessionEnd` hooks so uncommitted task edits land in git before the summary bakes in. `"$WORKLOG_BIN/preamble.sh"` builds `.cache/compact-kernels.md` (one resume kernel per active task) when it is missing, older than 1h, or out of date; no hook writes it. `"$WORKLOG_BIN/install-hooks.sh" --write` (idempotent). Codex CLI / Cursor have no hook equivalent; they rely on layer 3 (re-read the file on resume — and may manually run `"$WORKLOG_BIN/compact-kernels.sh"` before ending a session). Full detail: [docs/protocol.md § Surviving compaction](./docs/protocol.md#surviving-compaction).
 
 ### Work breakdown with sequential-thinking
 
@@ -358,7 +358,7 @@ Worklog uses several derived caches under `.cache/` (gitignored — per-machine,
 
 | Cache | Producer | Consumer | Freshness |
 |---|---|---|---|
-| `.cache/compact-kernels.md` + `.json` | `"$WORKLOG_BIN/compact-kernels.sh"` (PreCompact + SessionEnd hooks) | `/worklog init` preamble, fresh-session resume | 1h |
+| `.cache/compact-kernels.md` + `.json` | `"$WORKLOG_BIN/compact-kernels.sh"` (run by `preamble.sh` when stale) | `/worklog init` preamble, fresh-session resume | 1h |
 | `.cache/index.jsonl` | `"$WORKLOG_BIN/index.sh"` | `"$WORKLOG_BIN/search.sh"`, archive orphan-check | regenerated on demand |
 | `.cache/index.embeddings.jsonl` | `"$WORKLOG_BIN/embed.sh"` | `"$WORKLOG_BIN/search.sh" --semantic` | rebuild explicitly |
 | `.cache/claims/` (advisory mutex state) | `"$WORKLOG_BIN/_claim.py"` via `"$WORKLOG_BIN/project.sh"` | per-task claim arbitration | TTL per claim |

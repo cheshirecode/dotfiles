@@ -78,10 +78,11 @@ preamble="$(
   WORKLOG_REPO="$TMP" WORKLOG_LDAP=tester \
     "$WORKLOG_BIN/preamble.sh" --minimal
 )"
-grep -q 'roster-health: stale' <<< "$preamble"
-grep -q 'raw fallback shown 1/1 tasks' <<< "$preamble"
+# A stale cache is rebuilt from the current task state (no hook writes it).
+grep -q 'roster-health: rebuilt kernels (was stale)' <<< "$preamble"
+grep -q '# roster-health: fresh kernels=1' <<< "$preamble"
 if ! grep -q $'cache-task\tin-progress\tUse the updated raw task state' <<< "$preamble"; then
-  echo "FAIL: stale kernels did not fall back to current raw task state"
+  echo "FAIL: stale kernels were not rebuilt from the current task state"
   exit 1
 fi
 
@@ -128,8 +129,8 @@ mismatch_preamble="$(
   WORKLOG_REPO="$TMP" WORKLOG_LDAP=tester \
     "$WORKLOG_BIN/preamble.sh" --minimal
 )"
-grep -q 'roster-health: mismatch kernels=1 active_namespace=2 active_total=2' <<< "$mismatch_preamble"
-grep -q 'raw fallback shown 2/2 tasks' <<< "$mismatch_preamble"
+grep -q 'roster-health: rebuilt kernels (was mismatch)' <<< "$mismatch_preamble"
+grep -q '# roster-health: fresh kernels=2 active_namespace=2 active_total=2' <<< "$mismatch_preamble"
 grep -q $'cache-task\tin-progress\tUse the updated raw task state' <<< "$mismatch_preamble"
 grep -q $'raw-only-task\tdraft\tRead the raw-only task' <<< "$mismatch_preamble"
 
@@ -138,7 +139,7 @@ missing_preamble="$(
   WORKLOG_REPO="$TMP" WORKLOG_LDAP=tester \
     "$WORKLOG_BIN/preamble.sh" --minimal
 )"
-grep -q 'roster-health: missing' <<< "$missing_preamble"
+grep -q 'roster-health: rebuilt kernels (was missing)' <<< "$missing_preamble"
 grep -q $'cache-task\tin-progress\tUse the updated raw task state' <<< "$missing_preamble"
 
-echo "ok: stale index rebuilds and stale kernels fall through to raw context"
+echo "ok: stale index rebuilds, stale kernels rebuild, invalid kernels fall through to raw context"

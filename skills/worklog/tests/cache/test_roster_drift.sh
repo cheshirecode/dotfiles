@@ -53,19 +53,15 @@ preamble="$(
     "$WORKLOG_BIN/preamble.sh" --minimal
 )"
 
-if grep -q 'roster-health: fresh' <<< "$preamble"; then
+if grep -q 'roster-health: fresh' <<< "$preamble" && ! grep -q 'rebuilt kernels' <<< "$preamble"; then
   echo "FAIL: cache holding an archived task and missing a new one reported fresh"
   printf '%s\n' "$preamble" | grep 'roster-health'
   exit 1
 fi
-if ! grep -q 'roster-health: mismatch kernels=2 active_namespace=2 active_total=2 missing=1 extra=1' <<< "$preamble"; then
-  echo "FAIL: expected a mismatch line naming the missing and extra slugs"
+# Since 2026-12-13 preamble rebuilds a drifted cache (no hook writes it).
+if ! grep -q 'roster-health: rebuilt kernels (was mismatch)' <<< "$preamble"; then
+  echo "FAIL: expected preamble to rebuild the drifted cache"
   printf '%s\n' "$preamble" | grep 'roster-health'
-  exit 1
-fi
-# Degraded health must be loud, not a `#` comment a reader scrolls past.
-if grep -Eq '^#[[:space:]]*roster-health: mismatch' <<< "$preamble"; then
-  echo "FAIL: degraded roster-health is still commented out"
   exit 1
 fi
 if ! grep -q $'task-c\tin-progress\tWork on task-c' <<< "$preamble"; then
