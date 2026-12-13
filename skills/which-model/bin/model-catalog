@@ -25,21 +25,15 @@ VERY_STALE_AFTER_SECONDS = 5 * 24 * 60 * 60
 ENVS = {"codex", "cursor", "claude", "opencode", "openrouter", "unknown"}
 PROVIDERS = {"codex", "cursor", "claude", "opencode", "openrouter"}
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
-# The which-model skill runs inside an LLM session and never holds an Anthropic API
-# key: the session itself can list models and inject that JSON via
-# WHICH_MODEL_CATALOG_SOURCE. With no injection we build from the dated docs snapshot
-# below (IDs + pricing/limits), so the claude catalog works offline and key-free.
-# Provenance, not a snapshot date: every Claude id, price, context window and
-# max-output figure below is transcribed from the claude-api reference bundled with
-# this harness (its shared/models.md and shared/model-migration.md). That reference
-# carries no publication date, so the age of the data is genuinely unknown. We say so
-# instead of stamping a date the data never had, and an undated source is always
-# treated as stale so it can never be presented as current.
-ANTHROPIC_REFERENCE = "bundled claude-api reference (shared/models.md, shared/model-migration.md)"
+MODELS_DEV_URL = "https://models.dev/api.json"
+ANTHROPIC_REFERENCE = (
+    "https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md"
+)
+ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing"
+OPENAI_MODELS_URL = "https://developers.openai.com/api/docs/models"
 UNKNOWN_DATA_AGE = "unknown"
-# Hand-written ENV_SEEDS below carry no live source; this is the date they were
-# last curated. Staleness is computed from the data date, not from build time.
-SEED_DATA_AS_OF = "2026-01-21"
+SEED_DATA_AS_OF = "2026-12-13"
+ANTHROPIC_DATA_AS_OF = "2026-12-13"
 
 
 TASK_ALIASES = {
@@ -63,240 +57,17 @@ TASK_ALIASES = {
 }
 
 
-CODEX_SEED_CAVEAT = (
-    "Seed-only record: there is no live OpenAI catalog fetch behind the codex "
-    "profile, so the ID, price, and availability here are unverified — confirm "
-    "in the harness and against OpenAI's pricing page before quoting dollars."
-)
-
+# The public model index verifies these ids. The offline shortlist does not
+# establish that a particular Codex picker, account or dispatcher offers them.
+CODEX_SEED_IDS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol")
+SEED_REFERENCES = {
+    "codex": OPENAI_MODELS_URL,
+    "cursor": "Generic lane; check the Cursor editor picker",
+    "opencode": MODELS_DEV_URL,
+    "openrouter": OPENROUTER_MODELS_URL,
+    "unknown": "Generic lane; identify the harness before choosing a model",
+}
 ENV_SEEDS = {
-    "codex": [
-        {
-            "id": "gpt-5.6-luna",
-            "display_name": "GPT-5.6 Luna",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 1.0,
-            "output_price_per_mtok": 6.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["mechanical_search", "routine_coding", "cheap_parallel_voter"],
-            "caveats": [CODEX_SEED_CAVEAT, "Use a stronger lane for high-risk final synthesis."],
-            "confidence": "seeded",
-            "generation": 5.6,
-        },
-        {
-            "id": "gpt-5.6-terra",
-            "display_name": "GPT-5.6 Terra",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 2.5,
-            "output_price_per_mtok": 15.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "long_context_review", "planning"],
-            "caveats": [CODEX_SEED_CAVEAT, "More expensive than small/search lanes."],
-            "confidence": "seeded",
-            "generation": 5.6,
-        },
-        {
-            "id": "gpt-5.6-sol",
-            "display_name": "GPT-5.6 Sol",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 5.0,
-            "output_price_per_mtok": 30.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["final_synthesis", "visual_design", "large_refactor"],
-            "caveats": [CODEX_SEED_CAVEAT, "Reserve for work where judgment quality clears the cost."],
-            "confidence": "seeded",
-            "generation": 5.6,
-        },
-        {
-            "id": "gpt-5.5",
-            "display_name": "GPT-5.5",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 5.0,
-            "output_price_per_mtok": 30.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "long_context_review", "planning", "final_synthesis"],
-            "caveats": [CODEX_SEED_CAVEAT, "Prefer GPT-5.6 Sol unless a GPT-5.5-specific baseline is required."],
-            "confidence": "seeded",
-            "generation": 5.5,
-        },
-        {
-            "id": "gpt-5.5-pro",
-            "display_name": "GPT-5.5 Pro",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 30.0,
-            "output_price_per_mtok": 180.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["final_synthesis", "large_refactor"],
-            "caveats": [CODEX_SEED_CAVEAT, "Premium slow lane; reserve for hard problems where extra compute is justified."],
-            "confidence": "seeded",
-            "generation": 5.5,
-        },
-        {
-            "id": "gpt-5.4",
-            "display_name": "GPT-5.4",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 2.5,
-            "output_price_per_mtok": 15.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "long_context_review", "planning"],
-            "caveats": [CODEX_SEED_CAVEAT, "Older affordable frontier lane; compare against GPT-5.6 Terra first."],
-            "confidence": "seeded",
-            "generation": 5.4,
-        },
-        {
-            "id": "gpt-5.4-pro",
-            "display_name": "GPT-5.4 Pro",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 30.0,
-            "output_price_per_mtok": 180.0,
-            "context_window": 1_050_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["final_synthesis", "large_refactor"],
-            "caveats": [CODEX_SEED_CAVEAT, "Older premium slow lane; prefer newer premium lanes unless reproducing history."],
-            "confidence": "seeded",
-            "generation": 5.4,
-        },
-        {
-            "id": "gpt-5.4-mini",
-            "display_name": "GPT-5.4 mini",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 0.75,
-            "output_price_per_mtok": 4.5,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["mechanical_search", "routine_coding", "cheap_parallel_voter"],
-            "caveats": [CODEX_SEED_CAVEAT, "Good low-cost coding/subagent lane when GPT-5.6 Luna is unavailable."],
-            "confidence": "seeded",
-            "generation": 5.4,
-        },
-        {
-            "id": "gpt-5.4-nano",
-            "display_name": "GPT-5.4 nano",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 0.2,
-            "output_price_per_mtok": 1.25,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["mechanical_search", "cheap_parallel_voter"],
-            "caveats": [CODEX_SEED_CAVEAT, "Best for simple classification, extraction, ranking, and cheap subagents."],
-            "confidence": "seeded",
-            "generation": 5.4,
-        },
-        {
-            "id": "gpt-5.3-codex",
-            "display_name": "GPT-5.3-Codex",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 1.75,
-            "output_price_per_mtok": 14.0,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "large_refactor", "agentic_workflow"],
-            "caveats": [CODEX_SEED_CAVEAT, "Codex-optimized coding lane; compare against newer GPT-5.6 lanes."],
-            "confidence": "seeded",
-            "generation": 5.3,
-        },
-        {
-            "id": "gpt-5-codex",
-            "display_name": "GPT-5-Codex",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 1.25,
-            "output_price_per_mtok": 10.0,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "agentic_workflow"],
-            "caveats": [CODEX_SEED_CAVEAT, "Older Codex-optimized lane; keep for compatibility and historical comparisons."],
-            "confidence": "seeded",
-            "generation": 5.0,
-        },
-        {
-            "id": "gpt-5-mini",
-            "display_name": "GPT-5 mini",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 0.25,
-            "output_price_per_mtok": 2.0,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["mechanical_search", "routine_coding", "cheap_parallel_voter"],
-            "caveats": [CODEX_SEED_CAVEAT, "Older low-cost GPT-5 lane; prefer newer small lanes when available."],
-            "confidence": "seeded",
-            "generation": 5.0,
-        },
-        {
-            "id": "gpt-5-nano",
-            "display_name": "GPT-5 nano",
-            "provider": "openai",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": 0.05,
-            "output_price_per_mtok": 0.4,
-            "context_window": 400_000,
-            "max_output": 128_000,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["mechanical_search", "cheap_parallel_voter"],
-            "caveats": [CODEX_SEED_CAVEAT, "Cheapest older GPT-5 lane for simple high-volume tasks."],
-            "confidence": "seeded",
-            "generation": 5.0,
-        },
-    ],
-    "claude": [
-        {
-            "id": "claude-haiku-latest",
-            "display_name": "Claude Haiku latest",
-            "provider": "anthropic",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": None,
-            "output_price_per_mtok": None,
-            "context_window": None,
-            "max_output": None,
-            "capabilities": ["text", "code"],
-            "task_fit": ["mechanical_search", "cheap_parallel_voter"],
-            "caveats": ["Resolve exact model and price from Anthropic before quoting dollars."],
-            "confidence": "seeded",
-        },
-        {
-            "id": "claude-sonnet-latest",
-            "display_name": "Claude Sonnet latest",
-            "provider": "anthropic",
-            "availability": "requires_harness_check",
-            "input_price_per_mtok": None,
-            "output_price_per_mtok": None,
-            "context_window": None,
-            "max_output": None,
-            "capabilities": ["text", "image_input", "code", "tools", "reasoning"],
-            "task_fit": ["routine_coding", "long_context_review", "planning"],
-            "caveats": ["Refresh Anthropic catalog for exact current model IDs."],
-            "confidence": "seeded",
-        },
-    ],
     "cursor": [
         {
             "id": "cursor-default-fast",
@@ -318,8 +89,8 @@ ENV_SEEDS = {
     ],
     "opencode": [
         {
-            "id": "opencode/zen-recommended",
-            "display_name": "OpenCode Zen recommended lane",
+            "id": "opencode/big-pickle",
+            "display_name": "OpenCode Zen Big Pickle",
             "provider": "opencode",
             "availability": "requires_harness_check",
             "input_price_per_mtok": None,
@@ -504,7 +275,10 @@ def atomic_write_json(path: pathlib.Path, payload: dict) -> None:
 
 
 def load_json_url(url: str) -> object:
-    with urllib.request.urlopen(url, timeout=15) as response:
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "which-model/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -542,8 +316,8 @@ def from_models_dev(payload: object, env: str) -> list[dict]:
         model_id = item.get("id") or item.get("slug") or item.get("name")
         if not model_id:
             continue
-        pricing = item.get("pricing") or {}
-        context = item.get("context") or item.get("limits") or {}
+        pricing = item.get("cost") or item.get("pricing") or {}
+        context = item.get("limit") or item.get("context") or item.get("limits") or {}
         capabilities = item.get("capabilities") or item.get("features") or {}
         modalities = item.get("modalities") or {}
         cap_list = sorted(
@@ -552,24 +326,33 @@ def from_models_dev(payload: object, env: str) -> list[dict]:
                 for group in (capabilities, modalities)
                 if isinstance(group, dict)
                 for key, enabled in group.items()
-                if enabled
+                if enabled and isinstance(enabled, bool)
             }
+            | ({"image_input"} if "image" in (modalities.get("input") or []) else set())
+            | ({"tools"} if item.get("tool_call") else set())
+            | ({"reasoning"} if item.get("reasoning") else set())
         )
         if not cap_list:
             cap_list = ["text"]
+        # Models.dev uses ids relative to a provider. OpenCode accepts the
+        # provider-prefixed id, even when the relative id itself has a slash.
+        if "limit" in item and provider != "unknown":
+            model_id = f"{provider}/{model_id}"
         task_fit = infer_task_fit(str(model_id), cap_list)
+        declared_provider = item.get("provider")
         models.append(
             {
                 "id": str(model_id),
                 "display_name": str(item.get("name") or model_id),
-                "provider": str(item.get("provider") or provider),
+                "provider": declared_provider if isinstance(declared_provider, str) else provider,
                 "availability": "requires_harness_check" if env != "opencode" else "selectable_if_configured",
-                "input_price_per_mtok": number_or_none(pricing.get("input") or pricing.get("input_price")),
-                "output_price_per_mtok": number_or_none(pricing.get("output") or pricing.get("output_price")),
+                "input_price_per_mtok": number_or_none(pricing.get("input", pricing.get("input_price"))),
+                "output_price_per_mtok": number_or_none(pricing.get("output", pricing.get("output_price"))),
                 "context_window": int_or_none(context.get("context") or context.get("input") or item.get("context_length")),
                 "max_output": int_or_none(context.get("output") or item.get("max_output")),
                 "capabilities": cap_list,
                 "task_fit": task_fit,
+                "open_weights": item.get("open_weights"),
                 "caveats": [],
                 "confidence": "fresh",
             }
@@ -587,7 +370,6 @@ def price_per_mtok(value: object) -> float | None:
 
 
 def from_openrouter(payload: object, env: str, *, confidence: str = "fresh") -> list[dict]:
-    del env  # OpenRouter normalization is env-specific already at the call site.
     if isinstance(payload, dict):
         records = payload.get("data")
     else:
@@ -659,7 +441,10 @@ def from_openrouter(payload: object, env: str, *, confidence: str = "fresh") -> 
                 "id": model_id,
                 "display_name": str(item.get("name") or model_id),
                 "provider": model_id.split("/", 1)[0] if "/" in model_id else "openrouter",
-                "availability": "selectable_here",
+                "availability": (
+                    "selectable_here" if env == "openrouter" else
+                    "selectable_if_configured" if env == "opencode" else "requires_harness_check"
+                ),
                 "input_price_per_mtok": input_price,
                 "output_price_per_mtok": output_price,
                 "context_window": context_window,
@@ -689,6 +474,36 @@ FRONTIER_FIT = [
     "long_context_review", "planning", "visual_design",
 ]
 ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
+    (("fable-5-2", "fable-5.2"), {
+        "input_price_per_mtok": 8.0, "output_price_per_mtok": 40.0,
+        "context_window": 1_000_000, "max_output": 128_000,
+        "capabilities": CAPS_FULL, "generation": 5.2, "status": "active",
+        "task_fit": FRONTIER_FIT,
+    }),
+    (("mythos-5-2", "mythos-5.2"), {
+        "input_price_per_mtok": 8.0, "output_price_per_mtok": 40.0,
+        "context_window": 1_000_000, "max_output": 128_000,
+        "capabilities": CAPS_FULL, "generation": 5.2, "status": "active",
+        "access": "program_only", "task_fit": FRONTIER_FIT,
+    }),
+    (("opus-5-5", "opus-5.5"), {
+        "input_price_per_mtok": 4.0, "output_price_per_mtok": 20.0,
+        "context_window": 1_000_000, "max_output": 128_000,
+        "capabilities": CAPS_FULL, "generation": 5.5, "status": "active",
+        "task_fit": FRONTIER_FIT,
+    }),
+    (("sonnet-5-5", "sonnet-5.5"), {
+        "input_price_per_mtok": 2.0, "output_price_per_mtok": 10.0,
+        "context_window": 1_000_000, "max_output": 128_000,
+        "capabilities": CAPS_FULL, "generation": 5.5, "status": "active",
+        "task_fit": [*FRONTIER_FIT, "routine_coding"],
+    }),
+    (("haiku-5-5", "haiku-5.5"), {
+        "context_window": 1_000_000, "max_output": 128_000,
+        "capabilities": CAPS_FULL, "generation": 5.5, "status": "active",
+        "pricing_caveat": "Haiku 5.5 pricing varies by input length; consult the published tiers.",
+        "task_fit": ["cheap_parallel_voter", "mechanical_search", "routine_coding", "visual_design"],
+    }),
     (("fable-5-1", "fable-5.1"), {
         "input_price_per_mtok": 10.0, "output_price_per_mtok": 50.0,
         "context_window": 1_000_000, "max_output": 128_000,
@@ -748,14 +563,15 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
     # deprecated / retired tables, which carry no price, context or max-output
     # columns at all. Those fields stay null rather than inheriting a neighbour's.
     (("opus-4-5", "opus-4.5"), {
-        "capabilities": CAPS_FULL, "generation": 4.5, "status": "active",
+        "capabilities": CAPS_FULL, "generation": 4.5, "status": "deprecated",
+        "retires": "2027-01-22",
     }),
     (("opus-4-1", "opus-4.1"), {
-        "capabilities": CAPS_FULL, "generation": 4.1, "status": "deprecated",
+        "capabilities": CAPS_FULL, "generation": 4.1, "status": "retired",
         "retires": "2026-08-05",
     }),
-    (("opus-4-0", "opus-4.0", "opus-4-2025"), {
-        "capabilities": CAPS_FULL, "generation": 4.0, "status": "deprecated",
+    (("opus-4-0", "opus-4.0", "opus-4"), {
+        "capabilities": CAPS_FULL, "generation": 4.0, "status": "retired",
     }),
     (("sonnet-4-6", "sonnet-4.6"), {
         "input_price_per_mtok": 3.0, "output_price_per_mtok": 15.0,
@@ -763,10 +579,10 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
         "capabilities": CAPS_FULL, "generation": 4.6, "status": "active",
     }),
     (("sonnet-4-5", "sonnet-4.5"), {
-        "capabilities": CAPS_FULL, "generation": 4.5, "status": "active",
+        "capabilities": CAPS_FULL, "generation": 4.5, "status": "retired",
     }),
-    (("sonnet-4-0", "sonnet-4.0", "sonnet-4-2025"), {
-        "capabilities": CAPS_FULL, "generation": 4.0, "status": "deprecated",
+    (("sonnet-4-0", "sonnet-4.0", "sonnet-4"), {
+        "capabilities": CAPS_FULL, "generation": 4.0, "status": "retired",
     }),
     (("haiku-4-5", "haiku-4.5"), {
         "context_window": 200_000, "max_output": 64_000,
@@ -792,16 +608,16 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
         "capabilities": CAPS_LEGACY, "generation": 3.0, "status": "retired",
     }),
     (("3-haiku",), {
-        "capabilities": CAPS_LEGACY, "generation": 3.0, "status": "deprecated",
-        "retires": "2026-04-19",
+        "capabilities": CAPS_LEGACY, "generation": 3.0, "status": "retired",
+        "retires": "2026-04-20",
     }),
 ]
 
 
 def anthropic_metadata(model_id: str) -> dict | None:
-    lowered = model_id.lower()
-    for needles, metadata in ANTHROPIC_MODEL_METADATA:
-        if any(needle in lowered for needle in needles):
+    base = re.sub(r"-(?:\d{8}|latest)$", "", model_id.lower().removeprefix("claude-"))
+    for ids, metadata in ANTHROPIC_MODEL_METADATA:
+        if base in ids:
             return metadata
     return None
 
@@ -814,6 +630,11 @@ def anthropic_metadata(model_id: str) -> dict | None:
 # are enriched with a non-selectable availability and ranked last, so neither can be
 # presented as a recommendation.
 ANTHROPIC_CATALOG_SNAPSHOT: list[dict] = [
+    {"id": "claude-fable-5-2", "display_name": "Claude Fable 5.2"},
+    {"id": "claude-mythos-5-2", "display_name": "Claude Mythos 5.2"},
+    {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"},
+    {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
+    {"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5"},
     {"id": "claude-fable-5-1", "display_name": "Claude Fable 5.1"},
     {"id": "claude-mythos-5-1", "display_name": "Claude Mythos 5.1"},
     {"id": "claude-fable-5", "display_name": "Claude Fable 5"},
@@ -880,9 +701,10 @@ def from_anthropic(payload: object, env: str, *, confidence: str = "fresh") -> l
             availability = "selectable_if_configured"
         caveats: list[str] = []
         if status == "retired":
+            retires = (metadata or {}).get("retires")
+            when = f" on {retires}" if retires else ""
             caveats.append(
-                "Retired: no longer served, so it cannot be selected at all. Listed only "
-                "so historical lookups resolve; never a recommendation."
+                f"Retired on the Claude API{when}; it cannot be selected there. Listed for historical lookup."
             )
         elif status == "deprecated":
             retires = (metadata or {}).get("retires")
@@ -903,14 +725,14 @@ def from_anthropic(payload: object, env: str, *, confidence: str = "fresh") -> l
             )
         if metadata:
             caveats.append(
-                f"Lifecycle/pricing/context/limits transcribed from the {ANTHROPIC_REFERENCE}, "
-                "which carries no publication date; verify against current pricing before "
-                "billing decisions."
+                f"Claude API metadata reviewed {ANTHROPIC_DATA_AS_OF}: "
+                f"{ANTHROPIC_REFERENCE} and {ANTHROPIC_PRICING}. "
+                "Verify current pricing before billing decisions."
             )
             if metadata.get("input_price_per_mtok") is None:
                 caveats.append(
-                    "The reference states no per-token price for this model id; prices are "
-                    "null on purpose — look them up before quoting dollars."
+                    metadata.get("pricing_caveat")
+                    or "No per-token price is recorded for this model id; check provider pricing."
                 )
             if metadata.get("context_window") is None:
                 caveats.append(
@@ -998,32 +820,31 @@ def infer_task_fit(model_id: str, capabilities: list[str]) -> list[str]:
     return sorted(tags)
 
 
-def run_opencode_models() -> tuple[list[dict], dict]:
-    source = {"kind": "opencode", "command": "opencode models"}
-    if os.environ.get("WHICH_MODEL_SKIP_OPENCODE_CLI"):
-        return [], {**source, "status": "skipped"}
+def list_command(command: list[str], kind: str) -> tuple[list[str], dict]:
+    source = {"kind": kind, "command": " ".join(command)}
     try:
-        proc = subprocess.run(
-            ["opencode", "models"],
-            check=False,
-            text=True,
-            capture_output=True,
-            timeout=15,
-        )
+        proc = subprocess.run(command, check=False, text=True, capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         return [], {**source, "error": "discovery timed out after 15s"}
-    except FileNotFoundError:
-        return [], {**source, "error": "opencode CLI not found"}
+    except OSError:
+        return [], {**source, "error": f"{command[0]} CLI not found or could not start"}
     if proc.returncode != 0:
         return [], {**source, "error": f"discovery exited {proc.returncode}"}
+    return proc.stdout.splitlines(), source
+
+
+def run_opencode_models() -> tuple[list[dict], dict]:
+    command = ["opencode", "models", "--pure"]
+    if os.environ.get("WHICH_MODEL_OFFLINE") or os.environ.get("WHICH_MODEL_SKIP_OPENCODE_CLI"):
+        return [], {"kind": "opencode", "command": " ".join(command), "status": "skipped"}
+    lines, source = list_command(command, "opencode")
+    if "error" in source:
+        return [], source
     models = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line or line.startswith(("Provider", "---")):
+    for line in lines:
+        model_id = line.strip()
+        if not re.fullmatch(r"[\w.-]+/[\w./:@~+-]+", model_id):
             continue
-        if "/" not in line:
-            continue
-        model_id = line.split()[0]
         models.append(
             {
                 "id": model_id,
@@ -1040,7 +861,7 @@ def run_opencode_models() -> tuple[list[dict], dict]:
                 "confidence": "fresh",
             }
         )
-    return models, source if models else {**source, "status": "empty"}
+    return models, {**source, "data_as_of": now_iso()} if models else {**source, "status": "empty"}
 
 
 def cursor_state_db_candidates() -> list[pathlib.Path]:
@@ -1237,7 +1058,13 @@ def load_cursor_catalog_payload() -> tuple[dict | None, dict]:
     for db_path in cursor_state_db_candidates():
         payload = load_cursor_reactive_storage(db_path)
         if payload is not None:
-            return payload, {"kind": "cursor-state-db", "path": str(db_path)}
+            # Cursor does not timestamp this row. The database mtime is a
+            # proxy for the stored state, never the date of this rebuild.
+            try:
+                stamp = datetime.fromtimestamp(db_path.stat().st_mtime, timezone.utc).isoformat()
+            except OSError:
+                stamp = UNKNOWN_DATA_AGE
+            return payload, {"kind": "cursor-state-db", "path": str(db_path), "data_as_of": stamp}
         if db_path.is_file():
             return None, {
                 "kind": "cursor-state-db",
@@ -1248,6 +1075,112 @@ def load_cursor_catalog_payload() -> tuple[dict | None, dict]:
         "kind": "cursor-state-db",
         "error": "Cursor state.vscdb not found in default locations",
     }
+
+
+def codex_record(model_id: str, name: str, capabilities: list[str], *,
+                 selectable: bool, context: int | None = None) -> dict:
+    return {
+        "id": model_id,
+        "display_name": name,
+        "provider": "openai",
+        "availability": "selectable_here" if selectable else "requires_harness_check",
+        "input_price_per_mtok": None,
+        "output_price_per_mtok": None,
+        "context_window": context,
+        "max_output": None,
+        "capabilities": capabilities,
+        "task_fit": infer_task_fit(model_id, capabilities),
+        "caveats": ["Check Codex billing separately from public OpenAI API pricing."],
+        "confidence": "cached" if selectable else "seeded",
+    }
+
+
+def load_codex_catalog() -> tuple[list[dict], dict]:
+    home = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+    source = {"kind": "codex-picker-cache", "reference": "CODEX_HOME/models_cache.json"}
+    try:
+        payload = load_json_file(home / "models_cache.json")
+    except (OSError, ValueError):
+        return [], {**source, "status": "unavailable"}
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        return [], {**source, "status": "unrecognized"}
+    stamp = payload.get("fetched_at")
+    if parse_iso_or_none(stamp) is None:
+        return [], {**source, "status": "undated"}
+    models = []
+    for item in payload["models"]:
+        if not isinstance(item, dict) or item.get("visibility") != "list":
+            continue
+        model_id = item.get("slug")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        capabilities = ["text", "code", "tools"]
+        if "image" in (item.get("input_modalities") or []):
+            capabilities.append("image_input")
+        if item.get("supported_reasoning_levels"):
+            capabilities.append("reasoning")
+        models.append(codex_record(
+            model_id, item.get("display_name") or model_id, capabilities,
+            selectable=True, context=int_or_none(item.get("context_window")),
+        ))
+    return models, {**source, "data_as_of": stamp}
+
+
+def load_claude_picker() -> tuple[list[dict], dict]:
+    config = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
+    source = {"kind": "claude-code-picker-cache", "reference": "Claude Code cache/model-catalog"}
+    # The cache filenames are account-scoped. With multiple caches there is
+    # no reliable account binding, so use the public snapshot in that case.
+    try:
+        paths = [p for p in (config / "cache/model-catalog").glob("*.json")
+                 if re.fullmatch(r"[0-9a-f-]{36}-[0-9a-f]+-cc\.json", p.name)]
+        if len(paths) != 1:
+            return [], {**source, "status": "ambiguous" if paths else "unavailable"}
+        payload = load_json_file(paths[0])
+        catalog = payload["catalog"]
+        if catalog["surface"] != "cc":
+            return [], {**source, "status": "unrecognized"}
+        records = catalog["config"]["models"]
+        fetched_at = datetime.fromtimestamp(payload["fetchedAt"] / 1000, timezone.utc)
+    except (KeyError, OSError, OverflowError, TypeError, ValueError):
+        return [], {**source, "status": "unrecognized"}
+    models = from_anthropic(records, "claude", confidence="cached")
+    return models, {**source, "data_as_of": fetched_at.isoformat()}
+
+
+def load_cursor_cli() -> tuple[list[dict], dict]:
+    lines, source = list_command(["cursor-agent", "--list-models"], "cursor-cli")
+    if "error" in source:
+        return [], source
+    rows = {}
+    for line in lines:
+        row = re.fullmatch(r"([\w./:-]+)\s+-\s+(.+)", line.strip())
+        if row:
+            rows[row[1]] = row[2]
+    models = from_cursor({"models": [{"id": model_id} for model_id in rows]}, "cursor")
+    for model in models:
+        model["display_name"] = strip_html_text(rows[model["id"]])
+        model["caveats"] = ["Cursor Agent lists ids only; pricing and limits need separate verification."]
+    return models, {**source, "data_as_of": now_iso()} if models else {**source, "status": "empty"}
+
+
+def public_catalog(url: str, kind: str) -> tuple[object, dict]:
+    source = {"kind": kind, "url": url}
+    try:
+        return load_json_url(url), {**source, "data_as_of": now_iso()}
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"model-catalog: {kind} fetch failed: {exc}\n")
+        return {}, {**source, "error": str(exc)}
+
+
+def models_dev_catalog(env: str, providers: set[str]) -> tuple[list[dict], dict]:
+    payload, source = public_catalog(MODELS_DEV_URL, "models.dev")
+    if not isinstance(payload, dict):
+        return [], {**source, "status": "unrecognized"}
+    models = from_models_dev({k: v for k, v in payload.items() if k in providers}, env)
+    for model in models:
+        model["metadata_source"] = source["kind"]
+    return models, source
 
 
 def override_confidence(source: str | None) -> str:
@@ -1290,46 +1223,93 @@ def build_catalog(env: str, provider: str) -> dict:
         sources.append({"kind": "override", "value": source_value})
     elif provider == "openrouter":
         if not os.environ.get("WHICH_MODEL_OFFLINE"):
-            try:
-                models.extend(from_openrouter(load_json_url(OPENROUTER_MODELS_URL), env, confidence="fresh"))
-                sources.append({"kind": "openrouter", "url": OPENROUTER_MODELS_URL})
-            except Exception as exc:  # noqa: BLE001 - fallback cache is intentional here.
-                sys.stderr.write(f"model-catalog: openrouter fetch failed: {exc}\n")
-                sources.append({"kind": "openrouter", "error": str(exc)})
+            payload, source = public_catalog(OPENROUTER_MODELS_URL, "openrouter")
+            models = from_openrouter(payload, env)
+            sources.append(source)
+    elif provider == "codex":
+        if not os.environ.get("WHICH_MODEL_OFFLINE"):
+            models, source = load_codex_catalog()
+            sources.append(source)
+            data_as_of = source.get("data_as_of")
     elif provider == "claude":
-        # The running LLM session — not this skill — is what can list live models; it
-        # injects that result via WHICH_MODEL_CATALOG_SOURCE (handled above). With no
-        # injection we build from the dated docs snapshot: no API key, no network.
-        models.extend(from_anthropic(ANTHROPIC_CATALOG_SNAPSHOT, env, confidence="snapshot"))
-        sources.append({"kind": "anthropic-reference-snapshot", "reference": ANTHROPIC_REFERENCE})
-        # The reference is undated, so we report the data age as unknown instead of
-        # inventing a snapshot date. Unknown age is treated as stale, never as fresh.
-        data_as_of = UNKNOWN_DATA_AGE
+        if not os.environ.get("WHICH_MODEL_OFFLINE"):
+            models, source = load_claude_picker()
+            sources.append(source)
+            data_as_of = source.get("data_as_of")
+        snapshot = from_anthropic(ANTHROPIC_CATALOG_SNAPSHOT, env, confidence="snapshot")
+        if models:
+            # Keep historical lookups and public-only lanes without claiming
+            # that the cached picker lists them. Avoid duplicating dated ids.
+            listed = {re.sub(r"-\d{8}$", "", m["id"]) for m in models}
+            for model in snapshot:
+                if model["id"] not in listed:
+                    if model["availability"] == "selectable_if_configured":
+                        model["availability"] = "requires_harness_check"
+                    models.append(model)
+        else:
+            models = snapshot
+            data_as_of = ANTHROPIC_DATA_AS_OF
+        sources.append({
+            "kind": "anthropic-reference-snapshot", "reference": ANTHROPIC_REFERENCE,
+            "pricing_url": ANTHROPIC_PRICING, "data_as_of": ANTHROPIC_DATA_AS_OF,
+        })
     elif provider == "cursor":
         if not os.environ.get("WHICH_MODEL_OFFLINE"):
-            cursor_payload, cursor_source = load_cursor_catalog_payload()
-            sources.append(cursor_source)
-            if cursor_payload is not None:
-                models.extend(from_cursor(cursor_payload, env, confidence="fresh"))
+            models, source = load_cursor_cli()
+            sources.append(source)
+            if not models:
+                cursor_payload, source = load_cursor_catalog_payload()
+                sources.append(source)
+                if cursor_payload is not None:
+                    models = from_cursor(cursor_payload, env, confidence="cached")
+                    data_as_of = source.get("data_as_of")
     elif provider == "opencode":
         discovered, source = run_opencode_models()
-        models.extend(discovered)
         sources.append(source)
         if source.get("error"):
             sys.stderr.write(f"model-catalog: {source['error']}; continuing with fallback sources\n")
+        public = []
         if not os.environ.get("WHICH_MODEL_OFFLINE"):
-            try:
-                models.extend(from_models_dev(load_json_url("https://models.dev/catalog.json"), env))
-                sources.append({"kind": "models.dev", "url": "https://models.dev/catalog.json"})
-            except Exception as exc:  # noqa: BLE001 - fallback cache is intentional here.
-                sys.stderr.write(f"model-catalog: models.dev fetch failed: {exc}\n")
-                sources.append({"kind": "models.dev", "error": str(exc)})
+            providers = {m["provider"] for m in discovered} | {"opencode", "openrouter", "lmstudio", "ollama-cloud"}
+            public, source = models_dev_catalog(env, providers)
+            sources.append(source)
+        metadata = {model["id"]: model for model in public}
+        for model in discovered:
+            if match := metadata.pop(model["id"], None):
+                match["availability"] = model["availability"]
+                model = match
+            models.append(model)
+        models.extend(metadata.values())
+    elif not os.environ.get("WHICH_MODEL_OFFLINE"):
+        # A public inventory gives unknown harnesses candidates, never account
+        # availability. Include direct providers, aggregators and local runtimes.
+        providers = {
+            "anthropic", "openai", "google", "deepseek", "moonshotai", "alibaba",
+            "zai", "minimax", "xiaomi", "openrouter", "lmstudio", "ollama-cloud",
+        }
+        models, source = models_dev_catalog(env, providers)
+        sources.append(source)
 
     if not models:
         seed_profile = env if provider == "auto" else provider
-        models = copy.deepcopy(ENV_SEEDS.get(seed_profile, ENV_SEEDS["unknown"]))
-        sources.append({"kind": "seed", "value": seed_profile})
+        if seed_profile == "codex":
+            models = [codex_record(model_id, model_id, ["text", "code"], selectable=False)
+                      for model_id in CODEX_SEED_IDS]
+        else:
+            models = copy.deepcopy(ENV_SEEDS.get(seed_profile, ENV_SEEDS["unknown"]))
+        sources.append({
+            "kind": "seed", "value": seed_profile,
+            "reference": SEED_REFERENCES[seed_profile], "data_as_of": SEED_DATA_AS_OF,
+        })
         data_as_of = SEED_DATA_AS_OF
+
+    cross_harness = provider in PROVIDERS and provider != env and not (
+        provider == "openrouter" and env == "opencode"
+    )
+    if cross_harness:
+        for model in models:
+            if model["availability"] in SELECTABLE_AVAILABILITY:
+                model["availability"] = "requires_harness_check"
 
     generated = time.time()
     if data_as_of == UNKNOWN_DATA_AGE:

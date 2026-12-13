@@ -41,24 +41,31 @@ Refresh rules:
 
 Catalog records should include model id, provider, current-harness availability, known input/output price per million tokens, context window, max output, capabilities, caveats, confidence, and normalized `task_fit` tags.
 
-Prefer official or harness-native, key-free sources:
+| Environment | Source used on refresh |
+|---|---|
+| Codex | The visible picker records in `CODEX_HOME/models_cache.json` (default `~/.codex`), dated by `fetched_at`. The running Codex client maintains this cache. If it is missing, the helper uses a dated shortlist from the [OpenAI model index](https://developers.openai.com/api/docs/models). Codex billing and API billing vary. |
+| Claude | The local Claude Code picker cache when there is one account cache, dated by `fetchedAt`. The public snapshot fills lifecycle, prices and limits and works without a picker cache. Its sources are the [Claude API reference](https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing), reviewed 2026-12-13. Picker results and supplemental public records carry separate source dates. An injected Models API result still works. |
+| Cursor | `cursor-agent --list-models` first. If it returns no models, read the editor's local `state.vscdb` (`availableDefaultModels2`). Use its file modification date as a proxy for the age of the stored state. The CLI and editor can offer different lists. |
+| OpenCode | `opencode models --pure` lists configured routes without external plugins. [Models.dev](https://models.dev/api.json) supplies matching metadata and public candidates. A public candidate still requires provider configuration. |
+| OpenRouter | The [public models API](https://openrouter.ai/api/v1/models), dated by retrieval. Account and route restrictions still apply. |
+| Unknown | [Models.dev](https://models.dev/api.json) lists public candidates from major providers, including Anthropic, OpenAI, DeepSeek, Moonshot, Qwen, Z.AI, MiniMax and Xiaomi, plus OpenRouter and local/open-weight routes such as LM Studio. Confirm availability and hardware fit in the actual harness. |
 
-- OpenCode configured models and Models.dev for OpenCode.
-- Codex/OpenAI: **no live source is wired up.** `--env codex` (and `--provider codex`)
-  always falls through to the hand-written `ENV_SEEDS["codex"]` records, which are
-  marked `requires_harness_check` and carry an unverified-provenance caveat. Treat
-  their IDs, prices, and context windows as a starting shortlist to confirm in the
-  harness and against OpenAI's pricing page — never as a quotable source.
-- Cursor local `state.vscdb` reactive storage (`availableDefaultModels2`) for Cursor.
-- Public OpenRouter models API (`https://openrouter.ai/api/v1/models`) for OpenRouter.
-- For Claude, the helper's offline transcription of the bundled `claude-api` reference
-  (`shared/models.md`, `shared/model-migration.md`), which supplies ids, lifecycle
-  (active/deprecated/retired), and only those prices and limits the reference actually
-  states — anything it omits stays null with a caveat rather than being guessed. That
-  reference is undated, so the catalog reports `data_as_of: "unknown"` and always reads
-  as stale. When live availability matters, let the running session inject model JSON
-  through `WHICH_MODEL_CATALOG_SOURCE`; the skill must never hold an Anthropic API key.
-  Lifecycle is derived from the reference on both paths, so an injected Models API
-  payload (which carries no deprecation field) still demotes deprecated and retired lanes.
+The catalog output lists the source and its date. A public retrieval date
+records when the listing was read. Native cache dates record when the client
+fetched or stored its data. The Codex and Claude refresh paths read those caches
+without launching a model session. To refresh an old picker cache, update it in
+the harness and rerun the helper.
 
-Label prices or availability as unverified when the source cannot prove them. State whether each recommended route is selectable here, requires a wrapper, or is unavailable in the harness.
+Prices apply to the route in the source. An OpenRouter or Models.dev price
+does not establish a harness subscription cost, and zero token price on a local
+route excludes hardware costs. Unverified prices and input or output limits
+stay null. For Claude Haiku 5.5, check the published pricing tiers because the
+per-million-token rate varies by input length.
+
+`WHICH_MODEL_CATALOG_SOURCE` accepts an injected JSON list or provider payload.
+Use it for a fresh account-specific list or a fixture. The helper does not need
+an Anthropic API key. `WHICH_MODEL_OFFLINE=1` skips discovery and uses bundled
+fallbacks if there is no injection. Static fallback dates record when their
+sources or generic lane descriptions were reviewed. Rebuilding them preserves
+that date. When a fallback offers only a generic lane, verify the model ID in
+the harness before suggesting it.

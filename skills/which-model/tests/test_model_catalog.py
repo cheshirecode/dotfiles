@@ -22,10 +22,12 @@ import importlib.util
 import pathlib
 import contextlib
 import io
+import json
 import os
 import subprocess
 from unittest import mock
 import time
+import tempfile
 import unittest
 from datetime import datetime, timezone
 
@@ -49,8 +51,9 @@ FUTURE = "2099-01-01T00:00:00Z"
 class DiscoveryFailureTest(unittest.TestCase):
     def catalog_with(self, **probe_kwargs):
         stderr = io.StringIO()
-        with mock.patch.dict(os.environ, {"WHICH_MODEL_OFFLINE": "1"}, clear=True), \
+        with mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(mc.subprocess, "run", **probe_kwargs), \
+                mock.patch.object(mc, "models_dev_catalog", return_value=([], {"kind": "models.dev"})), \
                 contextlib.redirect_stderr(stderr):
             result = mc.build_catalog("opencode", "opencode")
         return result, stderr.getvalue()
@@ -80,7 +83,7 @@ class DiscoveryFailureTest(unittest.TestCase):
     def test_successful_discovery_retains_models_without_seed(self):
         result, stderr = self.catalog_with(return_value=subprocess.CompletedProcess([], 0, "fixture/model\n", ""))
         self.assertEqual([m["id"] for m in result["models"]], ["fixture/model"])
-        self.assertEqual([s["kind"] for s in result["sources"]], ["opencode"])
+        self.assertEqual([s["kind"] for s in result["sources"]], ["opencode", "models.dev"])
         self.assertEqual(stderr, "")
 
 
@@ -164,6 +167,107 @@ class StalenessTest(unittest.TestCase):
         outside = stamp(mc.VERY_STALE_AFTER_SECONDS + 3600)
         self.assertFalse(mc.is_very_stale({"data_as_of": inside}), inside)
         self.assertTrue(mc.is_very_stale({"data_as_of": outside}), outside)
+
+
+class NativeCatalogTest(unittest.TestCase):
+    def test_codex_preserves_picker_date_and_filters_hidden_models(self):
+        with tempfile.TemporaryDirectory() as home:
+            picker = pathlib.Path(home) / "models_cache.json"
+            picker.write_text(json.dumps({
+                "fetched_at": PAST,
+                "models": [
+                    {"slug": "fixture-visible", "visibility": "list", "context_window": 12345},
+                    {"slug": "fixture-hidden", "visibility": "hide"},
+                ],
+            }))
+            with mock.patch.dict(os.environ, {"CODEX_HOME": home}, clear=True):
+                catalog = mc.build_catalog("codex", "codex")
+                alternate = mc.build_catalog("unknown", "codex")
+        self.assertEqual(catalog["data_as_of"], PAST)
+        self.assertTrue(mc.is_stale(catalog))
+        self.assertEqual([m["id"] for m in catalog["models"]], ["fixture-visible"])
+        self.assertEqual(catalog["models"][0]["context_window"], 12345)
+        self.assertEqual(catalog["models"][0]["availability"], "selectable_here")
+        self.assertEqual(alternate["models"][0]["availability"], "requires_harness_check")
+        self.assertIsNone(catalog["models"][0]["input_price_per_mtok"])
+
+    def test_claude_picker_preserves_fetch_date_and_rejects_account_ambiguity(self):
+        with tempfile.TemporaryDirectory() as home:
+            picker = pathlib.Path(home) / "cache/model-catalog"
+            picker.mkdir(parents=True)
+            payload = json.dumps({
+                "fetchedAt": 1577836800000,
+                "catalog": {"surface": "cc", "config": {"models": [{"id": "claude-fixture"}]}},
+            })
+            (picker / "00000000-0000-0000-0000-000000000000-abcd-cc.json").write_text(payload)
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home}, clear=True):
+                catalog = mc.build_catalog("claude", "claude")
+                self.assertEqual(mc.parse_iso_or_none(catalog["data_as_of"]), mc.parse_iso_or_none(PAST))
+                models = {m["id"]: m for m in catalog["models"]}
+                self.assertEqual(models["claude-fixture"]["confidence"], "cached")
+                self.assertEqual(models["claude-fable-5-2"]["availability"], "requires_harness_check")
+                (picker / "00000000-0000-0000-0000-000000000001-abcd-cc.json").write_text(payload)
+                self.assertEqual(mc.build_catalog("claude", "claude")["sources"][0]["status"], "ambiguous")
+
+    def test_models_dev_enriches_configured_ids_and_preserves_zero_price(self):
+        fixture = {"lmstudio": {"models": {"example/code": {
+            "id": "example/code", "limit": {"context": 123456, "output": 10000},
+            "cost": {"input": 0, "output": 0}, "open_weights": True,
+            "modalities": {"input": ["text", "image"]}, "tool_call": True,
+            "provider": {"api": "https://example.invalid/v1"},
+        }}}}
+        cli = subprocess.CompletedProcess([], 0, "lmstudio/example/code\n", "")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(mc.subprocess, "run", return_value=cli), \
+                mock.patch.object(mc, "load_json_url", return_value=fixture):
+            configured = mc.build_catalog("opencode", "opencode")["models"]
+            public = mc.build_catalog("unknown", "auto")["models"]
+        self.assertEqual(len(configured), 1)
+        self.assertEqual(configured[0]["id"], "lmstudio/example/code")
+        self.assertEqual(configured[0]["provider"], "lmstudio")
+        self.assertEqual(configured[0]["availability"], "selectable_here")
+        self.assertEqual(configured[0]["context_window"], 123456)
+        self.assertEqual(configured[0]["input_price_per_mtok"], 0.0)
+        self.assertTrue(configured[0]["open_weights"])
+        self.assertIn("image_input", configured[0]["capabilities"])
+        self.assertEqual(public[0]["availability"], "requires_harness_check")
+
+    def test_cursor_uses_cli_list_and_keeps_limits_unknown(self):
+        cli = subprocess.CompletedProcess([], 0, "Available models:\nfixture-code - Fixture Code\n", "")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(mc.subprocess, "run", return_value=cli), \
+                mock.patch.object(mc, "load_cursor_catalog_payload") as editor:
+            catalog = mc.build_catalog("cursor", "cursor")
+        editor.assert_not_called()
+        self.assertEqual(catalog["sources"][0]["kind"], "cursor-cli")
+        self.assertEqual([m["id"] for m in catalog["models"]], ["fixture-code"])
+        self.assertIsNone(catalog["models"][0]["context_window"])
+
+
+class BundledCatalogTest(unittest.TestCase):
+    def test_offline_sources_have_recent_verification_dates(self):
+        # Fix the clock to the catalog review day. The runtime staleness tests
+        # cover an aging snapshot without making the offline suite date-sensitive.
+        review_time = datetime(2026, 12, 13, 23, tzinfo=timezone.utc).timestamp()
+        with mock.patch.dict(os.environ, {
+            "WHICH_MODEL_OFFLINE": "1", "WHICH_MODEL_SKIP_OPENCODE_CLI": "1",
+        }, clear=True), mock.patch.object(mc.time, "time", return_value=review_time):
+            for env in sorted(mc.ENVS):
+                with self.subTest(env=env):
+                    provider = env if env in mc.PROVIDERS else "auto"
+                    catalog = mc.build_catalog(env, provider)
+                    stamp = mc.parse_iso_or_none(catalog["data_as_of"])
+                    self.assertIsNotNone(stamp, f"{env} snapshot has no verification date")
+                    age_days = (review_time - stamp) / 86400
+                    self.assertTrue(
+                        0 <= age_days <= 30,
+                        f"{env} snapshot has an invalid or stale verification date: {catalog['data_as_of']}",
+                    )
+                    with mock.patch.object(mc.time, "time", return_value=review_time + 6 * 86400):
+                        rebuilt = mc.build_catalog(env, provider)
+                        self.assertEqual(rebuilt["data_as_of"], catalog["data_as_of"])
+                        self.assertTrue(mc.is_stale(rebuilt), f"{env} refresh masked stale data")
+                        self.assertTrue(mc.is_very_stale(rebuilt), f"{env} refresh masked very stale data")
 
 
 class ParseIsoOrNoneTest(unittest.TestCase):

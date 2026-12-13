@@ -303,7 +303,7 @@ checks = {
     # its live-list rule leaves the suite green.
     "codex dispatch route": "In Codex, use the dispatch tool's model selector" in root_flat
         and "delegate tool's model list" in codex
-        and "catalog is seed-only" in codex
+        and "local session picker" in codex
         and "report when selection is unavailable" in codex,
     "guideline-only route": "Do not read references or fetch live pricing" in root,
     "task route": "read `references/routing.md`" in root,
@@ -1467,23 +1467,14 @@ import sys
 
 payload = json.loads(sys.argv[1])
 ids = {model["id"] for model in payload["catalog"]["models"]}
-required = {
-    "gpt-5.6-luna",
-    "gpt-5.6-terra",
-    "gpt-5.6-sol",
-    "gpt-5.5",
-    "gpt-5.5-pro",
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-    "gpt-5.3-codex",
-    "gpt-5-codex",
-}
+required = {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"}
 missing = sorted(required - ids)
 if missing:
     raise SystemExit("missing codex seed models: " + ", ".join(missing))
+assert all(m["availability"] == "requires_harness_check" for m in payload["catalog"]["models"])
+assert all(m["input_price_per_mtok"] is None for m in payload["catalog"]["models"])
 PY
-  then ok "which-model codex seed covers older lanes"; else fail "which-model codex seed covers older lanes"; fi
+  then ok "which-model codex seed covers current offline shortlist"; else fail "which-model codex seed covers current offline shortlist"; fi
 
   local openrouter_fixture
   openrouter_fixture="$catalog_home/openrouter.json"
@@ -1695,15 +1686,15 @@ assert haiku["max_output"] == 64000
 # stays null and says so rather than carrying an invented figure.
 assert haiku["input_price_per_mtok"] is None, haiku["input_price_per_mtok"]
 assert haiku["output_price_per_mtok"] is None, haiku["output_price_per_mtok"]
-assert any("no per-token price" in c for c in haiku["caveats"]), haiku["caveats"]
+assert any("No per-token price" in c for c in haiku["caveats"]), haiku["caveats"]
 assert "image_input" in haiku["capabilities"]
 assert "reasoning" in haiku["capabilities"]
 assert haiku["confidence"] == "fixture"
-assert any("claude-api reference" in c for c in haiku["caveats"])
+assert any("claude-api/shared/models.md" in c for c in haiku["caveats"])
 # Lifecycle is derived from the reference, not from the payload: the payload carries no
 # deprecation field at all, yet the deprecated and retired lanes must still be marked.
 opus41 = by_id["claude-opus-4-1-20250805"]
-assert opus41["lifecycle"] == "deprecated", opus41["lifecycle"]
+assert opus41["lifecycle"] == "retired", opus41["lifecycle"]
 assert opus41["deprecated"] is True
 assert any("2026-08-05" in c for c in opus41["caveats"]), opus41["caveats"]
 # The reference's legacy tables state no price or limits for it; nothing is inferred.
@@ -1766,10 +1757,10 @@ assert catalog["environment"] == "claude"
 assert any(source.get("kind") == "anthropic-reference-snapshot" for source in catalog["sources"])
 assert not any(source.get("kind") == "seed" for source in catalog["sources"])
 by_id = {model["id"]: model for model in catalog["models"]}
-assert "claude-haiku-4-5" in by_id and "claude-opus-4-1" in by_id
+assert {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"} <= by_id.keys()
 for model in catalog["models"]:
     assert model["confidence"] == "snapshot"
-    assert any("claude-api reference" in c for c in model["caveats"])
+    assert any("claude-api/shared/models.md" in c for c in model["caveats"])
 # Real enriched pricing the reference actually states, not null placeholders.
 assert by_id["claude-opus-5"]["input_price_per_mtok"] == 5.0
 assert by_id["claude-opus-5"]["output_price_per_mtok"] == 25.0
@@ -1780,12 +1771,13 @@ assert by_id["claude-fable-5-1"]["max_output"] == 128000
 # Figures the reference does not state stay null and say why.
 haiku = by_id["claude-haiku-4-5"]
 assert haiku["input_price_per_mtok"] is None and haiku["output_price_per_mtok"] is None
-assert any("no per-token price" in c for c in haiku["caveats"])
+assert any("No per-token price" in c for c in haiku["caveats"])
 # Every model the reference lists as active is present and marked current.
 for current in (
     "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-opus-4-8",
-    "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-5",
-    "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-mythos-5-1",
+    "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5",
+    "claude-sonnet-4-6", "claude-haiku-4-5", "claude-mythos-5-1",
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 ):
     assert current in by_id, f"snapshot missing current model {current}"
     assert not by_id[current]["deprecated"], current
@@ -1796,15 +1788,15 @@ for retired in ("claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest",
     assert by_id[retired]["lifecycle"] == "retired", retired
     assert by_id[retired]["deprecated"] is True, retired
     assert by_id[retired]["availability"] == "retired_unavailable", retired
-for deprecated in ("claude-opus-4-1", "claude-opus-4-0", "claude-sonnet-4-0",
-                   "claude-3-haiku-20240307"):
-    assert by_id[deprecated]["deprecated"] is True, deprecated
-    assert by_id[deprecated]["lifecycle"] == "deprecated", deprecated
+for retired in ("claude-opus-4-1", "claude-opus-4-0", "claude-sonnet-4-0",
+                "claude-sonnet-4-5", "claude-3-haiku-20240307"):
+    assert by_id[retired]["lifecycle"] == "retired", retired
+assert by_id["claude-opus-4-5"]["lifecycle"] == "deprecated"
 # Recency outranks price: the cheap retired Haiku 3 must not win routine_coding.
 ranked = payload["recommendations"]
 top = ranked[0]
 assert top["deprecated"] is False, top["id"]
-assert top["id"] == "claude-sonnet-5", top["id"]
+assert top["id"] == "claude-sonnet-5-5", top["id"]
 assert all(not model["deprecated"] for model in ranked[:2])
 # No deprecated or retired lane may be listed above any current one, anywhere.
 seen_deprecated = False
@@ -1816,16 +1808,15 @@ for model in ranked:
 # An older sibling never outranks its own successor, even carrying the requested tag.
 order = [model["id"] for model in ranked]
 for older, newer in (
-    ("claude-sonnet-4-5", "claude-sonnet-5"),
-    ("claude-opus-4-8", "claude-opus-5"),
-    ("claude-fable-5", "claude-fable-5-1"),
+    ("claude-sonnet-5", "claude-sonnet-5-5"),
+    ("claude-opus-4-8", "claude-opus-5-5"),
+    ("claude-fable-5-1", "claude-fable-5-2"),
 ):
     assert order.index(newer) < order.index(older), f"{older} outranked {newer}"
-# The reference carries no publication date, so the catalog reports the data age as
-# unknown rather than stamping one, and unknown age always reads as stale.
-assert catalog["data_as_of"] == "unknown", catalog["data_as_of"]
-assert catalog["stale_after"] is None, catalog["stale_after"]
-assert payload["stale"] is True and payload["very_stale"] is True
+# Rebuilding the snapshot preserves the verification date from its source.
+source = next(s for s in catalog["sources"] if s["kind"] == "anthropic-reference-snapshot")
+assert catalog["data_as_of"] == source["data_as_of"] != "unknown", source
+assert catalog["stale_after"] is not None
 PY
   then ok "which-model claude builds key-free docs snapshot"; else fail "which-model claude builds key-free docs snapshot"; fi
 

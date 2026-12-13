@@ -1,4 +1,4 @@
-"""Pin routing.md's Claude Code delegation aliases against the live catalog.
+"""Pin routing.md's Claude Code delegation aliases against the offline catalog.
 
 The alias set a dispatch call accepts (`sonnet`, `opus`, `haiku`, `fable`) is
 coarser than the catalog's model ids, so the mapping between them is written
@@ -10,6 +10,8 @@ the failure this file exists to make loud.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import re
 import subprocess
 import unittest
@@ -46,12 +48,15 @@ def documented_aliases() -> set[str]:
 
 
 def catalog_models() -> list[dict]:
-    proc = subprocess.run(
-        [str(CATALOG), "--env", "claude"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    with tempfile.TemporaryDirectory() as cache:
+        proc = subprocess.run(
+            [str(CATALOG), "--env", "claude"],
+            env={**os.environ, "WHICH_MODEL_OFFLINE": "1", "WHICH_MODEL_CACHE_HOME": cache,
+                 "WHICH_MODEL_CATALOG_SOURCE": ""},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
     if proc.returncode != 0:
         raise unittest.SkipTest("model-catalog --env claude unavailable")
     return json.loads(proc.stdout)["catalog"]["models"]
@@ -76,7 +81,7 @@ class DelegationAliasTest(unittest.TestCase):
                 family(m["id"])
                 for m in self.models
                 if m.get("lifecycle") == "active"
-                and m.get("availability") == "selectable_if_configured"
+                and m.get("availability") in {"selectable_if_configured", "selectable_here"}
             }
             - self.aliases
             - UNALIASED_FAMILIES
