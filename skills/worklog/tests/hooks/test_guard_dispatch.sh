@@ -8,6 +8,8 @@ set -uo pipefail
 SKILL_BIN="$(cd "$(dirname "$0")/../../bin" && pwd -P)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/gd-fixture.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+# Match the path the installer gets by entering the directory.
+TMP="$(cd "$TMP" && pwd -P)"
 
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
@@ -57,8 +59,22 @@ CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --write
 grep -q guard-dispatch.py "$S" && note "dispatcher installed although people/someone/guards is absent"
 mkdir -p "$V/people/someone/guards"
 CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install with guards failed"
-grep -q "WORKLOG_GUARDS_PATH=\\\\\"$V/people/someone/guards\\\\\" python3 $SKILL_BIN/guard-dispatch.py" "$S" \
-  || note "dispatcher entry missing or without the guards path: $(grep -o 'WORKLOG_GUARDS_PATH[^,]*' "$S")"
+python3 - "$S" "$V/people/someone/guards" "$SKILL_BIN/guard-dispatch.py" <<'PY_CHECK' \
+  || note "expected one PreToolUse dispatcher with the namespace guards path"
+import json
+import sys
+
+settings, guards_dir, dispatcher = sys.argv[1:]
+with open(settings) as f:
+    entries = json.load(f)["hooks"]["PreToolUse"]
+dispatch_commands = [
+    hook["command"]
+    for entry in entries
+    for hook in entry["hooks"]
+    if hook["type"] == "command" and "guard-dispatch.py" in hook["command"]
+]
+assert dispatch_commands == [f'WORKLOG_GUARDS_PATH="{guards_dir}" python3 {dispatcher}'], dispatch_commands
+PY_CHECK
 grep -q own_guard.py "$S" || note "install removed a PreToolUse entry it does not own"
 CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --uninstall --write >/dev/null 2>&1
 grep -q guard-dispatch.py "$S" && note "uninstall left the dispatcher"
