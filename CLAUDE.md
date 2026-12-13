@@ -100,6 +100,14 @@ loads no `.envrc`, so the per-tree `GH_TOKEN` is absent and the inherited
 `direnv exec . gh <args>`. `gh auth status` reporting the right account in an
 interactive terminal proves nothing about the shell a tool runs in.
 
+**`direnv exec` in a test or check (direnv 2.37.1, 2026-09-18).** It first reverts
+the caller's `DIRENV_DIFF`, so scrub `DIRENV_DIFF DIRENV_DIR DIRENV_WATCHES
+DIRENV_FILE` too. A `direnv deny`-ed `.envrc` is skipped silently and the command
+runs; only an unapproved one blocks, so never build the blocked state with
+`deny`. `direnv status` "Found RC allowed": 0 allowed, 1 not allowed, 2 denied.
+Open gap: `bin/doctor.sh`'s gh probe reads OK with the machine-wide token in a
+denied tree.
+
 ## Fable 5.1 prompt alignment
 
 The harness already ships the autonomy, delivering-work, progress-update,
