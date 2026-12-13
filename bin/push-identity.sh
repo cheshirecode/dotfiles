@@ -77,7 +77,7 @@ if [ "${1:-}" = "--commit" ]; then
   [ "${PUSH_IDENTITY_NO_HOOK:-0}" = "1" ] && exit 0
   urls="$(git remote -v 2>/dev/null | awk '{print $2}' | sort -u)"
   allowed="$(rules | while IFS="$(printf '\t')" read -r p e; do
-    while IFS= read -r u; do case "$u" in "$p"*) printf '%s\n' "$e"; break ;; esac; done <<<"$urls"
+    while IFS= read -r u; do case "$u" in ("$p"*) printf '%s\n' "$e"; break ;; esac; done <<<"$urls"
   done | sort -u)"
   [ -n "$allowed" ] || exit 0
   bad=""
@@ -100,7 +100,7 @@ fi
 REMOTE="$1" URL="$2"
 
 allowed="$(rules | while IFS="$(printf '\t')" read -r p e; do
-  case "$URL" in "$p"*) printf '%s\n' "$e" ;; esac
+  case "$URL" in ("$p"*) printf '%s\n' "$e" ;; esac
 done)"
 if [ -z "$allowed" ]; then cat >/dev/null; exit 0; fi
 
