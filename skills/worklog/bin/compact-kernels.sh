@@ -101,6 +101,7 @@ mv -f "$OUT_MD_TMP" "$OUT_MD"
 mv -f "$OUT_JSON_TMP" "$OUT_JSON"
 trap - EXIT
 
-# Mirror old log format for any caller that grepped it.
-echo "compact-kernels: wrote $OUT_MD ($(wc -l <"$OUT_MD" | tr -d ' ') lines)"
-echo "compact-kernels: wrote $OUT_JSON"
+# Log lines go to stderr: Claude Code uses PreCompact stdout as instructions
+# for the compaction summary (tests/compact_kernels/test_quiet_stdout.sh).
+echo "compact-kernels: wrote $OUT_MD ($(wc -l <"$OUT_MD" | tr -d ' ') lines)" >&2
+echo "compact-kernels: wrote $OUT_JSON" >&2
