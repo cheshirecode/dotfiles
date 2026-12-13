@@ -22,10 +22,23 @@ check the Hooks output channel.
 
 Versioned copy: `adapters/cursor/`.
 
-## Claude Code (installed on this machine)
+## Claude Code (not installed on this machine)
 
-- `~/.claude/settings.json` `hooks.PostToolUse` matcher `Bash(gh pr create:*)`
+A hook `matcher` is a tool name, not a permission rule. Claude Code reads
+`Bash(gh pr create:*)` as a regular expression on the tool name, so it never
+matches and the hook never runs. Narrow by command with the `if` field:
+
+```json
+"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+  "if": "Bash(gh pr create *)",
+  "command": "~/.claude/hooks/pr-cost-from-hook.sh"}]}]
+```
+
 - `~/.claude/hooks/pr-cost-from-hook.sh` → `adapters/claude/v1/pr_cost_from_hook.py`
+- The Claude hook payload has no cost or token fields, so each row says
+  "Hook payload did not include enough data". The entry was removed on
+  2026-12-13 for that reason. Wire it again only with an adapter that reads
+  usage from `transcript_path`.
 
 Existing worklog `PreCompact` / `SessionEnd` hooks must stay. Do not set
 `attribution.pr`.
