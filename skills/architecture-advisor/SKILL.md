@@ -16,7 +16,8 @@ benchmark campaign, full report or load test.
 Start with the requested outcome, current pain, latency/reliability or cost target,
 and actual workload. Distinguish page-open experience, API throughput, publication
 time, and infrastructure spend. Ask only for missing facts that change the decision;
-otherwise state a reversible assumption and inspect available evidence.
+otherwise state a reversible assumption and inspect available evidence. If you
+report to a coordinator and may not ask the person, list assumptions in the report.
 
 Trace the relevant path through source, configuration, tests, and decision records.
 Identify who owns each transition: authoring/build, publication/activation, request
@@ -36,26 +37,23 @@ framework or cloud vendor; none is this skill's default conclusion.
   smallest credible alternative. Explain which work moves where, migration and
   operating cost, failure behavior, and the evidence that would change your choice.
   Separate control-plane permissions/state from cacheable data. Include idle and
-  active capacity, scaling, and request/storage/network cost when material;
+  active capacity, scaling, request/storage/network cost and, for LLM-agent
+  systems, model turns per event when material;
   verify current provider limits and prices before quoting them.
 - **Performance diagnosis:** follow the observed critical path before tuning a
   plausible hotspot. Distinguish client queues, server waits, CPU, allocation/RSS,
   downstream latency, bandwidth, retries, and activation/coordination time. For web
-  experience, inspect the browser waterfall, rendering/interactions and actual
-  media/cache behavior; HTML status or server RPS alone cannot show it.
-  For startup dependencies, fix the build, route and experience; follow emitted
-  HTML, static imports, then dynamic imports that bootstrap and the initial route
-  invoke. Verify fetched assets; chunk names and reachability do not prove loading.
+  pages, read [measurement.md](references/measurement.md), "Web page experience".
 - **Experiments and load tests:** read [measurement.md](references/measurement.md).
-  Use existing raw artifacts first; run only the smallest authorized experiment
-  that distinguishes competing explanations. Fixture success establishes harness
-  behavior, not provider capacity or production health.
+  Run only the smallest authorized experiment that distinguishes competing
+  explanations.
 - **Retrospectives:** reconstruct observable rationale from source, diffs, tests,
   measurements and review records. Distinguish recorded decisions, your inference,
   and unknown causes. [boundary-cases.md](references/boundary-cases.md) has
   migration and misleading-benchmark examples. Do not infer private reasoning or
   lack of review from titles or missing comments.
-- **Decision records:** read [adr-series.md](references/adr-series.md).
+- **Decision records, or docs that drift from code:** read
+  [adr-series.md](references/adr-series.md).
 
 ## Decide with evidence
 

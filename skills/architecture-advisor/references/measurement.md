@@ -72,3 +72,11 @@ example, not a recommendation to use that provider or a particular setting.
 Finish with a claim no broader than the evidence, an acceptance/reversion gate,
 and cleanup results. If raw data was lost, preserve the available summaries and
 label the resulting limits on reanalysis.
+
+## Web page experience
+
+Inspect the browser waterfall, rendering/interactions and actual media/cache
+behavior; HTML status or server RPS alone cannot show the experience. For startup
+dependencies, fix the build, route and experience; follow emitted HTML, static
+imports, then dynamic imports that bootstrap and the initial route invoke. Verify
+fetched assets; chunk names and reachability do not prove loading.

@@ -45,7 +45,23 @@ After each ADR is accepted, run a cohesion review while the next one is
 written. Use a fresh sub-agent. Give it only the ADR paths, not your
 conclusions. It first writes each part's model from the accepted ADRs, then
 checks the new ADR against those models. A reviewer given your conclusions
-tends to confirm them.
+tends to confirm them. For a large set (dozens of ADRs), run one reviewer per
+group of parts in parallel, each with only its group's ADR paths.
+
+## Check docs against code
+
+In a drift review, check each claim against the code it names:
+
+- each Owner or code path resolves to a file that exists;
+- each status line matches the index;
+- each diagram shows the current flow;
+- each check a doc names exists and runs.
+
+If docs have a size cap, a fix replaces or moves text; count before and after.
+
+For a review of many gaps, give one row per gap: id, claim, evidence
+(`file:line`), owning part, fix. Group the gaps by root cause and write one plan
+per group, cheapest option first, each with a trigger to stop or revisit.
 
 ## Size the control to the threat
 
