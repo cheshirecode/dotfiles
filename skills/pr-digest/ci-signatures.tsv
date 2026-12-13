@@ -1,0 +1,3 @@
+# label<TAB>check-name regex<TAB>log regex (optional; needs --why). {0} = first log group.
+# Repo-specific rules go in ~/.config/pr-digest/ci-signatures.tsv.
+missing-image-tag {0}		ERROR: \S*/([^/\s]+:[\w.-]+): not found

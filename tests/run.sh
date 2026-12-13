@@ -355,6 +355,11 @@ PY
   else
     fail "Slack feedback ledger recovery and evidence controls (offline)"
   fi
+  if python3 -I skills/pr-digest/tests/test_prdigest.py; then
+    ok "pr-digest labels the recorded CI failures (offline)"
+  else
+    fail "pr-digest labels the recorded CI failures (offline)"
+  fi
   if python3 -m unittest discover -s tests -p test_skill_context.py; then
     ok "skill route context measurement"
   else

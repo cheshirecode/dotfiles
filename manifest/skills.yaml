@@ -136,6 +136,14 @@ skills:
       path: skills/lessons-to-guards
     install_to: ~/.claude/skills/lessons-to-guards
 
+  - name: pr-digest
+    description: "One line per GitHub PR (state, review, CI check counts) with known-failure labels for red CI."
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/pr-digest
+    install_to: ~/.claude/skills/pr-digest
+
   # Fleet dispatch: one herdr session driving opencode children through
   # bin/oc-herdr (spawn/send/wait/read/kill). Ships with its templates
   # (templates/herdr-core/oc-*.md, linked by bin/install-herdr.sh).
