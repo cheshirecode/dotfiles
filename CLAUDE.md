@@ -139,7 +139,8 @@ fixtures. Real values live in the per-clone `.envrc`: `WORKLOG_ORG`,
 `--tree` in the suite, `--staged` in the pre-commit hook, `--range` in the
 pre-push hook for any remote not marked `remote.<name>.dotfiles-private`.
 In a two-upstream copy, `origin` is private and canonical; `github` is public,
-merged into `origin` and published to only through `bin/publish-public.sh`
+shares no history with `origin` after the common base (never merged either
+way), and is published to only through `bin/publish-public.sh`
 ([docs/decisions/two-upstreams-boundary.md](docs/decisions/two-upstreams-boundary.md)).
 In a GitHub-only copy, `origin` is the public repository: never
 mark it private, and expect every push to be scanned. Check with
