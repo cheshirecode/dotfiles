@@ -84,6 +84,7 @@ fresh setext
 markers > "$TMP/wl/$REL"
 BEFORE=$(git -C "$TMP/wl" rev-parse HEAD)
 OUT=$(cd "$TMP/wl" && bash "$ROOT/bin/checkpoint.sh" thing --next="new" 2>&1); RC=$?
+# shellcheck disable=SC2034  # read inside the ck check string, which ck evals
 PAT="$REL:9: conflict marker"
 ck "worktree: checkpoint refuses" "[ $RC != 0 ]" "$OUT"
 ck "worktree: checkpoint names the file and line 9" 'printf "%s" "$OUT" | grep -qF -- "$PAT"' "$OUT"
