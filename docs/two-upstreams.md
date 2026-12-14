@@ -3,12 +3,14 @@
 | Remote | Host | Visibility | Role |
 |---|---|---|---|
 | `origin` | GitLab | private | Canonical. `main` tracks `origin/main`; every commit lands here. |
-| `github` | GitHub | public | General content only. Receives only commits that pass the public gate; merged back into `main`. |
+| `github` | GitHub | public | General content only. Receives only commits that pass the public gate. Shares no history with `origin` after the common base; nothing is merged either way. |
 
 What is work and what is general, and the order the two mains are synced in,
 is decided in
 [decisions/two-upstreams-boundary.md](decisions/two-upstreams-boundary.md):
-merge `github/main` into `main` and push GitLab first, then publish.
+GitHub-only commits reach `main` as `cherry-pick -x` copies re-authored to
+the work identity (`bin/publish-public.sh --incoming` lists them), and GitLab
+commits reach GitHub only through `bin/publish-public.sh`.
 
 ## GitHub-only copy
 
@@ -48,23 +50,27 @@ at the moment it is made, as not publishable.
 Push to GitLab first, then publish from `origin/main`:
 
 ```sh
-bin/publish-public.sh            # dry run: classify each commit, print the plan
+bin/publish-public.sh            # dry run: classify, try every pick, print the plan
 bin/publish-public.sh --apply    # publish
+bin/publish-public.sh --incoming # the other way: GitHub commits main lacks
 ```
 
-It lists the commits `github/main` lacks by patch-id (`git cherry`), so a
-commit already published as a cherry-picked copy is not offered again. It
-checks each one on its own with `leak-guard --range` and gitleaks, then:
+It compares only commits after the sync point (the newest pair of commits
+whose trees are equal), and skips one GitHub already holds by patch-id, by a
+`(cherry picked from commit ...)` line, or because it applies empty there.
+It checks each remaining commit on its own with `leak-guard --range` and
+gitleaks, then:
 
-- **While nothing private has landed:** it fast-forwards `github/main`
-  through the leading run of clean commits. The hashes stay identical, so
-  the histories do not diverge.
-- **Once a private commit lands:** that commit stays on GitLab, and every
-  later clean commit is cherry-picked onto `github/main` in a scratch
-  worktree. From then on the two histories differ by design, and `main` is
-  never pushed to `github` directly again.
+- **A clean commit** is cherry-picked onto `github/main` in a scratch
+  worktree, re-authored to the public identity when it carries the work
+  one. The two mains share no history after their common base, so `main`
+  is never pushed to `github` directly. (While `github/main` is an ancestor
+  of the source, as in a fresh pair, the leading clean commits are
+  fast-forwarded instead and keep their hashes.)
+- **A private commit** stays on GitLab.
 - **A clean commit that builds on a private one** cannot apply. The run
-  stops, names it, and pushes nothing.
+  stops, names it, and pushes nothing. The dry run builds the same picks,
+  so it fails the same way.
 
 The push goes through the pre-push gate, which scans every commit again.
 
