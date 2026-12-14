@@ -1,13 +1,14 @@
-# Two upstreams: private canonical, public downstream
+# Two upstreams: private canonical, public general
 
 | Remote | Host | Visibility | Role |
 |---|---|---|---|
 | `origin` | GitLab | private | Canonical. `main` tracks `origin/main`; every commit lands here. |
-| `github` | GitHub | public | Downstream copy. Receives only commits that pass the public gate. |
+| `github` | GitHub | public | General content only. Receives only commits that pass the public gate; merged back into `main`. |
 
-GitHub is downstream only: nothing is pulled from it. A contribution made
-there is cherry-picked into `main` and reaches GitHub again on the next
-publish.
+What is work and what is general, and the order the two mains are synced in,
+is decided in
+[decisions/two-upstreams-boundary.md](decisions/two-upstreams-boundary.md):
+merge `github/main` into `main` and push GitLab first, then publish.
 
 ## GitHub-only copy
 
