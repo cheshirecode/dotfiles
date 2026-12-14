@@ -10,6 +10,11 @@
 #   6. public merged back into main -> fast-forward to main's tip
 #   7. work-identity commit, clean content -> cherry-picked and re-authored
 #                                 to the tracked public identity
+#   8. public merged back by the work identity, then a clean commit -> the
+#                                 published original is not offered again;
+#                                 the new commit is picked, not fast-forwarded
+#   9. public PR merged back by the work identity over an unpublished clean
+#                                 commit -> that commit is picked, not dropped
 # Runs in a scratch repo with two local bare remotes and the real gate wired.
 
 set -uo pipefail
@@ -69,6 +74,45 @@ publish --apply
 [ "$RC" = 0 ] || note "publish after merging public back exited $RC: $OUT"
 [ "$(pub)" = "$(git rev-parse main)" ] || note "public main is not the private tip after a merge-back: $OUT"
 
+# 9. A PR lands on public main while main holds an unpublished clean commit,
+#    and the work identity merges it back. The merge cannot be published, and
+#    the clean commit before it is cherry-picked, not dropped.
+commit i.md "iota" "add iota"
+( cd "$TMP/side" && git pull -q --no-rebase origin main && printf 'pr2\n' > e2.md && git add e2.md &&
+  git -c core.hooksPath=/dev/null commit -q -m "add pr2 work" && git push -q origin main )
+git fetch -q github
+git config user.email dev@corp-example.invalid && git config user.name "Dev Work"
+git -c core.hooksPath=/dev/null merge -q --no-ff --no-edit github/main && git push -q origin main
+git config --unset user.email; git config --unset user.name
+publish --apply
+[ "$RC" = 0 ] || note "publish after a work-identity merge of a public PR exited $RC: $OUT"
+git fetch -q github
+git cat-file -e github/main:i.md 2>/dev/null || note "the clean commit before a work-identity merge was dropped: $OUT"
+grep -q corp-example <<<"$(git log --format='%ae %ce' github/main)" && note "the work-identity merge reached the public history"
+
+# 8. The round trip in docs/decisions/two-upstreams-boundary.md. A work-identity
+#    commit is published as a re-authored copy; public main is then merged
+#    back into main by the work identity; main gains a clean commit. The
+#    original is not offered again (its copy is on public main, which is now
+#    an ancestor of main, so git cherry alone would offer it), and the new
+#    commit is cherry-picked: fast-forwarding to it would carry the merge and
+#    the original, both work identities, to the public history.
+git config user.email dev@corp-example.invalid && git config user.name "Dev Work"
+commit z.md "zeta" "add zeta"
+publish --apply
+[ "$RC" = 0 ] || note "publishing zeta before the merge-back exited $RC: $OUT"
+git fetch -q github
+git -c core.hooksPath=/dev/null merge -q --no-ff --no-edit github/main && git push -q origin main
+git config --unset user.email; git config --unset user.name
+commit f.md "eta" "add eta"
+publish --apply
+[ "$RC" = 0 ] || note "publish after a work-identity merge-back exited $RC: $OUT"
+grep -q 'add zeta' <<<"$OUT" && note "the published original was offered again after the merge-back: $OUT"
+grep -q 'pick .*add eta' <<<"$OUT" || note "the commit after the merge-back was not planned as a pick: $OUT"
+git fetch -q github
+git cat-file -e github/main:f.md 2>/dev/null || note "the commit after the merge-back was not published"
+grep -q corp-example <<<"$(git log --format='%ae %ce' github/main)" && note "the merge-back carried the work identity to the public history"
+
 # 2. A private commit stays back; the clean one after it is cherry-picked.
 commit p.md "org $LEAK-ai" "add private notes"
 commit d.md "delta" "add delta"
@@ -78,7 +122,7 @@ grep -q 'PRIVATE .*add private notes' <<<"$OUT" || note "the private commit was 
 git fetch -q github
 git cat-file -e github/main:d.md 2>/dev/null || note "the clean commit after the private one was not published"
 git cat-file -e github/main:p.md 2>/dev/null && note "the private commit's content reached the public tree"
-git log --format=%s github/main | grep -q 'add private notes' && note "the private commit reached the public history"
+grep -q 'add private notes' <<<"$(git log --format=%s github/main)" && note "the private commit reached the public history"
 git cat-file -e github/main:c.md 2>/dev/null || note "the clean commit before the private one was not published"
 
 # 3. Rerun: patch-id recognises the cherry-picked copy.
@@ -101,7 +145,7 @@ git fetch -q github
 git cat-file -e github/main:w.md 2>/dev/null || note "the work-identity commit's content was not published"
 ids="$(git log -1 --format='%an <%ae> | %cn <%ce>' github/main)"
 [ "$ids" = "cheshireCode <$PUBID> | cheshireCode <$PUBID>" ] || note "published commit carries '$ids', not the public identity"
-git log --format='%ae %ce' github/main | grep -q corp-example && note "the work identity reached the public history"
+grep -q corp-example <<<"$(git log --format='%ae %ce' github/main)" && note "the work identity reached the public history"
 git config --unset user.email; git config --unset user.name
 tip="$(pub)"
 

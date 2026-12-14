@@ -71,23 +71,38 @@ PUB_NAME="$(git config -f "$ROOT/.gitconfig.cheshireCode" user.name 2>/dev/null)
 PUB_EMAIL="$(git config -f "$ROOT/.gitconfig.cheshireCode" user.email 2>/dev/null)"
 [ -n "$PUB_NAME" ] && [ -n "$PUB_EMAIL" ] || { echo "publish-public: no public identity in $ROOT/.gitconfig.cheshireCode" >&2; exit 2; }
 
+# Already published: the patch-id matches a commit anywhere on $PUB. Not git
+# cherry: once $PUB is merged back into the source it is an ancestor, cherry
+# compares against nothing, and every published original is offered again.
+pid() { git patch-id --stable | cut -d' ' -f1; }
+published="$(git rev-list --no-merges "$PUB" | git diff-tree --stdin --root -p | pid)"
 # A while-read, not mapfile: macOS ships bash 3.2.
 todo=()
-while IFS= read -r c; do todo+=("$c"); done < <(git cherry "$PUB" "$SRC" | sed -n 's/^+ //p')
+while IFS= read -r c; do
+  id="$(git diff-tree --root -p "$c" | pid)"
+  [ -n "$id" ] && grep -qxF -- "$id" <<<"$published" && continue
+  todo+=("$c")
+done < <(git rev-list --reverse --no-merges "$PUB..$SRC")
 if [ "${#todo[@]}" = 0 ]; then
   echo "publish-public: $PUB already has every commit of $SRC (by patch-id); nothing to do"
   exit 0
 fi
 
 linear=0; git merge-base --is-ancestor "$PUB" "$SRC" && linear=1
-ff="" picks=() reauthor=" " private=0
+ff="" ffs=" " picks=() reauthor=" " private=0
+# A fast-forward pushes every commit between $PUB and its target, not only the
+# listed ones. After a merge back that ancestry holds the merge and the
+# originals of re-authored commits, so fast-forward only over commits this run
+# cleared: covered <tip> <cleared>.
+covered() { local a; while IFS= read -r a; do case "$2" in *" $a "*) ;; *) return 1 ;; esac; done < <(git rev-list "$PUB..$1"); }
 for c in "${todo[@]}"; do
   subj="$(git log -1 --format='%h %s' "$c")"
   if [ "$(git log -1 --format=%p "$c" | wc -w)" -gt 1 ]; then
     echo "  MERGE    $subj (skipped: merges are not published)"; private=$((private + 1)); linear=0; continue
   fi
   if clean "$c"; then
-    if [ "$linear" = 1 ]; then ff="$c"; echo "  ff       $subj"
+    [ "$linear" = 1 ] && ! covered "$c" "$ffs$c " && linear=0
+    if [ "$linear" = 1 ]; then ff="$c"; ffs="$ffs$c "; echo "  ff       $subj"
     else picks+=("$c"); echo "  pick     $subj"; fi
   elif clean "$c" --range-content; then
     picks+=("$c"); reauthor="$reauthor$c "; linear=0
@@ -102,11 +117,24 @@ done
 # not a descendant of $PUB and pushing it is refused as a non-fast-forward.
 # Every listed commit was clean, so fast-forward to the source tip itself once
 # the merges on the way pass the same scan.
+# A merge that fails the scan, or a tip whose ancestry holds commits this run
+# did not clear, turns the planned fast-forward into cherry-picks: dropping
+# the ff commits would lose them.
 if [ "$linear" = 1 ] && [ -n "$ff" ] && ! git merge-base --is-ancestor "$PUB" "$ff"; then
+  tipok=1 cleared="$ffs"
   while IFS= read -r m; do
-    clean "$m" || { echo "  PRIVATE  $(git log -1 --format='%h %s' "$m") (merge; stays on ${SRC%%/*})"; ff=""; private=$((private + 1)); }
+    if clean "$m"; then cleared="$cleared$m "
+    else echo "  PRIVATE  $(git log -1 --format='%h %s' "$m") (merge; stays on ${SRC%%/*})"; tipok=0; private=$((private + 1)); fi
   done < <(git rev-list --merges "$PUB..$SRC")
-  [ -n "$ff" ] && { ff="$(git rev-parse "$SRC")"; echo "  ff       $(git log -1 --format='%h %s' "$ff") (merge tip)"; }
+  [ "$tipok" = 1 ] && ! covered "$SRC" "$cleared" && tipok=0
+  if [ "$tipok" = 1 ]; then
+    ff="$(git rev-parse "$SRC")"; echo "  ff       $(git log -1 --format='%h %s' "$ff") (merge tip)"
+  else
+    ffc=()
+    for c in $ffs; do ffc+=("$c"); done
+    picks=("${ffc[@]}" ${picks[@]+"${picks[@]}"}); ff=""
+    echo "  (no fast-forward to the merge tip; the ff commits above are cherry-picked)"
+  fi
 fi
 
 if [ -z "$ff" ] && [ "${#picks[@]}" = 0 ]; then
