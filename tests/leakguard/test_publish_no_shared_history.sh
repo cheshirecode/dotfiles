@@ -63,7 +63,7 @@ commit g.md 'gamma\nline2\n' "copy g1, part 2"
 ( cd "$TMP/side" && git pull -q --ff-only origin main && printf 'alpha\n' > a.md && git add a.md &&
   git -c core.hooksPath=/dev/null commit -q -m "add a1" && git push -q origin main )
 git fetch -q github
-[ "$(git rev-parse main^{tree})" = "$(git rev-parse github/main^{tree})" ] || note "fixture: trees differ after setup 1"
+[ "$(git rev-parse "main^{tree}")" = "$(git rev-parse "github/main^{tree}")" ] || note "fixture: trees differ after setup 1"
 tip="$(pub)"
 publish --no-fetch
 [ "$RC" = 0 ] || note "equal trees: dry run exited $RC: $OUT"
