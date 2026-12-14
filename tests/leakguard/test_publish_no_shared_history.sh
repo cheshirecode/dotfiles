@@ -13,6 +13,8 @@
 #   5. a pick that applies empty is already public by content -> skipped
 #   6. a clean commit built on a private one -> the DRY RUN fails, names it,
 #      and pushes nothing
+#   7. patch-id matches one to one: add, drop, re-add against one add ->
+#      the drop and the re-add are both published (runs before 6)
 # Runs in a scratch repo with two local bare remotes and the real gate wired.
 
 set -uo pipefail
@@ -122,6 +124,21 @@ publish --no-fetch --apply
 grep -q 'CONFLICT' <<<"$OUT" && note "an empty pick was reported as a conflict: $OUT"
 grep -q 'extend s' <<<"$OUT" || note "the empty pick was not named: $OUT"
 [ "$(pub)" = "$tip" ] || note "an empty pick pushed a commit"
+
+# 7. Patch-id matches one to one. Public adds q once; the private side adds,
+#    drops and re-adds it. One add matches; the drop and the re-add are both
+#    published, so q is still on the public tree afterwards.
+side q.md 'q\n' "add q"
+git fetch -q github
+commit q.md 'q\n' "add q"
+git rm -q q.md && git -c core.hooksPath=/dev/null commit -q -m "drop q" && git push -q origin main
+commit q.md 'q\n' "re-add q"
+publish --no-fetch --apply
+[ "$RC" = 0 ] || note "one-to-one: publish exited $RC: $OUT"
+grep -q 'pick .*re-add q' <<<"$OUT" || note "one-to-one: the re-add was matched to the single public add: $OUT"
+git fetch -q github
+git cat-file -e github/main:q.md 2>/dev/null || note "one-to-one: q was dropped from the public tree"
+tip="$(pub)"
 
 # 6. A clean commit that edits a private file cannot apply. The dry run tries
 #    the picks too, so it fails and names it; nothing is pushed either way.
