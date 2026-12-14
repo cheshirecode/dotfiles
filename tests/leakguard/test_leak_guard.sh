@@ -223,5 +223,28 @@ publicize "$CLEAN"
 ( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --authors >/dev/null 2>&1 ) &&
   note "--authors missed a dirty committer header while the author was clean"
 
+# 14. --range checks the identity of EVERY commit it would publish. A merge has
+#     no diff of its own and an empty commit none at all, so a scan that reads
+#     identities off `git log -p --diff-filter` never sees either: a merge made
+#     by a work identity passed the pre-push gate to the public remote.
+PUBID=(-c user.email=1631630+cheshirecode@users.noreply.github.com -c user.name=cheshireCode -c core.hooksPath=/dev/null)
+WORKID=(-c user.email=hidden@work-example.invalid -c user.name=hidden -c core.hooksPath=/dev/null)
+git -C "$CLEAN" "${PUBID[@]}" commit -q --allow-empty -m base14
+git -C "$CLEAN" checkout -q -b side14
+printf 'side\n' > "$CLEAN/side14.md"; git -C "$CLEAN" add side14.md
+git -C "$CLEAN" "${PUBID[@]}" commit -q -m side14
+git -C "$CLEAN" checkout -q -
+printf 'main\n' > "$CLEAN/main14.md"; git -C "$CLEAN" add main14.md
+git -C "$CLEAN" "${PUBID[@]}" commit -q -m main14
+git -C "$CLEAN" "${WORKID[@]}" merge -q --no-ff --no-edit side14
+( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --range HEAD~1..HEAD >/dev/null 2>&1 ); rc=$?
+[ "$rc" = 1 ] || note "--range passed a merge committed by a work identity (rc=$rc)"
+git -C "$CLEAN" "${WORKID[@]}" commit -q --allow-empty -m empty14
+( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --range HEAD~1..HEAD >/dev/null 2>&1 ); rc=$?
+[ "$rc" = 1 ] || note "--range passed an empty commit by a work identity (rc=$rc)"
+git -C "$CLEAN" "${PUBID[@]}" commit -q --allow-empty -m clean14
+( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --range HEAD~1..HEAD >/dev/null 2>&1 ); rc=$?
+[ "$rc" = 0 ] || note "--range rejected an empty commit by the public identity (rc=$rc)"
+
 [ "$fails" -eq 0 ] || exit 1
 echo "ok: leak guard blocks identifiers, real home paths and org-shaped ambiguous names, allows placeholders and English/keyword uses, honours the bypass"

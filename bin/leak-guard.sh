@@ -198,14 +198,22 @@ elif MODE in ("--range", "--range-content", "--range-messages"):
     sha, path = "?", "?"
     for line in log.stdout.splitlines() if MODE != "--range-messages" else ():
         if line.startswith("\x01"):
-            sha, author, committer = line[1:].split("\0")
-            for addr in (author, committer) if MODE == "--range" else ():
-                if addr and not ALLOWED_IDENTITY_RE.match(addr):
-                    found.append(f"{sha}: commit identity {addr!r}")
+            sha = line[1:].split("\0")[0]
         elif line.startswith("+++ b/"):
             path = line[6:]
         elif line.startswith("+") and not line.startswith("+++"):
             found += offenders_in(f"{sha} {path}", line[1:])
+    # Identities from a log of their own: --diff-filter drops a commit with no
+    # matching diff, so a merge or an empty commit never reached the loop above
+    # and its author and committer went unscanned.
+    if MODE == "--range":
+        ids = subprocess.run(["git", "log", "--format=%h%x00%ae%x00%ce", *revs],
+                             capture_output=True, text=True).stdout
+        for line in ids.splitlines():
+            sha, author, committer = line.split("\0")
+            for addr in (author, committer):
+                if addr and not ALLOWED_IDENTITY_RE.match(addr):
+                    found.append(f"{sha}: commit identity {addr!r}")
     # Commit messages publish with the commits, and the diff scan above never
     # reads them. No pragma exemption here: a message has no reason to carry
     # one, so it is scanned like --stdin text.
