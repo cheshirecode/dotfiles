@@ -13,7 +13,14 @@ with no equivalent on GitLab. Cherry-picking those back one by one is what the
 old rule asked for, and it did not happen.
 
 The boundary the human set: GitLab is for work, GitHub is for general
-(public) content. Both mains are merged and both are pushed.
+(public) content. A first version of this decision merged GitHub `main` back
+into GitLab `main`. On 2026-12-14 the human replaced that: **the two mains
+share no new history.** Every GitLab commit made from now on carries the
+work identity. GitLab `main` was rewritten so that the two-upstreams work it
+held is under that identity; earlier GitLab commits after the common base,
+copied from GitHub before this decision, keep the public identity and are
+not rewritten again. The two mains still share `c094474` and its ancestors, which
+were published and are never rewritten. Nothing after them is common to both.
 
 ## Decision
 
@@ -41,62 +48,94 @@ separate repository, not in a carve-out of this tree: a path exemption from
 
 Mechanically, per commit, by checks that already exist. No new manifest.
 
-- `bin/publish-public.sh` classifies each non-merge commit GitHub `main`
-  cannot reach. One whose patch-id matches any commit GitHub `main` holds is
-  already published and skipped. That has to cover all of GitHub `main`, not
-  only the commits GitLab lacks (`git cherry`): after a merge back, GitHub
-  `main` is an ancestor of GitLab `main`, so `git cherry` would offer every
-  published original again. Of the rest: clean content and a public identity
-  is published as is; clean content and a work identity is cherry-picked and
-  re-authored to the identity in `.gitconfig.cheshireCode`; content that
-  fails `leak-guard --range-content` or `gitleaks` is private and kept back.
-- It fast-forwards only when every commit the push would carry was itself
-  classified clean. After a merge back, a GitLab commit's ancestry holds the
-  merge commit (work committer) and the originals of re-authored commits, so
-  publishing falls back to cherry-picking onto GitHub `main`.
+- `bin/publish-public.sh` classifies each non-merge commit after the sync
+  point (below) that GitHub does not already hold. Of those: clean content
+  and a public identity is cherry-picked unchanged; clean content and a work
+  identity is cherry-picked and re-authored to the identity in
+  `.gitconfig.cheshireCode`; content that fails `leak-guard --range-content`
+  or `gitleaks` is private and kept back. A merge is never published.
+- It builds every planned pick in a scratch worktree on each run, the dry
+  run included. A pick that conflicts fails the run, dry or not, and nothing
+  is pushed. A pick that applies empty is already on GitHub by content and is
+  skipped.
 - The pre-push gate (`bin/git-hooks/pre-push`) scans every commit a public
   remote would gain with `leak-guard --range` (added lines plus author and
   committer identities) and `gitleaks`. A push to GitHub that would carry a
   GitLab commit object with a work identity is refused there.
 
+### What counts as already on the other side
+
+No commit object crosses between the mains, so sameness is decided by
+content, in three layers, each computed from the two histories. Nothing is
+stored outside them.
+
+1. **The sync point.** The newest commit on GitLab `main` (first-parent)
+   whose tree equals the tree of a commit on GitHub `main` (first-parent),
+   paired with the newest such GitHub commit. Everything up to the pair is on
+   both sides. With no newer match it is the shared ancestor `c094474`.
+   Only commits after the pair are compared; history before it is never
+   offered again, however its patches differ: a GitLab copy that needed a
+   conflict resolved, so its patch-id no longer matches its GitHub original,
+   is not picked again once the trees have met after it.
+2. **Patch-id**, after the sync point, both ways, one to one: a GitLab
+   commit whose `git patch-id --stable` equals that of a GitHub commit after
+   the sync point is already published, and the reverse. Each match consumes
+   the commit it matched, so a change made, reverted and made again on one
+   side is matched once per copy the other side holds, not every time.
+3. **The `-x` line.** A GitHub commit copied to GitLab carries
+   `(cherry picked from commit <github sha>)` in its message. That line maps
+   the GitLab copy to its original even when the copy needed a conflict
+   resolved and its patch differs. It names only a GitHub commit, which is
+   public and never rewritten. Published copies on GitHub name no GitLab
+   commit: GitLab hashes are private and may be rewritten.
+
+4. **Content.** A copy can still differ in patch from its original without an
+   `-x` line: a GitLab commit published past a private commit that changed
+   nearby context. So each remaining commit is also applied in a scratch
+   worktree on the other side's tip; one that applies empty is already there
+   and is skipped, in both directions.
+
+The mapping therefore lives in the two histories themselves: trees, patches,
+the `-x` line in GitLab messages, and the result of applying a commit.
+
 ### How the two mains stay in step
 
-The directions are asymmetric because the identities are.
+The directions are asymmetric because the identities are, but neither is a
+merge.
 
-- **GitHub into GitLab: merge.** On a GitLab clone's `main`:
+- **GitHub into GitLab: cherry-pick, re-authored.** On a GitLab clone's
+  `main`, list the non-merge commits GitHub holds that GitLab lacks (a PR's
+  merge commit is never copied; its commits are), then copy each one:
 
   ```sh
   git fetch github
-  git merge --no-ff github/main
+  bin/publish-public.sh --incoming     # lists the GitHub-only commits
+  git cherry-pick -x <sha>             # for each, oldest first
+  git commit --amend --no-edit --reset-author
   git push origin main
   ```
 
-  Everything on GitHub is general by construction, so GitLab may hold its
-  commit objects unchanged. Where a machine has a GitLab `pushidentity` rule
-  (`bin/push-identity.sh`), its allow list must include every identity GitHub
-  `main` carries: the public author identities and GitHub's own web-flow
-  committer address, which commits made in the GitHub web UI carry. List them
-  with `git log --format='%ae%n%ce' github/main | sort -u` before the first
-  merge. GitLab `main` already holds commits authored under the public
-  identity.
+  When a pick conflicts, resolve it and run `git cherry-pick --continue`
+  before the amend. `--reset-author` puts the copy under the work identity,
+  so no new GitLab commit carries a GitHub identity and the `pushidentity`
+  allow list needs no public entry. `-x` records the original for layer 3
+  above, and the amend keeps that line.
 
-- **GitLab into GitHub: publish, never merge.** After the merge above:
+- **GitLab into GitHub: publish.**
 
   ```sh
-  bin/publish-public.sh            # dry run: read the plan
+  bin/publish-public.sh            # dry run: build the picks, print the plan
   bin/publish-public.sh --apply
   ```
 
-  GitHub `main` only ever advances by fast-forward over commits that passed
-  the gate, the commits its scratch worktree builds included. A GitLab
-  commit with a work identity reaches GitHub as a re-authored cherry-pick,
-  never as itself, so `origin/main` is never pushed to or merged into GitHub.
-  The pre-push gate scans every commit the push carries again; `bin/doctor.sh`
-  fails in a clone where it is not wired.
+  A GitLab commit reaches GitHub only as a cherry-pick re-authored to the
+  public identity, never as itself, so `origin/main` is never pushed to or
+  merged into GitHub. The pre-push gate scans every commit the push carries
+  again; `bin/doctor.sh` fails in a clone where it is not wired.
 
-Run them in that order: merge GitHub into GitLab first, then publish. A
-cherry-picked copy that comes back on the next merge has the same patch as
-its original, so the merge is clean and the original is not offered again.
+Either order works: each direction skips what the other already copied. After
+a round trip with no private commit the trees agree again and the sync point
+moves up to the two tips.
 
 ## Consequences
 
@@ -104,8 +143,11 @@ its original, so the merge is clean and the original is not offered again.
   commit, no conflict and no refusal, the two trees agree; `git diff
   origin/main github/main` is then the first place to look for content still
   held back on GitLab, not proof that nothing is.
-- A direct commit to GitHub `main` is no longer lost work: the next merge
-  brings it to GitLab.
-- GitLab history grows a re-authored duplicate of each published commit after
-  the merge back. That is the cost of keeping work identities off GitHub
-  without rewriting GitLab.
+- A direct commit to GitHub `main` is not lost work: `--incoming` lists it
+  until a copy reaches GitLab.
+- Each change exists twice, as two unrelated commits under two identities.
+  That is the cost of keeping the work identity off GitHub and every public
+  identity off GitLab.
+- A private commit on GitLab keeps the trees apart, so the sync point stays
+  where it was and layers 2 and 3 carry the comparison until the private
+  content is removed or the trees otherwise meet again.
