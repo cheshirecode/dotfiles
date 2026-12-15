@@ -8,6 +8,12 @@ INIT_MODE="$ROOT/modes/init.md"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# A bare [[ ]] does not stop bash 3.2 under set -e, so a failed check passed
+# on macOS and exited without a message on Linux. Each check names itself.
+same() {
+  [[ "$2" == "$3" ]] || { printf 'FAIL: %s changed\n  before: %s\n  after:  %s\n' "$1" "$2" "$3"; exit 1; }
+}
+
 grep -Fq '`--minimal` (default and `--light`)' "$SKILL_ROOT"
 grep -Fq '`--full` (explicit `--full`)' "$SKILL_ROOT"
 grep -Fq 'Default and `--light` use `preamble.sh --minimal`' "$INIT_MODE"
@@ -40,7 +46,12 @@ Dirty-clone light-init fixture.
 Verify light init.
 EOF
 
-printf '[]\n' > "$TMP/.cache/compact-kernels.json"
+# Seed a fresh kernel cache that matches the one active task. preamble.sh
+# rebuilds a missing, stale or mismatched cache by design (6bd6c44), so a
+# placeholder '[]' here makes that rebuild the correct behaviour and this
+# fixture's "cache untouched" check wrong.
+(cd "$TMP" && WORKLOG_REPO="$TMP" WORKLOG_LDAP=tester bash "$WORKLOG_BIN/compact-kernels.sh" >/dev/null 2>&1)
+[[ -s "$TMP/.cache/compact-kernels.json" ]] || { echo "FAIL: fixture could not seed the kernel cache"; exit 1; }
 printf 'keep\n' > "$TMP/.cache/preamble-pull-stamp"
 git -C "$TMP" add people .cache
 git -C "$TMP" commit -qm "fixture"
@@ -57,9 +68,9 @@ after_status="$(git -C "$TMP" status --porcelain)"
 after_kernel_mtime="$(stat -c %Y "$TMP/.cache/compact-kernels.json" 2>/dev/null || stat -f %m "$TMP/.cache/compact-kernels.json")"
 after_pull_mtime="$(stat -c %Y "$TMP/.cache/preamble-pull-stamp" 2>/dev/null || stat -f %m "$TMP/.cache/preamble-pull-stamp")"
 
-[[ "$after_status" == "$before_status" ]]
-[[ "$after_kernel_mtime" == "$before_kernel_mtime" ]]
-[[ "$after_pull_mtime" == "$before_pull_mtime" ]]
+same "git status" "$before_status" "$after_status"
+same "kernel cache mtime" "$before_kernel_mtime" "$after_kernel_mtime"
+same "pull stamp mtime" "$before_pull_mtime" "$after_pull_mtime"
 
 echo "ok: --minimal accepted (non-mutating)"
 
@@ -77,9 +88,9 @@ after_status="$(git -C "$TMP" status --porcelain)"
 after_kernel_mtime="$(stat -c %Y "$TMP/.cache/compact-kernels.json" 2>/dev/null || stat -f %m "$TMP/.cache/compact-kernels.json")"
 after_pull_mtime="$(stat -c %Y "$TMP/.cache/preamble-pull-stamp" 2>/dev/null || stat -f %m "$TMP/.cache/preamble-pull-stamp")"
 
-[[ "$after_status" == "$before_status" ]]
-[[ "$after_kernel_mtime" == "$before_kernel_mtime" ]]
-[[ "$after_pull_mtime" == "$before_pull_mtime" ]]
+same "git status" "$before_status" "$after_status"
+same "kernel cache mtime" "$before_kernel_mtime" "$after_kernel_mtime"
+same "pull stamp mtime" "$before_pull_mtime" "$after_pull_mtime"
 
 echo "ok: --light accepted and behaves identically to --minimal"
 
