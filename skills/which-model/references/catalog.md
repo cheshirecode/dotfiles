@@ -43,8 +43,8 @@ Catalog records should include model id, provider, current-harness availability,
 
 | Environment | Source used on refresh |
 |---|---|
-| Codex | The visible picker records in `CODEX_HOME/models_cache.json` (default `~/.codex`), dated by `fetched_at`. The running Codex client maintains this cache. If it is missing, the helper uses a dated shortlist from the [OpenAI model index](https://developers.openai.com/api/docs/models). Codex billing and API billing vary. |
-| Claude | The local Claude Code picker cache when there is one account cache, dated by `fetchedAt`. The public snapshot fills lifecycle, prices and limits and works without a picker cache. Its sources are the [Claude API reference](https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing), reviewed 2026-12-13. Picker results and supplemental public records carry separate source dates. An injected Models API result still works. |
+| Codex | The visible picker records in `CODEX_HOME/models_cache.json` (default `~/.codex`), dated by `fetched_at`. The running Codex client maintains this cache. To refresh it without a model session, run `codex debug models`: it rewrites the cache and prints the catalog (measured with `codex-cli 0.177.4` on 2026-12-14). If the cache is missing, the helper uses a dated shortlist from the [OpenAI model index](https://developers.openai.com/api/docs/models). Codex billing and API billing vary. |
+| Claude | The local Claude Code picker cache when there is one account cache, dated by `fetchedAt`. The public snapshot fills lifecycle, prices and limits and works without a picker cache. Its sources are the [Claude API reference](https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing), reviewed 2026-12-14. Picker results and supplemental public records carry separate source dates. An injected Models API result still works. |
 | Cursor | `cursor-agent --list-models` first. If it returns no models, read the editor's local `state.vscdb` (`availableDefaultModels2`). Use its file modification date as a proxy for the age of the stored state. The CLI and editor can offer different lists. |
 | OpenCode | `opencode models --pure` lists configured routes without external plugins. [Models.dev](https://models.dev/api.json) supplies matching metadata and public candidates. A public candidate still requires provider configuration. |
 | OpenRouter | The [public models API](https://openrouter.ai/api/v1/models), dated by retrieval. Account and route restrictions still apply. |
@@ -59,8 +59,9 @@ the harness and rerun the helper.
 Prices apply to the route in the source. An OpenRouter or Models.dev price
 does not establish a harness subscription cost, and zero token price on a local
 route excludes hardware costs. Unverified prices and input or output limits
-stay null. For Claude Haiku 5.5, check the published pricing tiers because the
-per-million-token rate varies by input length.
+stay null. Claude Haiku 5.5 has two price tiers set by prompt length. Its
+price fields hold the lower tier, for a prompt of 100K tokens or fewer, and its
+caveat states both tiers.
 
 `WHICH_MODEL_CATALOG_SOURCE` accepts an injected JSON list or provider payload.
 Use it for a fresh account-specific list or a fixture. The helper does not need

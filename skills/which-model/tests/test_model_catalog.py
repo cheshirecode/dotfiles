@@ -245,10 +245,65 @@ class NativeCatalogTest(unittest.TestCase):
 
 
 class BundledCatalogTest(unittest.TestCase):
+    def offline_claude(self):
+        with mock.patch.dict(os.environ, {"WHICH_MODEL_OFFLINE": "1"}, clear=True):
+            catalog = mc.build_catalog("claude", "claude")
+        return {model["id"]: model for model in catalog["models"]}
+
+    def test_claude_snapshot_lists_no_retired_lane(self):
+        # Retired on the Claude API (models.md, read 2026-12-14). No Claude
+        # product offers them, so the offline list must not carry them.
+        models = self.offline_claude()
+        retired = sorted(i for i, m in models.items() if m["lifecycle"] == "retired")
+        self.assertEqual(retired, [])
+        for model_id in ("claude-sonnet-4-5", "claude-opus-4-1", "claude-3-haiku-20240307"):
+            self.assertNotIn(model_id, models)
+
+    def test_claude_retired_id_in_an_injected_list_still_reads_retired(self):
+        # The metadata rules stay after the snapshot rows go. Without them an
+        # injected retired id would rank as a current lane.
+        record = mc.from_anthropic([{"id": "claude-sonnet-4-5"}], "claude")[0]
+        self.assertEqual(record["lifecycle"], "retired")
+        self.assertEqual(record["availability"], "retired_unavailable")
+
+    def test_claude_snapshot_lists_mythos_preview_as_deprecated_and_gated(self):
+        model = self.offline_claude()["claude-mythos-preview"]
+        self.assertEqual(model["lifecycle"], "deprecated")
+        self.assertEqual(model["availability"], "requires_program_enrollment")
+
+    def test_claude_prices_match_the_pricing_page(self):
+        # Base input/output USD per MTok from ANTHROPIC_PRICING, read 2026-12-14.
+        expected = {
+            "claude-opus-4-7": (5.0, 25.0),
+            "claude-opus-4-6": (5.0, 25.0),
+            "claude-opus-4-5": (5.0, 25.0),
+            "claude-haiku-4-5": (1.0, 5.0),
+            "claude-haiku-5-5": (0.1, 0.5),
+        }
+        models = self.offline_claude()
+        for model_id, prices in expected.items():
+            with self.subTest(model=model_id):
+                model = models[model_id]
+                self.assertEqual(
+                    (model["input_price_per_mtok"], model["output_price_per_mtok"]), prices
+                )
+
+    def test_haiku_5_5_caveat_states_both_price_tiers(self):
+        caveats = " ".join(self.offline_claude()["claude-haiku-5-5"]["caveats"])
+        self.assertIn("$0.10 / $0.50", caveats)
+        self.assertIn("$0.50 / $2.50", caveats)
+
+    def test_codex_astra_is_a_planning_lane(self):
+        # gpt-6.3-astra is the OpenAI flagship; the name carries no other
+        # frontier token, so a missing "astra" rule drops it from planning.
+        tags = mc.infer_task_fit("gpt-6.3-astra", ["text", "code", "tools", "reasoning"])
+        self.assertIn("planning", tags)
+        self.assertIn("final_synthesis", tags)
+
     def test_offline_sources_have_recent_verification_dates(self):
         # Fix the clock to the catalog review day. The runtime staleness tests
         # cover an aging snapshot without making the offline suite date-sensitive.
-        review_time = datetime(2026, 12, 13, 23, tzinfo=timezone.utc).timestamp()
+        review_time = datetime(2026, 12, 14, 23, tzinfo=timezone.utc).timestamp()
         with mock.patch.dict(os.environ, {
             "WHICH_MODEL_OFFLINE": "1", "WHICH_MODEL_SKIP_OPENCODE_CLI": "1",
         }, clear=True), mock.patch.object(mc.time, "time", return_value=review_time):

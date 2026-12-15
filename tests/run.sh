@@ -1467,7 +1467,7 @@ import sys
 
 payload = json.loads(sys.argv[1])
 ids = {model["id"] for model in payload["catalog"]["models"]}
-required = {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"}
+required = {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"}
 missing = sorted(required - ids)
 if missing:
     raise SystemExit("missing codex seed models: " + ", ".join(missing))
@@ -1682,11 +1682,10 @@ assert haiku["lifecycle"] == "active"
 assert haiku["deprecated"] is False
 assert haiku["context_window"] == 200000
 assert haiku["max_output"] == 64000
-# The reference states Haiku 4.5's limits but never its per-token price, so the price
-# stays null and says so rather than carrying an invented figure.
-assert haiku["input_price_per_mtok"] is None, haiku["input_price_per_mtok"]
-assert haiku["output_price_per_mtok"] is None, haiku["output_price_per_mtok"]
-assert any("No per-token price" in c for c in haiku["caveats"]), haiku["caveats"]
+# Haiku 4.5's price comes from the pricing page (read 2026-12-14).
+assert haiku["input_price_per_mtok"] == 1.0, haiku["input_price_per_mtok"]
+assert haiku["output_price_per_mtok"] == 5.0, haiku["output_price_per_mtok"]
+assert not any("No per-token price" in c for c in haiku["caveats"]), haiku["caveats"]
 assert "image_input" in haiku["capabilities"]
 assert "reasoning" in haiku["capabilities"]
 assert haiku["confidence"] == "fixture"
@@ -1768,10 +1767,13 @@ assert by_id["claude-sonnet-5"]["input_price_per_mtok"] == 2.0
 assert by_id["claude-sonnet-5"]["output_price_per_mtok"] == 10.0
 assert by_id["claude-fable-5-1"]["context_window"] == 1000000
 assert by_id["claude-fable-5-1"]["max_output"] == 128000
-# Figures the reference does not state stay null and say why.
+# Haiku 4.5's price comes from the pricing page (read 2026-12-14).
 haiku = by_id["claude-haiku-4-5"]
-assert haiku["input_price_per_mtok"] is None and haiku["output_price_per_mtok"] is None
-assert any("No per-token price" in c for c in haiku["caveats"])
+assert (haiku["input_price_per_mtok"], haiku["output_price_per_mtok"]) == (1.0, 5.0)
+# Figures the sources do not state stay null and say why.
+gap = by_id["claude-mythos-preview"]
+assert gap["input_price_per_mtok"] is None and gap["context_window"] is None
+assert any("No per-token price" in c for c in gap["caveats"])
 # Every model the reference lists as active is present and marked current.
 for current in (
     "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-opus-4-8",
@@ -1782,21 +1784,20 @@ for current in (
     assert current in by_id, f"snapshot missing current model {current}"
     assert not by_id[current]["deprecated"], current
     assert by_id[current]["lifecycle"] == "active", current
-# Retired lanes stay listed but cannot be read as selectable.
-for retired in ("claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest",
-                "claude-3-5-haiku-latest", "claude-3-opus-latest"):
-    assert by_id[retired]["lifecycle"] == "retired", retired
-    assert by_id[retired]["deprecated"] is True, retired
-    assert by_id[retired]["availability"] == "retired_unavailable", retired
-for retired in ("claude-opus-4-1", "claude-opus-4-0", "claude-sonnet-4-0",
+# No Claude product offers a retired lane, so the snapshot does not list one.
+# The Models-API check above proves an injected retired id still reads retired.
+assert not [m["id"] for m in catalog["models"] if m["lifecycle"] == "retired"]
+for retired in ("claude-3-7-sonnet-latest", "claude-3-opus-latest", "claude-opus-4-1",
                 "claude-sonnet-4-5", "claude-3-haiku-20240307"):
-    assert by_id[retired]["lifecycle"] == "retired", retired
+    assert retired not in by_id, retired
 assert by_id["claude-opus-4-5"]["lifecycle"] == "deprecated"
-# Recency outranks price: the cheap retired Haiku 3 must not win routine_coding.
+assert by_id["claude-mythos-preview"]["lifecycle"] == "deprecated"
+# The cheapest current lane that fits wins routine_coding. Haiku 5.5 carries
+# routine_coding fit and the lowest price ($0.10 / $0.50, lower tier).
 ranked = payload["recommendations"]
 top = ranked[0]
 assert top["deprecated"] is False, top["id"]
-assert top["id"] == "claude-sonnet-5-5", top["id"]
+assert top["id"] == "claude-haiku-5-5", top["id"]
 assert all(not model["deprecated"] for model in ranked[:2])
 # No deprecated or retired lane may be listed above any current one, anywhere.
 seen_deprecated = False
