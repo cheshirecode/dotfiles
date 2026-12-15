@@ -32,8 +32,8 @@ ANTHROPIC_REFERENCE = (
 ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing"
 OPENAI_MODELS_URL = "https://developers.openai.com/api/docs/models"
 UNKNOWN_DATA_AGE = "unknown"
-SEED_DATA_AS_OF = "2026-12-13"
-ANTHROPIC_DATA_AS_OF = "2026-12-13"
+SEED_DATA_AS_OF = "2026-12-14"
+ANTHROPIC_DATA_AS_OF = "2026-12-14"
 
 
 TASK_ALIASES = {
@@ -57,9 +57,9 @@ TASK_ALIASES = {
 }
 
 
-# The public model index verifies these ids. The offline shortlist does not
-# establish that a particular Codex picker, account or dispatcher offers them.
-CODEX_SEED_IDS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol")
+# The public model index lists these ids (read 2026-12-14). The offline shortlist
+# does not establish that a particular Codex picker, account or dispatcher offers them.
+CODEX_SEED_IDS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
 SEED_REFERENCES = {
     "codex": OPENAI_MODELS_URL,
     "cursor": "Generic lane; check the Cursor editor picker",
@@ -498,10 +498,15 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
         "capabilities": CAPS_FULL, "generation": 5.5, "status": "active",
         "task_fit": [*FRONTIER_FIT, "routine_coding"],
     }),
+    # The price fields hold the lower tier. The caveat states both tiers.
     (("haiku-5-5", "haiku-5.5"), {
+        "input_price_per_mtok": 0.1, "output_price_per_mtok": 0.5,
         "context_window": 1_000_000, "max_output": 128_000,
         "capabilities": CAPS_FULL, "generation": 5.5, "status": "active",
-        "pricing_caveat": "Haiku 5.5 pricing varies by input length; consult the published tiers.",
+        "pricing_caveat": (
+            "Haiku 5.5 has two price tiers: $0.10 / $0.50 per MTok when the prompt is "
+            "100K tokens or fewer, and $0.50 / $2.50 above that."
+        ),
         "task_fit": ["cheap_parallel_voter", "mechanical_search", "routine_coding", "visual_design"],
     }),
     (("fable-5-1", "fable-5.1"), {
@@ -550,21 +555,28 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
         "context_window": 1_000_000, "max_output": 128_000,
         "capabilities": CAPS_FULL, "generation": 4.8, "status": "active",
     }),
-    # Opus 4.7 / 4.6 context and max output are stated; their per-token prices are not.
     (("opus-4-7", "opus-4.7"), {
+        "input_price_per_mtok": 5.0, "output_price_per_mtok": 25.0,
         "context_window": 1_000_000, "max_output": 128_000,
         "capabilities": CAPS_FULL, "generation": 4.7, "status": "active",
     }),
     (("opus-4-6", "opus-4.6"), {
+        "input_price_per_mtok": 5.0, "output_price_per_mtok": 25.0,
         "context_window": 1_000_000, "max_output": 128_000,
         "capabilities": CAPS_FULL, "generation": 4.6, "status": "active",
     }),
     # Opus 4.5 and everything below it appear only in the reference's legacy /
-    # deprecated / retired tables, which carry no price, context or max-output
-    # columns at all. Those fields stay null rather than inheriting a neighbour's.
+    # deprecated / retired tables, which carry no context or max-output columns.
+    # Those fields stay null rather than inheriting a neighbour's. The price of
+    # Opus 4.5 comes from ANTHROPIC_PRICING.
     (("opus-4-5", "opus-4.5"), {
+        "input_price_per_mtok": 5.0, "output_price_per_mtok": 25.0,
         "capabilities": CAPS_FULL, "generation": 4.5, "status": "deprecated",
         "retires": "2027-01-22",
+    }),
+    # Deprecated with no stated retirement date; verified organizations only.
+    (("mythos-preview",), {
+        "capabilities": CAPS_FULL, "status": "deprecated", "access": "program_only",
     }),
     (("opus-4-1", "opus-4.1"), {
         "capabilities": CAPS_FULL, "generation": 4.1, "status": "retired",
@@ -580,11 +592,13 @@ ANTHROPIC_MODEL_METADATA: list[tuple[tuple[str, ...], dict]] = [
     }),
     (("sonnet-4-5", "sonnet-4.5"), {
         "capabilities": CAPS_FULL, "generation": 4.5, "status": "retired",
+        "retires": "2026-11-30",
     }),
     (("sonnet-4-0", "sonnet-4.0", "sonnet-4"), {
         "capabilities": CAPS_FULL, "generation": 4.0, "status": "retired",
     }),
     (("haiku-4-5", "haiku-4.5"), {
+        "input_price_per_mtok": 1.0, "output_price_per_mtok": 5.0,
         "context_window": 200_000, "max_output": 64_000,
         "capabilities": CAPS_FULL, "generation": 4.5, "status": "active",
         "task_fit": [
@@ -626,9 +640,10 @@ def anthropic_metadata(model_id: str) -> dict | None:
 # session does not inject a live Models API result. IDs are chosen to match the metadata
 # rules above; enrichment fills lifecycle/pricing/limits/capabilities, so this list
 # carries ids and display names only — no row here decides its own status.
-# Retired and deprecated lanes stay listed so "is X still available?" resolves, but they
-# are enriched with a non-selectable availability and ranked last, so neither can be
-# presented as a recommendation.
+# Deprecated lanes stay listed so "is X still available?" resolves. They rank below
+# current lanes, so they are never a recommendation. Retired lanes are not listed,
+# because no Claude product offers them; the metadata rules above still mark them
+# retired when an injected list carries one.
 ANTHROPIC_CATALOG_SNAPSHOT: list[dict] = [
     {"id": "claude-fable-5-2", "display_name": "Claude Fable 5.2"},
     {"id": "claude-mythos-5-2", "display_name": "Claude Mythos 5.2"},
@@ -644,18 +659,10 @@ ANTHROPIC_CATALOG_SNAPSHOT: list[dict] = [
     {"id": "claude-opus-4-7", "display_name": "Claude Opus 4.7"},
     {"id": "claude-opus-4-6", "display_name": "Claude Opus 4.6"},
     {"id": "claude-opus-4-5", "display_name": "Claude Opus 4.5"},
+    {"id": "claude-mythos-preview", "display_name": "Claude Mythos Preview"},
     {"id": "claude-sonnet-5", "display_name": "Claude Sonnet 5"},
     {"id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6"},
-    {"id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5"},
     {"id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5"},
-    {"id": "claude-opus-4-1", "display_name": "Claude Opus 4.1"},
-    {"id": "claude-opus-4-0", "display_name": "Claude Opus 4"},
-    {"id": "claude-sonnet-4-0", "display_name": "Claude Sonnet 4"},
-    {"id": "claude-3-haiku-20240307", "display_name": "Claude Haiku 3"},
-    {"id": "claude-3-7-sonnet-latest", "display_name": "Claude Sonnet 3.7"},
-    {"id": "claude-3-5-sonnet-latest", "display_name": "Claude Sonnet 3.5"},
-    {"id": "claude-3-5-haiku-latest", "display_name": "Claude Haiku 3.5"},
-    {"id": "claude-3-opus-latest", "display_name": "Claude Opus 3"},
 ]
 
 
@@ -729,10 +736,11 @@ def from_anthropic(payload: object, env: str, *, confidence: str = "fresh") -> l
                 f"{ANTHROPIC_REFERENCE} and {ANTHROPIC_PRICING}. "
                 "Verify current pricing before billing decisions."
             )
-            if metadata.get("input_price_per_mtok") is None:
+            if metadata.get("pricing_caveat"):
+                caveats.append(metadata["pricing_caveat"])
+            elif metadata.get("input_price_per_mtok") is None:
                 caveats.append(
-                    metadata.get("pricing_caveat")
-                    or "No per-token price is recorded for this model id; check provider pricing."
+                    "No per-token price is recorded for this model id; check provider pricing."
                 )
             if metadata.get("context_window") is None:
                 caveats.append(
@@ -810,7 +818,7 @@ def infer_task_fit(model_id: str, capabilities: list[str]) -> list[str]:
         tags.add("routine_coding")
     if lowered.strip().rstrip("/").rsplit("/", 1)[-1] == "kimi-k3":
         tags.update({"agentic_workflow", "large_refactor", "planning"})
-    if any(token in lowered for token in ("pro", "opus", "sonnet", "sol", "reason", "fable")):
+    if any(token in lowered for token in ("pro", "opus", "sonnet", "sol", "astra", "reason", "fable")):
         tags.add("planning")
         tags.add("final_synthesis")
     if any(token in lowered for token in ("mini", "haiku", "nano", "luna", "flash")):

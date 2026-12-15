@@ -29,7 +29,7 @@ Use `bin/model-catalog --env opencode --refresh-if-stale --task <task>`
 and choose from the configured provider/model IDs. When a public listing supplies
 a better match, check that the provider is configured before proposing it for
 `opencode.json`'s `model` or `small_model` field. For example,
-`opencode/kimi-k3` was listed by OpenCode on 2026-12-13.
+Models.dev listed `opencode/kimi-k3` for the OpenCode provider on 2026-12-14.
 
 | Lane | What to verify in the current catalog | When to pick |
 |---|---|---|
@@ -43,7 +43,7 @@ a better match, check that the provider is configured before proposing it for
 #### Claude Code
 
 The examples below match the Claude Code picker and public Claude models
-reviewed on 2026-12-13. Check the picker before giving an exact ID.
+reviewed on 2026-12-14. Check the picker before giving an exact ID.
 
 | Lane | Delegation alias | Catalog example | When to pick |
 |---|---|---|---|
@@ -54,16 +54,19 @@ reviewed on 2026-12-13. Check the picker before giving an exact ID.
 
 Two picker facts that are not model choices and are often mistaken for them:
 
-- **Fast mode** (`/fast`) makes Claude Opus emit faster. It is not a downgrade
-  to a smaller model, so never present it as a cheap lane.
+- **Fast mode** (`/fast`) makes the session model emit faster when that model
+  supports it, for example Claude Fable 5.2. Otherwise it switches the session
+  to Claude Opus. It is never a downgrade to a smaller model, so never present
+  it as a cheap lane.
 - The catalog carries **active models with no delegation alias** —
   The Mythos family requires access-program enrollment.
   They are legitimate answers to "which model exists" and never to "what should
   this subagent run"; nothing can select them for a delegate.
 
 Keep deprecated and retired models out of new recommendations. Claude Opus
-4.5 is deprecated. Claude Opus 4.1, Claude Opus 4, Claude Sonnet 4.5 and 4,
-and Claude Haiku 3 are retired on the Claude API.
+4.5 (retires 2027-01-22) and Claude Mythos Preview are deprecated. Claude
+Sonnet 4.5, Claude Opus 4.1, Claude Opus 4, Claude Sonnet 4 and every Claude 3
+model are retired on the Claude API, so the catalog does not list them.
 
 #### Cursor
 
