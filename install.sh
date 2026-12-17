@@ -308,6 +308,17 @@ if [ -d "$REPO_DIR/skills" ]; then
       echo "Symlinking skill $sname into $starget..."
       ln -sfn "${skill%/}" "$starget" || echo "warning: could not link $starget; skipping." >&2
     done
+    # Prune links to skills this repo no longer ships. Only dangling links
+    # that point into this repo's skills/ directory go; other entries stay.
+    for stale in "$skills_root"/*; do
+      [ -L "$stale" ] && [ ! -e "$stale" ] || continue
+      case "$(readlink "$stale")" in
+        "$REPO_DIR"/skills/*)
+          echo "Removing stale skill link $stale (skill removed)..."
+          rm -f "$stale"
+          ;;
+      esac
+    done
   done
 fi
 
