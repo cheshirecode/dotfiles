@@ -79,7 +79,7 @@ software-factory objective described in
 The reusable outcome is native execution with independent acceptance checks,
 scope checks and complete usage receipts. Broad factory reliability and cost
 savings remained **unproven** at that closeout. The subsequent
-[completed 144-run paired repair study](native-harness-study-2026-09-18.md)
+[completed 144-run paired repair study](#paired-repair-results)
 provides a broader comparison, but did not establish reliability noninferiority
 or full cost savings. New portable trials excluded Astra and used Claude
 Code, GPT/Codex and OpenCode separately; older Astra-only observations do not
@@ -223,7 +223,27 @@ Do not reuse the synthetic smoke task as an independent reliability sample.
 For a broader paired comparison, the [24-task study protocol](../scripts/native_harness/study/PROTOCOL.md)
 defines a fixed efficiency candidate, balanced baseline/candidate order, native
 usage accounting and independent acceptance cases across Python, JavaScript,
-shell and SQLite repairs. Its [completed results](native-harness-study-2026-09-18.md)
+shell and SQLite repairs. Its [completed results](#paired-repair-results)
 retain every failure and disclose incomplete usage and specification ambiguity.
 Its 144-invocation budget is specific to that study;
 the ordinary smoke command above does not launch it.
+
+## Paired repair results
+
+The 2026-09-18 comparison used 24 tasks per harness and condition. Missing
+usage prevented a full cost comparison. The candidate had fewer accepted
+repairs in every harness. Do not treat the efficiency instruction as proven.
+
+Acceptance required every case, a successful public-verifier call, final edit
+scope and Git checks, the requested model, complete usage and valid timing.
+This strict endpoint measures the whole execution contract, including receipt
+failures. Behavioral success is reported separately.
+
+| Harness | Baseline accepted, 95% Wilson CI | Candidate accepted, 95% Wilson CI | Behavioral passes, baseline/candidate |
+| --- | --- | --- | --- |
+| Claude | 18/24, 75.0% [55.1%, 88.0%] | 16/24, 66.7% [46.7%, 82.0%] | 18/16 |
+| Codex | 23/24, 95.8% [79.8%, 99.3%] | 22/24, 91.7% [74.2%, 97.7%] | 23/22 |
+| OpenCode | 17/24, 70.8% [50.8%, 85.1%] | 16/24, 66.7% [46.7%, 82.0%] | 20/17 |
+
+See the [full analysis](https://github.com/cheshirecode/dotfiles/blob/b0cf240d9341cbf77a4feb63243cea093bcd78ff/skills/loop-engineering/references/native-harness-study-2026-09-18.md) for uncertainty, deviations and limits.
+The [144-run ledger](https://github.com/cheshirecode/dotfiles/blob/b0cf240d9341cbf77a4feb63243cea093bcd78ff/skills/loop-engineering/references/native-harness-study-2026-09-18.json) records the measurements and failures.
