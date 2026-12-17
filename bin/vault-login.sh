@@ -60,7 +60,8 @@ read_key() {  # <key> -> value from the secrets file, empty if absent
 ttl_of() {  # <addr> <token> -> ttl seconds, empty when refused or unreachable
   local ns=()
   [ -n "${VAULT_NAMESPACE:-}" ] && ns=(-H "X-Vault-Namespace: $VAULT_NAMESPACE")
-  curl -sS --max-time 8 "${ns[@]}" -H "X-Vault-Token: $2" "$1/v1/auth/token/lookup-self" 2>/dev/null |
+  # bash 3.2 (macOS /bin/bash) calls an empty "${ns[@]}" unbound under set -u.
+  curl -sS --max-time 8 ${ns[@]+"${ns[@]}"} -H "X-Vault-Token: $2" "$1/v1/auth/token/lookup-self" 2>/dev/null |
     python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["data"]["ttl"])
 except Exception: pass' 2>/dev/null
