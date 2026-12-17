@@ -7,9 +7,12 @@ description: Choose tools for multi-faceted code investigation across symbols, t
 
 Skip when one literal or known-file lookup is sufficient.
 
-Use `zg query --rg` for text when available. Check its output because a miss
-can exit zero. Fall back to `rg`. Ranked queries require an index and cannot
-prove absence. Do not build an index for an ordinary lookup.
+Use `zg query --rg` for text or fall back to `rg`. In zvec-grep 0.2.1
+the managed search exits 0 when it finds nothing. Plain `rg` exits 1.
+Ranked searches always return hits and cannot express absence.
+Confirm an absence with `zg query --rg` or `rg`.
+Semantic search needs an index. `--fts` needs the index too.
+On `WORKSPACE_INDEX_NOT_FOUND`, use text search.
 
 ## Decision Rule
 
