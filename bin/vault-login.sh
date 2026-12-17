@@ -70,11 +70,11 @@ days() { python3 -c "import sys; print('%.1fd' % (int(sys.argv[1]) / 86400))" "$
 # New session, so the listener outlives the shell that ran start. setsid is
 # util-linux; a stock Mac has none, and there start died with "command not
 # found" before vault ran. perl's POSIX::setsid does the same and keeps the PID.
-detach() {
-  if command -v setsid >/dev/null 2>&1; then setsid "$@"
-  else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' "$@"
-  fi
-}
+# An array, not a function: `func ... &` forks a subshell, so $! names the
+# subshell and cancel kills it while the listener lives.
+if command -v setsid >/dev/null 2>&1; then DETACH=(setsid)
+else DETACH=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127')
+fi
 stop_listener() {
   local p
   for p in "$STATE"/*/pid; do
@@ -94,7 +94,7 @@ start)
   { mkdir -p "$d/home" && chmod 0700 "$STATE" "$d" "$d/home"; } || die 1 "cannot create $d"
   rm -f "$d/out.json" "$d/err.log" "$d/url"
   printf '%s' "$addr" > "$d/addr"
-  detach nohup env -u VAULT_TOKEN HOME="$d/home" VAULT_ADDR="$addr" \
+  "${DETACH[@]}" nohup env -u VAULT_TOKEN HOME="$d/home" VAULT_ADDR="$addr" \
     "$VAULT_BIN" login -method=oidc -format=json skip_browser=true port="$PORT" \
     > "$d/out.json" 2> "$d/err.log" < /dev/null &
   echo $! > "$d/pid"
