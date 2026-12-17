@@ -295,15 +295,16 @@ if command -v glab >/dev/null 2>&1; then
   # `timeout` is GNU coreutils; a stock Mac has none. There a bare
   # `timeout ... glab` exits 127 and glab never runs, so perl is the fallback.
   # It must send SIGTERM like timeout: glab is a Go program, and Go ignores
-  # SIGALRM, so `alarm; exec glab` never stops it. Time::HiRes keeps a
-  # fractional limit; core alarm truncates 0.5 to 0, which means no limit.
+  # SIGALRM, so `alarm; exec glab` never stops it. Like timeout, it signals
+  # glab's whole process group, so a child glab started dies too. Time::HiRes
+  # keeps a fractional limit; core alarm truncates 0.5 to 0, which means none.
   glab_run() {
     if command -v timeout >/dev/null 2>&1; then timeout "$glab_t" glab "$@"
     elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$glab_t" glab "$@"
     else perl -MTime::HiRes=alarm -e '
       my $t = shift; my $p = fork; defined $p or exit 125;
-      if (!$p) { exec @ARGV; exit 127 }
-      $SIG{ALRM} = sub { kill "TERM", $p; sleep 1; kill "KILL", $p; waitpid $p, 0; exit 124 };
+      if (!$p) { setpgrp 0, 0; exec @ARGV; exit 127 }
+      $SIG{ALRM} = sub { kill "-TERM", $p; sleep 1; kill "-KILL", $p; waitpid $p, 0; exit 124 };
       alarm $t; waitpid $p, 0;
       exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$glab_t" glab "$@"
     fi
