@@ -17,6 +17,14 @@ version: 1
 
 # High-value user-installed skills (cross-cutting, not project-specific).
 skills:
+  - name: agentic-dev
+    description: Guide a development task from a goal to verified changes when the user asks for agentic-dev. Skip simple lookups and standalone reviews.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/agentic-dev
+    install_to: ~/.claude/skills/agentic-dev
+
   - name: architecture-advisor
     description: Review architecture, diagnose web performance, design bounded load tests, and advise on infrastructure tradeoffs from evidence.
     source:
@@ -113,11 +121,11 @@ skills:
       path: skills/loop-engineering
     install_to: ~/.claude/skills/loop-engineering
 
-  # Debugger persona: takes over loop-engineering's repair step (step 4) and
+  # Staged debugging takes over loop-engineering's repair step (step 4) and
   # any bug report until a root cause is found. Ships right after its loop
   # owner so the pairing stays visible in the manifest.
   - name: systematic-debugging
-    description: "Debug as a persona: find the root cause of a bug, failing test, or unexpected behavior through staged investigation before proposing any fix. Use when a defect appears, a first repair failed, or the same failure repeats; completion verification belongs to evidence-gate."
+    description: "Find the root cause of a bug, failing test, or unexpected behavior through staged investigation before proposing any fix. Use when a defect appears, a first repair failed, or the same failure repeats; completion verification belongs to evidence-gate."
     source:
       type: subpath
       ref: HEAD
@@ -128,7 +136,7 @@ skills:
   # turns them into standing guards. Optional — personal post-run hygiene,
   # like the job-hunting pair, not part of a working checkout.
   - name: lessons-to-guards
-    description: After a multi-commit feature run, mine git log and session mistakes for failure patterns and convert them into standing guards. A mechanical scanner does the detection; you judge findings, write the guards, and prove each one red. Use when wrapping up a feature session, auditing a repo for missing guards, or when the same class of bug ships twice.
+    description: Turn recurring mistakes into tested guards. Use after a multi-commit feature, for a guard audit, or when the same type of bug ships twice. Scan the repo, review findings and prove each guard fails before the fix.
     optional: true
     source:
       type: subpath
@@ -230,7 +238,7 @@ skills:
       path: skills/serena-rg-search
     install_to: ~/.claude/skills/serena-rg-search
     # NOTE: serena-rg-search also needs the Serena MCP server registered.
-    # See docs/mcp-servers.md for the .mcp.json snippet.
+    # See skills/serena-rg-search/references/mcp-setup.md for host setup.
 
   - name: karpathy-guidelines
     description: Behavioral guidelines reducing common LLM coding mistakes.

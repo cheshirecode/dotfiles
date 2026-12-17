@@ -5,34 +5,15 @@ first connection on a new machine.
 
 ## macOS
 
-1. **One-time Chrome toggle** — in Chrome, open
-   `chrome://inspect/#remote-debugging` and tick
-   "Allow remote debugging for this browser instance". This step is
-   intentionally manual; the harness cannot reach it until CDP is available.
-   Without it the daemon log ends in `DevToolsActivePort not found` under
-   `~/.config/browser-harness/tmp/`.
-2. **Per-connection Allow sheet** — Chrome shows an "Allow remote debugging?"
-   sheet per connection. `browser-use mac-approve` clicks it without
-   foregrounding Chrome; it needs **Accessibility** permission for the app
-   that launched the CLI (Ghostty, Terminal, iTerm, an IDE — not the shell).
-   `ready` means continue; `accessibility-required` means grant it.
-3. **TCC grant is not retroactive** — Accessibility granted mid-session does
-   not propagate to processes already running. Restart the terminal app (and
-   the session in it) after granting, or click Allow by hand per connection.
-4. Doctor lanes: `chrome running`, `daemon alive`, `active browser
-   connections`. Cloud auth lane is optional and may stay FAIL.
+Enable remote debugging manually at `chrome://inspect/#remote-debugging`.
+Approve the connection in Chrome. For `browser-use mac-approve`, the terminal
+app needs Accessibility permission. Restart the app after a new grant.
 
 ## Linux
 
-- **Snap Chromium** blocks CDP by default. If `snap list chromium` shows it,
-  run `browser-use doctor --fix-snap` and follow the printed fix.
-- **Headless servers** (no `DISPLAY`/`WAYLAND_DISPLAY`) have no local browser
-  to attach to. Either point `BU_CDP_WS` at a remote browser's CDP endpoint
-  or use cloud browsers (`browser-use auth login`, then `start_remote_daemon`
-  by name; select with `BU_NAME=<name>`).
-- Debian/Ubuntu: the uv tool install needs only curl + ca-certificates. The
-  dotfiles `Dockerfile.test-matrix` runs this installer on ubuntu:24.04 in CI
-  as the Linux proof.
+For Snap Chromium run `browser-use doctor --fix-snap` and review the fix.
+Without a display, use an authorized remote browser via `BU_CDP_WS`.
+Keep connection details private.
 
 ## Sandbox testing (either OS)
 

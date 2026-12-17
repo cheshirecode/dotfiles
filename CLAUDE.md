@@ -57,17 +57,6 @@ Unstaging depends on which side the anomaly is on: `git rm --cached <path>` for
 a staged ADD absent from HEAD (nothing to restore), `git reset -- <path>` for a
 staged DELETE present in HEAD.
 
-## Reading posture
-
-This is guidance, not a runnable checklist. Apply first: **Think before
-coding** (surface assumptions; ask when readings differ), **Simplicity first**
-(minimum diff, no speculative abstraction), **Surgical changes** (every changed
-line traces to the request), **Goal-driven execution** (every step carries a
-verifiable check; never claim done without citing a command's exit code).
-
-Destructive commands carry preconditions in the git-safety section above. Honor
-them as preconditions, not as advice to skip past.
-
 ## Search tooling
 
 `zg` (zvec-grep) replaces bare `rg` for shell searches here. Read
@@ -230,11 +219,4 @@ above: the check measures something adjacent to what was meant.
   something the subject itself carries — compute the count, match a marker in
   the source, assert the exit code. Then add the inert-lane guard: fail when
   *fewer* cases ran than expected, because a lane that stops running its cases
-  otherwise reports a pass. Three measured instances in one day, 2026-09-17:
-  a packages lane grepped for the literal `"e2e: 5 pass, 0 fail"` and turned
-  red when the suite grew to 11 checks (`3f2a92e`); a sandbox test labelled
-  itself `"8 cases"` while running 9; and commit-pathspec exemptions keyed by
-  `file:line` broke on the first unrelated edit, reporting two healthy sites
-  as violations while the two real exemptions silently lost their cover — that
-  one was caught pre-ship by the guard's own anti-rot assertion firing, not by
-  review, which is the outcome the rule is asking you to design for.
+  otherwise reports a pass.

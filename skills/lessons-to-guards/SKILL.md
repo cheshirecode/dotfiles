@@ -1,6 +1,6 @@
 ---
 name: lessons-to-guards
-description: After a multi-commit feature run, mine git log and session mistakes for failure patterns and convert them into standing guards. A mechanical scanner does the detection; you judge findings, write the guards, and prove each one red. Use when wrapping up a feature session, auditing a repo for missing guards, or when the same class of bug ships twice.
+description: Turn recurring mistakes into tested guards. Use after a multi-commit feature, for a guard audit, or when the same type of bug ships twice. Scan the repo, review findings and prove each guard fails before the fix.
 ---
 
 # Lessons to guards
@@ -103,34 +103,3 @@ name = "skills on disk vs manifest"
 left  = { dir_glob = "skills/*" }
 right = { file = "manifest/skills.yaml", line_regex = "- name: (.+)$" }
 ```
-
-## Evidence base (cross-repo dogfood, 2026-11-14)
-
-| Incident | Repo | Class |
-|---|---|---|
-| fingerprint replacer-array collapsed nested block pictures to `{}` | maple-math-mysteries | silent flattening |
-| e2e `.case-card` count rewritten by hand 12→20→25→39 | maple-math-mysteries | drift-keyed |
-| `COUNT_WORD[10]` → "zero of undefined mysteries closed" | maple-math-mysteries | drift-keyed |
-| story lines duplicating widget questions, shipped 3 passes running | maple-math-mysteries | duplicated source |
-| `SKILL_COMMANDS` registry missed 2 new skills (leak scan blind) | dotfiles | drift-keyed |
-| hook lookup beside a symlink skipped the identity gate | dotfiles | symlink-opacity |
-| `.bak` copies loaded as second skills ("council.bak ×21") | dotfiles | symlink-opacity |
-| repeated `--evidence` flags silently collapsed to the last value | dotfiles | silent flattening |
-| accepted-but-unread `--attachment` flag, docs and code disagreed | googleworkspace-cli | duplicated source |
-| 93 generated skills failed external validation the generator's tests never ran | googleworkspace-cli | diagnostic-from-wrong-vantage |
-| drift-check script exited 0 after matching nothing; versions drifted for 18 releases | googleworkspace-cli | drift-keyed |
-| malformed registry → zero skills generated, exit 0, warning only | googleworkspace-cli | exit-code laundering |
-| unparseable currency silently became `0.0` in totals | personal-planner-app | silent flattening |
-| batch import printed "complete" and exited 0 after failures | personal-planner-app | exit-code laundering |
-| `/mnt/c/...2026-01-30.txt` hardcoded in tracked source | personal-planner-app | drift-keyed |
-| E2E case recorded as covering a guard; an earlier refusal answered both reads | private service | diagnostic-from-wrong-vantage |
-| test driver assumed a due date of tomorrow; the record was already past due | private service | diagnostic-from-wrong-vantage |
-| one read of a secrets CLI generalised to "one server for both envs" (it routes per env, shares one token file) | private service | diagnostic-from-wrong-vantage |
-| guard hook validated by calling a CLI that deletes the token on failure and starts a login | private service | diagnostic-from-wrong-vantage |
-| hook's `except Exception: return None` turned a `TypeError` into "could not read" | private service | exit-code laundering |
-| `swallow`'s two-line pattern ran one line at a time and never fired | dotfiles | diagnostic-from-wrong-vantage |
-| eight identical dispatches of MCP-vault work to Task lanes that see the MCP server but not its tools; corrective narration repeated seven times without changing the action primitive | dotfiles | diagnostic-from-wrong-vantage (assumed state) |
-| `cargo build` cited as green while the crate's test target had never compiled anywhere — the fixture's raw-string closer (`"#",` for `r#"..."#`) shipped as a silent 18-error desync | dotfiles | diagnostic-from-wrong-vantage (checked the build, claimed the tests); guard = the packages cargo-test lane |
-
-Honest absences: the a11y class found no incidents in non-UI repos (expected —
-absence of the failure mode is a coverage gap, not evidence the class is wrong).

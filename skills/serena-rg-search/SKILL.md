@@ -7,21 +7,12 @@ description: Choose tools for multi-faceted code investigation across symbols, t
 
 Skip when one literal or known-file lookup is sufficient.
 
-## Route first
-
-Text-lane searches go through `zg` (zvec-grep) when installed: `zg query --rg`
-is managed ripgrep, `--fts` adds BM25 ranking, and the bare form adds semantic
-search. If `command -v zg` is empty, every `zg query --rg` below degrades to
-plain `rg` — fall back and continue, don't block on setup.
-
-**Caveats measured against zvec-grep 0.2.1:**
-
-- `zg query --rg` exits 0 when it finds nothing (`No matches.`); `rg` exits 1.
-  Read output and preserve existing scripts that branch on rg's exit status.
-- Indexed lanes always return hits by nearest ranking and cannot express
-  "not here." Confirm an absence with `--rg`/`rg`; ranked hits are candidates.
-- `--fts` needs the index too: both indexed lanes fail
-  `WORKSPACE_INDEX_NOT_FOUND` without one. Only `--rg` works unindexed.
+Use `zg query --rg` for text or fall back to `rg`. In zvec-grep 0.2.1
+the managed search exits 0 when it finds nothing. Plain `rg` exits 1.
+Ranked searches always return hits and cannot express absence.
+Confirm an absence with `zg query --rg` or `rg`.
+Semantic search needs an index. `--fts` needs the index too.
+On `WORKSPACE_INDEX_NOT_FOUND`, use text search.
 
 ## Decision Rule
 
@@ -37,50 +28,17 @@ Match the question to the facet, then the tool:
 | "When did this appear / disappear / change" | `git log -S` (pickaxe), `git log -G` (regex), `git log -p -- path` |
 | Logs, traces, time-windowed events | `rg` on the file, `journalctl` (linux), `log show` (mac) |
 
-For unfamiliar code, locate candidates with `rg`, then resolve the relevant
-symbols/references with Serena. Add `git log` when history answers the question;
-stop once current source supports the answer. Do not add an indexed tool merely
-because it can represent the same relationships.
+## Verify
 
-## Resolve ambiguity and verify
+Narrow by path and resolve the containing module before matching repeated
+names. Inspect each call site and cite file and line. Imports alone do not
+prove execution. Flag dynamic dispatch or unsupported languages.
 
-Scope to the relevant source paths before widening into tests, generated or
-vendored code; use the target project's layout, not a fixed exclusion list.
-For repeated names, resolve the file and containing class/module first. Use the
-symbol identifier returned by the selected tool, with its own qualifier syntax;
-a ranked or fuzzy hit is not an exact symbol match.
+Look for Serena in the host's MCP tools. If unavailable, use source search.
+Check binaries separately. Preserve stderr and exit status to distinguish
+a failed search from a miss. Report gaps from stale or truncated results.
 
-For relationship questions, inspect the actual call/reference at each relevant
-hop and cite file/line evidence. Imports and containment establish structure,
-not execution order or runtime reachability. Flag unresolved dynamic dispatch,
-configuration, or unsupported-language boundaries instead of treating missing
-results as proof of absence. Read the selected-facet examples below as needed.
-
-For command examples after selecting a facet, read
-[references/commands.md](references/commands.md). Narrow noisy searches by
-path, type, or glob before reading full files; switch to symbols when exact
-references matter.
-
-## Tool Availability
-
-Check each required binary separately:
-
-```bash
-for t in zg rg jq; do command -v "$t" >/dev/null 2>&1 || echo "missing: $t"; done
-```
-
-`command -v zg rg jq` succeeds when any one exists; test each tool separately.
-
-If an index is missing/stale, a tool is unavailable, or results are ambiguous
-or truncated, narrow the query or continue with current source search. Do not
-install tools or rebuild indexes just to perform an ordinary search. Preserve
-exit status and stderr when a tool fails; distinguish a search miss from a
-permission, ownership, or runtime error before retrying. Report any remaining
-coverage limit with the answer.
-For an explicit `zg` setup request, install `@zvec/zvec-grep` with Node 22+
-and run `zg index` for indexed lanes; ignore `.zvec-grep/` in Git.
-
-Find Serena in the session's MCP tools (`serena__find_symbol`), not with
-`command -v`. If unavailable, use `rg` without attempting setup mid-task.
-
-**Serena MCP setup:** Only for a setup request, read `references/mcp-setup.md`.
+Read [command examples](references/commands.md) for the selected tool only.
+For setup requests see [Serena setup](references/mcp-setup.md). For indexed
+search install `@zvec/zvec-grep` with Node 22+ and confirm Git ignores
+`.zvec-grep/` before running `zg index`.

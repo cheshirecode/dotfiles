@@ -408,46 +408,20 @@ Run `bin/status.sh` first to gather material; then write the synthesis. If you'r
 
 ## Surviving compaction
 
-Long sessions degrade as the context window fills. Manual compaction (Claude Code `/compact`, or any LLM's "summarize and continue" equivalent) is the intervention, but its output is only as good as the context it summarized — summarize late and the model is already compressing a compressed view. The worklog absorbs this risk by moving the source of truth out of the conversation and into `people/<ldap>/active/<slug>.md`. Three layers, strongest first:
+Keep the active task file current. For Claude Code, preview `bin/install-hooks.sh`
+and apply with `--write` to run autosave and compact-kernels on PreCompact
+and SessionEnd. Remove with `--uninstall --write`. For manual runs see
+[Codex setup](./codex-setup.md).
 
-**1. Pre-compact durability — hook, not discipline.**
+Before compaction checkpoint the task within its existing permissions. Preserve
+the slug, next action, last pushed SHA, open PRs and debug state. See
+[compact instruction](./compact-instruction.md).
 
-Claude Code's `PreCompact` + `SessionEnd` hooks run before the summary is written / session ends. Wire them to `bin/autosave.sh` + `bin/compact-kernels.sh` so (a) any dirty task-file edits land in git first, and (b) a per-active-task resume kernel dumps to `.cache/compact-kernels.md` — one small file that next session can read for all-task orientation instead of re-reading each task file.
-
-```bash
-bin/install-hooks.sh           # dry-run
-bin/install-hooks.sh --write   # apply
-```
-
-The installer is idempotent and wires all four entries (PreCompact + SessionEnd × autosave.sh + compact-kernels.sh). Uninstall with `--uninstall --write`. Other LLM harnesses (Codex CLI, Cursor) have no equivalent hook — they run the scripts manually (see `docs/codex-setup.md`) and rehydrate from layer 3.
-
-**2. Compact at ~60%, not at the warning.**
-
-When the model warns, context has already been partially compressed — you're asking it to summarize a degraded view. Compact proactively, around 60% context utilization, while the view is still clean. Before running `/compact`:
-
-1. `/worklog sync` (or `bin/checkpoint.sh <slug>`) — push current state so the file, not the conversation, holds it.
-2. Run `/compact` with the worklog-aware instruction:
-
-    ```bash
-    /compact $(cat docs/compact-instruction.md)
-    ```
-
-    The template ([docs/compact-instruction.md](./compact-instruction.md)) anchors on active slug, `next_action:`, last pushed SHA, open PRs, mid-debug state. It explicitly tells the model to drop tool transcripts and resolved tangents and to point at the task file rather than re-embed its content.
-
-Keep the instruction short — five to ten anchors at most. A three-paragraph preservation prompt defeats compaction.
-
-**3. Post-compact rehydration — the file wins.**
-
-Whether compaction was manual, automatic, or you're resuming on a new machine, the first action is the same. Check `.cache/compact-kernels.md` with the 1h mtime gate defined in [AGENTS.md § Surviving compaction](../AGENTS.md#surviving-compaction) — that snippet is the canonical form; don't re-inline it here. The file self-describes its freshness via a `# Stale after: <ISO>` header as a secondary cue. If the gate passes, the kernel gives you all active tasks' state in ~7 lines each; if stale (>1h) or absent, fall through to per-task reads:
-
-```bash
-bin/status.sh --slug=<slug>
-$EDITOR people/<ldap>/active/<slug>.md   # or whatever read tool
-```
-
-Read the task file before acting. State the slug + `next_action:` back to the user as a verification check. If the compact summary disagrees with the file, the file wins — update the summary, not the file.
-
-Multi-compact sessions: the file accumulates across compactions. No rewrite needed; the same three layers apply to the next window.
+On resume use the [one-hour freshness check](../AGENTS.md#surviving-compaction)
+for `.cache/compact-kernels.md`. If stale or absent run
+`bin/status.sh --slug=<slug>`. Always read `people/<ldap>/active/<slug>.md`
+before acting. Confirm the slug and next action. The task file takes precedence
+over a conflicting summary.
 
 ## Commit trailers — examples and body
 

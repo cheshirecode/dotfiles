@@ -106,19 +106,6 @@ a tmpfs at `/run/secrets/<name>_token` at mode `0400`, so nothing shows up in
 probes cascade env var, then dotenv file, then keychain; `~/.env.secrets` joins
 that cascade as the last step, which is why the format matches.
 
-## What this replaced
-
-Four holders with no shared shape:
-
-- `~/.github_token` — plaintext at mode `0644`, `cat`-ed by `.shell_common`
-- a PAT written straight into a per-tree `.envrc`
-- `.envrc.github` — gitignored, referenced by the installer, never created
-- `.shell_common.vault` — a tracked overlay in a public repo
-
-`.shell_common.*` is now ignored as a class, not as a list of remembered
-names, so the next suffix cannot be tracked by accident. `.shell_common`
-itself stays tracked.
-
 ## Gotcha worth keeping
 
 The template is `templates/env.secrets.example`, **not**
