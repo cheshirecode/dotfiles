@@ -40,7 +40,7 @@ default skills, hooks, OpenCode agents and diagnostics. Keep credentials
 Use `bin/install-skills.sh` alone for default manifest skills. Name an
 optional skill to install it, for example `bin/install-skills.sh job-search`.
 The separate root script `./install.sh` links every local skill, including
-optional ones, and leaves stale skill links in place.
+optional ones. It removes dangling links that point into this repo's `skills/`.
 
 ## Contribute
 
