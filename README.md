@@ -38,7 +38,7 @@ default skills, hooks, OpenCode agents and diagnostics. Keep credentials
 [local](docs/machine-local-secrets.md).
 
 Use `bin/install-skills.sh` alone for default manifest skills. Name an
-optional skill to install it, for example `bin/install-skills.sh pr-cost`.
+optional skill to install it, for example `bin/install-skills.sh job-search`.
 The separate root script `./install.sh` links every local skill, including
 optional ones, and leaves stale skill links in place.
 
