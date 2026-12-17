@@ -52,6 +52,7 @@ cat > "$TMP/bin/vault" <<EOF
 #!/usr/bin/env python3
 import http.server, json, os, sys, urllib.parse as u
 port = int(next(a.split("=",1)[1] for a in sys.argv if a.startswith("port=")))
+open("$TMP/vault.pid", "w").write(str(os.getpid()))
 tok = "tok-" + os.path.basename(os.environ["VAULT_ADDR"].rstrip("/")) + "-" + open("$TMP/next").read().strip()
 sys.stderr.write("Complete the login via your OIDC provider. Launching browser to:\\n\\n    "
   "https://idp.example.invalid/authorize?client_id=x&state=st_TEST\\n\\n")
@@ -133,9 +134,14 @@ grep -q 'run start first' "$TMP/o5" || note "case 5: no hint to run start"
 # 5b. cancel stops a started listener.
 vl bash "$SCRIPT" start staging >/dev/null 2>&1
 lp="$(cat "$TMP/state/staging/pid" 2>/dev/null)"
+# The PID the stub itself wrote, not the one start recorded: a wrapper PID
+# (a subshell around the listener) dies on cancel while the listener lives.
+vp="$(cat "$TMP/vault.pid" 2>/dev/null)"
+[ -n "$vp" ] && [ "$vp" = "$lp" ] || note "case 5b: start recorded PID '$lp', the listener is '$vp'"
 vl bash "$SCRIPT" cancel >/dev/null 2>&1
 sleep 0.3
-{ [ -n "$lp" ] && ! kill -0 "$lp" 2>/dev/null; } || note "case 5b: cancel left the listener running"
+{ [ -n "$vp" ] && ! kill -0 "$vp" 2>/dev/null; } || note "case 5b: cancel left the listener running"
+kill "$vp" 2>/dev/null
 
 # 6. status separates ok, absent and unknown.
 out="$(vl env VAULT_DEV_ADDR="$API/dev" bash "$SCRIPT" status prod dev 2>&1)"

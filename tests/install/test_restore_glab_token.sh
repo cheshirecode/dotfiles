@@ -13,6 +13,15 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/restore-glab-token.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 GOOD=fixture-token-good
+# The outer guard needs the same fallback as the script: a stock Mac has no
+# GNU `timeout`, and a bare call exits 127 before the script runs.
+bounded() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"  # 142 on expiry, not 124
+  fi
+}
+
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
@@ -37,7 +46,7 @@ chmod +x "$TMP/bin/glab"
 
 run() {  # run <secrets-file> -> OUT
   : > "$TMP/glab.calls"
-  OUT=$(timeout 60 env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" RESTORE_GLAB_TIMEOUT=5 \
+  OUT=$(bounded 60 env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" RESTORE_GLAB_TIMEOUT=5 \
     WORKLOG_HOOKS_REPO='' ENV_SECRETS="$1" AWS_CANON=/nonexistent AWS_SSO_CACHE='' \
     VAULT_STAMP="$TMP/stamp" bash "$SCRIPT" 2>&1)
 }

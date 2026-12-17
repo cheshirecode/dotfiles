@@ -292,8 +292,25 @@ fi
 # and the set is attempted once, also bounded.
 if command -v glab >/dev/null 2>&1; then
   glab_t="${RESTORE_GLAB_TIMEOUT:-10}"
-  [ "$(timeout "$glab_t" glab config get git_protocol 2>/dev/null)" = "https" ] \
-    || { timeout "$glab_t" glab config set git_protocol https --global >/dev/null 2>&1 && note "glab -> https"; }
+  # `timeout` is GNU coreutils; a stock Mac has none. There a bare
+  # `timeout ... glab` exits 127 and glab never runs, so perl is the fallback.
+  # It must send SIGTERM like timeout: glab is a Go program, and Go ignores
+  # SIGALRM, so `alarm; exec glab` never stops it. Like timeout, it signals
+  # glab's whole process group, so a child glab started dies too. Time::HiRes
+  # keeps a fractional limit; core alarm truncates 0.5 to 0, which means none.
+  glab_run() {
+    if command -v timeout >/dev/null 2>&1; then timeout "$glab_t" glab "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$glab_t" glab "$@"
+    else perl -MTime::HiRes=alarm -e '
+      my $t = shift; my $p = fork; defined $p or exit 125;
+      if (!$p) { setpgrp 0, 0; exec @ARGV; exit 127 }
+      $SIG{ALRM} = sub { kill "-TERM", $p; sleep 1; kill "-KILL", $p; waitpid $p, 0; exit 124 };
+      alarm $t; waitpid $p, 0;
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$glab_t" glab "$@"
+    fi
+  }
+  [ "$(glab_run config get git_protocol 2>/dev/null)" = "https" ] \
+    || { glab_run config set git_protocol https --global >/dev/null 2>&1 && note "glab -> https"; }
   # glab reads its token from its config or the environment, never from
   # ~/.git-credentials, and the config is on the overlay. So after a restart
   # git could push to GitLab while `glab auth status` reported "No token
@@ -303,8 +320,8 @@ if command -v glab >/dev/null 2>&1; then
   # this shell above, and glab answers `config get token` and `auth status`
   # from GITLAB_TOKEN when it is set. With it set the stored token always
   # "matched", so the login never ran -- and a tool shell has no such variable.
-  glab_cfg() { env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN -u GLAB_TOKEN \
-                 timeout "$glab_t" glab "$@"; }
+  glab_cfg() ( unset GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN GLAB_TOKEN
+               glab_run "$@" )
   if [ -n "${want_gl:-}" ] &&
      [ "$(glab_cfg config get token --host gitlab.com 2>/dev/null)" != "$want_gl" ]; then
     if printf '%s' "$want_gl" | glab_cfg auth login --hostname gitlab.com --stdin \
