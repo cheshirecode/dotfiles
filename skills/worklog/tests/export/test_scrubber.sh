@@ -54,10 +54,13 @@ glpat-ffffffffffffffffffff
 ATATT3gggggggggggggggg
 ddpat_hhhhhhhhhhhhhhhhhhhh
 npm_iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii
-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N
+@@FAKE_JWT@@
 -----BEGIN RSA PRIVATE KEY-----
 MIIEfakefakefake
 -----END RSA PRIVATE KEY-----'
+# Join the JWT parts at run time: no token-shaped literal sits in the tree.
+FAKE_JWT="eyJhbGciOiJIUzI1NiJ9"".eyJzdWIiOiIxMjM0In0"".dozjgNryP4J3jVmNHl0w5N"
+PLANTED="${PLANTED/@@FAKE_JWT@@/$FAKE_JWT}"
 printf '%s\n' "$PLANTED" | perl -pe "$SECRET_PROG" >"$PLANTED_OUT"
 if grep -qE 'sk-a|ghp_b|github_pat_c|xoxb-1|AIzaD|AKIAE|glpat-f|ATATT3g|ddpat_h|npm_i|eyJ|BEGIN RSA|MIIEfake' "$PLANTED_OUT"; then
   echo "scrubber: REGRESSION — a planted secret shape survived scrub():" >&2
