@@ -145,12 +145,8 @@ Two exceptions worth knowing before routing a lane to a delegate:
 
 ## Task requests
 
-For a non-trivial task, use an available sequential-thinking MCP first to decompose capability requirements, constraints, and risk gates. Common namespace mappings:
-- Claude Code: `mcp__sequential-thinking__sequentialthinking`
-- OpenCode: check available MCPs for a structured-decomposition or thinking tool
-- Other agents: use their equivalent structured-reasoning tool, or decompose inline
-
-Use the result to choose models without exposing chain-of-thought. Skip it for obvious one-lane asks.
+Identify the capabilities, constraints and risks that affect selection.
+Check availability in the active host.
 
 Return up to three recommendations: best value, fallback, then premium/escalation only when useful.
 
@@ -159,19 +155,6 @@ Return up to three recommendations: best value, fallback, then premium/escalatio
    Use for: <specific subtask shape>
    Avoid if: <capability/cost/latency caveat>
    Availability: <selectable here | requires wrapper | not available in this harness>
-```
-
-Concrete example:
-
-```markdown
-1. openrouter/kimi-k3 — best value for multi-file refactor in opencode: long context, planning tags, strong routine_coding rating
-   Use for: changes touching 3+ files, ambiguous spec requiring inference, feature implementation >50 LOC
-   Avoid if: task is a single-file grep-and-fix under 20 lines; use a flash lane instead
-   Availability: selectable here (openrouter)
-2. openrouter/qwen/qwen3.6-flash — fallback when kimi is congested or latency matters more than quality
-   Use for: targeted patches, test writes, quick fixes where retry cost is low
-   Avoid if: task requires reasoning about system architecture or cross-module implications
-   Availability: selectable here (openrouter)
 ```
 
 If filtering by hard requirements (modality, context, tools, selectability, plus any constraint the user stated) leaves zero candidates, say so explicitly and recommend the closest relaxable constraint rather than inventing a match.
