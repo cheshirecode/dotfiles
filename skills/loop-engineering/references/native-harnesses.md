@@ -79,7 +79,7 @@ software-factory objective described in
 The reusable outcome is native execution with independent acceptance checks,
 scope checks and complete usage receipts. Broad factory reliability and cost
 savings remained **unproven** at that closeout. The subsequent
-[completed 144-run paired repair study](#paired-repair-results)
+[completed 144-run paired repair study](native-harnesses.md#paired-repair-results)
 provides a broader comparison, but did not establish reliability noninferiority
 or full cost savings. New portable trials excluded Astra and used Claude
 Code, GPT/Codex and OpenCode separately; older Astra-only observations do not
@@ -223,7 +223,7 @@ Do not reuse the synthetic smoke task as an independent reliability sample.
 For a broader paired comparison, the [24-task study protocol](../scripts/native_harness/study/PROTOCOL.md)
 defines a fixed efficiency candidate, balanced baseline/candidate order, native
 usage accounting and independent acceptance cases across Python, JavaScript,
-shell and SQLite repairs. Its [completed results](#paired-repair-results)
+shell and SQLite repairs. Its [completed results](native-harnesses.md#paired-repair-results)
 retain every failure and disclose incomplete usage and specification ambiguity.
 Its 144-invocation budget is specific to that study;
 the ordinary smoke command above does not launch it.
