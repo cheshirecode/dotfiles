@@ -5,15 +5,13 @@
 An MCP agent-memory server where memories are **task files with a state
 machine**, not embeddings soup.
 
-Generic memory servers (Mem0, Cognee, OpenMemory) store facts. Agents also
-need something they don't provide: durable *work* memory — what task was in
-flight, what evidence proved progress, what the next action is — that a
-fresh session can hydrate and continue. That is what a git worklog vault
-holds, and this server exposes it over MCP.
+A git worklog vault holds durable work memory: what task was in flight,
+what evidence proved progress, and the next action. This server exposes it
+over MCP.
 
 ## Tools
 
-Eight tools, covering one task's whole life. Read the table top to bottom: that
+These tools cover one task's whole life. Read the table top to bottom: that
 is the order a cold session uses them.
 
 | Tool | Use it when | Wraps | What it costs to maintain |
@@ -43,14 +41,13 @@ Two rules worth knowing before you call anything:
 ## What still needs the worklog skill
 
 These tools cover the task lifecycle. They are not the whole skill, and are not
-meant to be. Nine of the skill's thirteen public modes stay out, each for a
+meant to be. Some of the skill's public modes stay out, each for a
 stated reason in `coverage.json`:
 
 | Mode | Why it is not a tool |
 |---|---|
 | `plan`, `spawn`, `review` | Reasoning and text generation. The model does this work; there is no vault operation to wrap |
 | `init`, `export`, `import` | Machine and session setup, not task memory. `memory_status` covers the part a cold agent actually needs |
-| `scrape-slack` | An external integration behind a mandatory human review gate |
 | `help` | The MCP client lists tools itself |
 | `project` | **Deferred, not rejected.** Multi-task projects need a `depends_on` graph and a per-task advisory mutex arbitrated by session id. This server serializes every write through one in-process queue, so `claim`/`release` needs its own design before it is safe to expose |
 
@@ -83,11 +80,6 @@ in a tool, or exempt it by name and write down why.
 If the skill's `bin/` or `modes/registry.md` cannot be found, the suite reports
 `NOT RUN` / `NOT CHECKED` and exits 2. It never reports a pass for something it
 did not assert.
-
-Every write goes through the worklog skill's own scripts, so vault lint and
-commit hooks apply — the server invents no second rule surface. Writes are
-serialized in-process (the vault lock is a single coarse lock by design;
-run one server per vault).
 
 ## Use
 
@@ -163,8 +155,7 @@ prints the environment it was handed. It needs no vault and no network.
 `test/e2e.js` clones a vault to scratch (with a local bare origin — no real
 remote is ever touched), then: session A creates a task and checkpoints
 typed evidence; a **separate server process** (session B) hydrates that
-context and finds the evidence by search. 5 checks, run in CI against a
-synthetic vault.
+context and finds the evidence by search. It runs in CI against a synthetic vault.
 
 ## Publishing (not done yet)
 
