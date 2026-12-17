@@ -7,7 +7,7 @@ site=$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).resol
 export HOME="$root" PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}"
 export CLAUDE_SKILLS_DIR="$root/.claude/skills" AGENT_SKILLS_DIR="$root/.agents/skills"
 export CURSOR_SKILLS_DIR="$root/.cursor/skills" CLAUDE_AGENT_CACHE="$root/cache"
-for pass in 1 2; do
+for _ in 1 2; do
   bin/install-skills.sh agentic-dev
   for dir in "$CLAUDE_SKILLS_DIR" "$AGENT_SKILLS_DIR" "$CURSOR_SKILLS_DIR"; do
     cmp skills/agentic-dev/SKILL.md "$dir/agentic-dev/SKILL.md"
