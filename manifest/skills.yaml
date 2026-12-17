@@ -17,6 +17,14 @@ version: 1
 
 # High-value user-installed skills (cross-cutting, not project-specific).
 skills:
+  - name: agentic-dev
+    description: Guide a development task from a goal to verified changes when the user asks for agentic-dev. Skip simple lookups and standalone reviews.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/agentic-dev
+    install_to: ~/.claude/skills/agentic-dev
+
   - name: architecture-advisor
     description: Review architecture, diagnose web performance, design bounded load tests, and advise on infrastructure tradeoffs from evidence.
     source:
