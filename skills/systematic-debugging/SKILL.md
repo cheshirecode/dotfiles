@@ -37,6 +37,7 @@ Complete each phase before the next. Skipping ahead is how thrash starts.
 - Test it with the smallest possible change. One variable per test.
 - Disconfirmed means form a new hypothesis — never stack a second fix on the
   first. Revert the failed experiment before trying the next.
+- Say unknowns aloud or research them. Never paper over them.
 
 ### 4. Repair
 
