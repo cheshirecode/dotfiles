@@ -172,15 +172,6 @@ skills:
       path: skills/slack-feedback
     install_to: ~/.claude/skills/slack-feedback
 
-  - name: pr-cost
-    description: Collect AI cost data for a PR into a local ledger when cost tracking is requested or a configured adapter invokes it. Posting requires live-write authorization.
-    optional: true
-    source:
-      type: subpath
-      ref: HEAD
-      path: skills/pr-cost
-    install_to: ~/.claude/skills/pr-cost
-
   - name: brainstorm
     description: Idea generation from observed pains; routes evaluation to council, records via worklog.
     source:

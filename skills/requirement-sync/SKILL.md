@@ -10,10 +10,8 @@ description: Reconcile changed requirements or facts across records and derived 
 - A decision lands and some written record now contradicts it.
 - A tracked item closes and its premise was carried into other documents.
 - Before a sign-off, to check the evidence under it has not moved.
-
-- A page is assembled from several sources and has to follow them as they move,
-  including a status summary generated from live sources. That is the same
-  problem from the end with more inputs than editors; see
+- A page is assembled from several sources and must follow them, including a
+  generated status summary. See
   [references/derived-views.md](references/derived-views.md).
 
 Do not use it to make the decision. It surfaces disagreement; a human resolves it.
@@ -57,20 +55,12 @@ invariant is evidence that someone knew it mattered and did not encode it.
    still. "Bring the numbers up to date" means all three.
 
 3. **Check whether the work is already tracked, including in closed items.**
-   This is the step most often skipped and the one that most often makes the rest
-   unnecessary. Search titles and bodies, and read the closed results.
-
-   A closed item is not a finished one. **Why it closed is a different fact from
-   that it closed**, held in a different field on every tracker and on some not
-   held at all. An item closed as a duplicate points at a live sibling that
-   carries the requirement; an item closed as not-planned does not. If the
-   declared surface cannot report a reason, step 3 degrades to reading every
-   closed match, which is slower and still cheaper than filing a duplicate.
-
-   The same applies to reach. A clean result from a scope you cannot see is not
-   a clean result — it is no result, wearing the same face. If the declared
-   visibility does not cover where this kind of work is filed, say so in the
-   finding rather than reporting nothing found.
+   Search titles and bodies, and read the closed results. A closed item is not
+   a finished one. Why it closed is a different fact from that it closed. An
+   item closed as a duplicate points at a live sibling. An item closed as
+   not-planned does not. If the surface cannot report a reason, read every
+   closed match. If the declared visibility does not cover where the work is
+   filed, say so in the finding. Do not report "nothing found".
 
 4. **Classify each hit before editing**: FALSIFIED (rewrite), NARROWED (qualify),
    UNAFFECTED (leave). Most hits are the third. Editing them is how a sync turns
@@ -79,12 +69,8 @@ invariant is evidence that someone knew it mattered and did not encode it.
 5. **Write the new version once, in the surface that owns it**, and point the
    others at it. A fact restated in four places drifts in four directions.
 
-6. **Verify the destination.** A record is written when the destination shows it.
-   Read it back; a success code from the write is not evidence. This is the same
-   rule as "existing is not reachable" in the artifact-gate skill's gates.md:
-   `git cat-file` answers for an object no branch contains, and a 200 answers for
-   a comment that is not there. Both read the near end of the operation and infer
-   the far end, which is what was actually claimed.
+6. **Verify the destination.** A record is written when the destination shows
+   it. Read it back. A success code from the write is not evidence.
 
 ## Anti-goals
 
@@ -98,14 +84,6 @@ invariant is evidence that someone knew it mattered and did not encode it.
 ## Verification
 
 Put volatile facts in a machine-checkable file with a verifier that prints only
-mismatches, so a lookup costs one command instead of re-reading prose.
-
-The rules that verifier has to satisfy are not restated here. They are in the
-artifact-gate skill's `references/gates.md`, which already encodes them: never
-read the working tree; force the check red before trusting a green, because one
-with only a clean case certifies nothing; read the checker's own exit code and
-not a pipeline's; and treat a success code as saying nothing about whether
-anything was inspected. Read that, then build to it.
-
-Restating them here would put the same doctrine in two files, which step 5
-forbids.
+mismatches. The verifier rules are in the artifact-gate skill's
+`references/gates.md`. Read that file and build to it. Do not restate the rules
+here (step 5).
