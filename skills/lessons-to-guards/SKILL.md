@@ -1,6 +1,6 @@
 ---
 name: lessons-to-guards
-description: After a multi-commit feature run, mine git log and session mistakes for failure patterns and convert them into standing guards. A mechanical scanner does the detection; you judge findings, write the guards, and prove each one red. Use when wrapping up a feature session, auditing a repo for missing guards, or when the same class of bug ships twice.
+description: Turn recurring mistakes into tested guards. Use after a multi-commit feature, for a guard audit, or when the same type of bug ships twice. Scan the repo, review findings and prove each guard fails before the fix.
 ---
 
 # Lessons to guards
