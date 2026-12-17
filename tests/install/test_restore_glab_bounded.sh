@@ -11,6 +11,15 @@ SCRIPT="$REPO/bin/restore-home-links.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/restore-glab.XXXXXX")"
 trap 'pkill -f "$TMP/bin/glab" 2>/dev/null; rm -rf "$TMP"' EXIT
 
+# The outer guard needs the same fallback as the script: a stock Mac has no
+# GNU `timeout`, and a bare call exits 127 before the script runs.
+bounded() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"  # 142 on expiry, not 124
+  fi
+}
+
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
@@ -20,7 +29,7 @@ chmod +x "$TMP/bin/glab"
 
 # The outer timeout only turns a regression into a red instead of a hung suite;
 # the assertions are on what ran, not on how long it took.
-timeout 60 env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" RESTORE_GLAB_TIMEOUT=1 \
+bounded 60 env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" RESTORE_GLAB_TIMEOUT=1 \
   WORKLOG_HOOKS_REPO='' ENV_SECRETS=/nonexistent AWS_CANON=/nonexistent AWS_SSO_CACHE='' \
   VAULT_STAMP="$TMP/stamp" bash "$SCRIPT" > "$TMP/out" 2>&1
 rc=$?
