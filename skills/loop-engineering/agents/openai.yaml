@@ -1,0 +1,4 @@
+interface:
+  display_name: "Loop Engineering"
+  short_description: "Execute one work order through verified delivery"
+  default_prompt: "Use $loop-engineering to complete this work order in one run, from definition of done through checks and authorized delivery."

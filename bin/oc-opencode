@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# opencode launcher for herdr children. hc terminals do not run direnv
+# hooks, so the {env:...} MCP paths in opencode.jsonc resolve empty and
+# both MCP servers fail to spawn (node: "The argument 'file' cannot be
+# empty"). Load the checkout's env the way direnv would, then exec
+# opencode. No machine-local values live here: the checkout is discovered,
+# its .envrc carries the real paths.
+
+set -euo pipefail
+
+DIR="${OC_DOTFILES_DIR:-}"
+if [[ -z "$DIR" ]]; then
+  for d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles" "$HOME/dotfiles"; do
+    if [[ -f "$d/.envrc" ]]; then DIR="$d"; break; fi
+  done
+fi
+
+if [[ -n "$DIR" && -f "$DIR/.envrc" ]] && command -v direnv >/dev/null 2>&1; then
+  exec direnv exec "$DIR" opencode "$@"
+fi
+
+exec opencode "$@"

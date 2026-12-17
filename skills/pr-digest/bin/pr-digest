@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""pr-digest: one line per PR with state, merge state, review and CI, no LLM.
+
+Usage: pr-digest [--repo OWNER/NAME] [--why] PR [PR ...]
+
+Each failing check is labelled from ci-signatures.tsv (next to this file) and
+~/.config/pr-digest/ci-signatures.tsv. --why reads each failing job's failed
+log once to match a log signature; without it only name rules apply.
+
+Exit: 0 nothing pending and no unlabelled failure; 1 an unlabelled failure;
+2 usage or gh error; 3 only pending checks or labelled failures.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SIGNATURE_FILES = [HERE.parent / "ci-signatures.tsv",
+                   Path(os.path.expanduser("~/.config/pr-digest/ci-signatures.tsv"))]
+FAIL = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", None, ""}
+
+
+def load_signatures() -> list[tuple[str, re.Pattern, re.Pattern | None]]:
+  rules = []
+  for path in SIGNATURE_FILES:
+    if not path.exists():
+      continue
+    for line in path.read_text().splitlines():
+      if not line.strip() or line.startswith("#"):
+        continue
+      cols = line.split("\t")
+      if len(cols) < 2:
+        sys.exit(f"pr-digest: bad signature line in {path}: {line!r} (need label<TAB>name_regex[<TAB>log_regex])")
+      log_re = re.compile(cols[2]) if len(cols) > 2 and cols[2] else None
+      rules.append((cols[0], re.compile(cols[1] or ".*"), log_re))
+  return rules
+
+
+def classify(name: str, log: str | None, rules) -> str | None:
+  for label, name_re, log_re in rules:
+    if not name_re.search(name):
+      continue
+    if log_re is None:
+      return label
+    if log is None:
+      continue
+    match = log_re.search(log)
+    if match:
+      return label.format(*match.groups()) if match.groups() else label
+  return None
+
+
+def gh(args: list[str]) -> str:
+  proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+  if proc.returncode != 0:
+    sys.stderr.write(f"pr-digest: gh {' '.join(args)} failed: {proc.stderr.strip()[:300]}\n")
+    sys.exit(2)
+  return proc.stdout
+
+
+def failed_log(repo: list[str], url: str) -> str | None:
+  job = re.search(r"/job/(\d+)", url or "")
+  if not job:
+    return None
+  proc = subprocess.run(["gh", "run", "view", *repo, "--job", job.group(1), "--log-failed"],
+                        capture_output=True, text=True)
+  return proc.stdout if proc.returncode == 0 else None
+
+
+def latest_checks(rollup: list[dict]) -> list[dict]:
+  # A re-run or a new push leaves the superseded run's CANCELLED checks in the
+  # rollup under the same name. Only the newest run of each check is the state.
+  newest: dict[tuple[str, str], dict] = {}
+  for check in rollup:
+    key = (check.get("workflowName") or "", check.get("name") or check.get("context") or "?")
+    when = check.get("startedAt") or check.get("createdAt") or ""
+    kept = newest.get(key)
+    if kept is None or when >= (kept.get("startedAt") or kept.get("createdAt") or ""):
+      newest[key] = check
+  return list(newest.values())
+
+
+def digest(number: str, repo: list[str], why: bool, rules) -> tuple[str, int]:
+  data = json.loads(gh(["pr", "view", number, *repo, "--json",
+                        "number,state,isDraft,mergeStateStatus,reviewDecision,statusCheckRollup"]))
+  passed = pending = cancelled = 0
+  labelled, unknown = [], []
+  for check in latest_checks(data.get("statusCheckRollup") or []):
+    name = check.get("name") or check.get("context") or "?"
+    result = check.get("conclusion") or check.get("state")
+    if result in FAIL:
+      log = failed_log(repo, check.get("detailsUrl") or check.get("targetUrl")) if why else None
+      label = classify(name, log, rules)
+      (labelled if label else unknown).append(f"{name}={label}" if label else name)
+    elif result == "CANCELLED":
+      # A run cancelled by a newer push or by concurrency, or a matrix job
+      # cancelled before it expanded; GitHub does not treat it as a failure.
+      cancelled += 1
+    elif result in PENDING or check.get("status") in ("IN_PROGRESS", "QUEUED", "PENDING"):
+      pending += 1
+    else:
+      passed += 1
+  line = (f"#{data['number']} {data['state']}{' draft' if data['isDraft'] else ''} "
+          f"merge={data['mergeStateStatus']} review={data['reviewDecision'] or '-'} "
+          f"ci=pass:{passed} pending:{pending} cancelled:{cancelled} known:{len(labelled)} unknown:{len(unknown)}")
+  if labelled:
+    line += " | known: " + "; ".join(sorted(set(labelled)))
+  if unknown:
+    line += " | UNKNOWN: " + "; ".join(unknown)
+  code = 1 if unknown else (3 if pending or labelled else 0)
+  return line, code
+
+
+def main(argv: list[str]) -> int:
+  repo, why, numbers = [], False, []
+  args = iter(argv)
+  for arg in args:
+    if arg == "--repo":
+      repo = ["--repo", next(args, "")]
+    elif arg == "--why":
+      why = True
+    elif arg.lstrip("#").isdigit():
+      numbers.append(arg.lstrip("#"))
+    else:
+      sys.stderr.write(__doc__)
+      return 2
+  if not numbers:
+    sys.stderr.write(__doc__)
+    return 2
+  rules = load_signatures()
+  worst = 0
+  for number in numbers:
+    line, code = digest(number, repo, why, rules)
+    print(line)
+    worst = 1 if 1 in (worst, code) else max(worst, code)
+  return worst
+
+
+if __name__ == "__main__":
+  sys.exit(main(sys.argv[1:]))

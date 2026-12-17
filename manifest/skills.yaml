@@ -1,0 +1,365 @@
+# Agent-skill manifest — declarative spec consumed by bin/install-skills.sh.
+#
+# Each entry pins a git SHA. SHA pinning IS the integrity check (content-
+# addressed). Bump SHAs explicitly when upgrading; don't track moving branches.
+#
+# Targets:
+#   every manifest skill is installed under ~/.claude/skills/<name>/,
+#   ~/.agents/skills/<name>/, and ~/.cursor/skills/<name>/.
+#   Entries marked optional: true are skipped by default; install one by name
+#   or pass --include-optional.
+#
+# Skills that ship with Claude Code itself (init, review, security-review,
+# claude-api, loop, schedule, statusline-setup, update-config, etc.) are
+# NOT listed here — they're already on a fresh install.
+
+version: 1
+
+# High-value user-installed skills (cross-cutting, not project-specific).
+skills:
+  - name: agentic-dev
+    description: Guide a development task from a goal to verified changes when the user asks for agentic-dev. Skip simple lookups and standalone reviews.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/agentic-dev
+    install_to: ~/.claude/skills/agentic-dev
+
+  - name: architecture-advisor
+    description: Review architecture, diagnose web performance, design bounded load tests, and advise on infrastructure tradeoffs from evidence.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/architecture-advisor
+    install_to: ~/.claude/skills/architecture-advisor
+
+  - name: council
+    description: Run independent, multi-angle research and voting for /council, requested multiple opinions or audited research, or an authorized loop escalation.
+    source:
+      type: subpath  # checkout a single subdir of the source repo
+      ref: HEAD  # tracking; pin to SHA once upstreamed
+      path: skills/council
+    install_to: ~/.claude/skills/council
+    # Council ships in this dotfiles repo (skills/council/SKILL.md) until it
+    # graduates to a standalone repo. install-skills.sh treats subpath as
+    # "copy this directory" rather than "clone whole repo".
+
+  # Personal, not cross-cutting, so it ships here without installing by
+  # default — but it is declared, so check-manifest's coverage rule passes and
+  # the next skill added to skills/ cannot go missing silently.
+  - name: job-application
+    description: Tailor a resume, cover letter and skills keywords to one supplied job description. Use for application packages; exclude general resume review and interview prep.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/job-application
+    install_to: ~/.claude/skills/job-application
+
+  # Sourcing half of the job-hunting pair: job-search finds and pools postings,
+  # job-application tailors one of them. Optional for the same reason as its
+  # sibling — personal tooling, not part of a working checkout.
+  - name: job-search
+    description: Source remote job postings from public boards into a _worklog program. Use to build a candidate pool; application tailoring belongs to job-application.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/job-search
+    install_to: ~/.claude/skills/job-search
+
+  # Machine-setup tooling: installs the uv-managed browser-use CLI and its
+  # vendor skill. Optional — named browser-use-setup deliberately, because the
+  # vendor `browser-use skill install` owns the browser-use directory name in
+  # every harness root and must not collide with install.sh's symlinks.
+  - name: browser-use-setup
+    description: Install, wrap, and connect the browser-use CLI across macOS and Linux.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/browser-use-setup
+    install_to: ~/.claude/skills/browser-use-setup
+
+  # The no-browser half of web reading: local engines (lightpanda, crw,
+  # crawl4ai) that turn many pages into markdown. browser-use keeps clicks,
+  # logins and bot walls. Optional: the engines are a separate install.
+  - name: fast-crawl
+    description: Read or crawl web pages as Markdown with local engines. Use for bulk or JS-rendered page reads; clicks, logins and bot walls belong to browser-use.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/fast-crawl
+    install_to: ~/.claude/skills/fast-crawl
+
+  - name: webmcp-integration
+    description: Apply page-scoped WebMCP tools to an existing repo, with impresspress-inspired sandbox guidance.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/webmcp-integration
+    install_to: ~/.claude/skills/webmcp-integration
+
+  - name: worklog
+    description: Manage the shared _worklog journal across machines. Use /worklog MODE [args] for planning, status, context, sync and handoffs; bare /worklog or unknown args show help.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/worklog
+    install_to: ~/.claude/skills/worklog
+    # The worklog SKILL ships separately from the _worklog repo. This entry
+    # installs the skill files; bin/install-worklog.sh clones the repo +
+    # wires hooks.
+
+  - name: loop-engineering
+    description: Bounded, evidence-driven loops with worklog-backed context and handoffs.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/loop-engineering
+    install_to: ~/.claude/skills/loop-engineering
+
+  # Staged debugging takes over loop-engineering's repair step (step 4) and
+  # any bug report until a root cause is found. Ships right after its loop
+  # owner so the pairing stays visible in the manifest.
+  - name: systematic-debugging
+    description: "Find the root cause of a bug, failing test, or unexpected behavior through staged investigation before proposing any fix. Use when a defect appears, a first repair failed, or the same failure repeats; completion verification belongs to evidence-gate."
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/systematic-debugging
+    install_to: ~/.claude/skills/systematic-debugging
+
+  # Wrap-up tooling: mines a finished feature run for failure patterns and
+  # turns them into standing guards. Optional — personal post-run hygiene,
+  # like the job-hunting pair, not part of a working checkout.
+  - name: lessons-to-guards
+    description: Turn recurring mistakes into tested guards. Use after a multi-commit feature, for a guard audit, or when the same type of bug ships twice. Scan the repo, review findings and prove each guard fails before the fix.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/lessons-to-guards
+    install_to: ~/.claude/skills/lessons-to-guards
+
+  - name: pr-digest
+    description: "One line per GitHub PR (state, review, CI check counts) with known-failure labels for red CI."
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/pr-digest
+    install_to: ~/.claude/skills/pr-digest
+
+  # Fleet dispatch: one herdr session driving opencode children through
+  # bin/oc-herdr (spawn/send/wait/read/kill). Ships with its templates
+  # (templates/herdr-core/oc-*.md, linked by bin/install-herdr.sh).
+  - name: oc-herdr
+    description: "Drive opencode child sessions through herdr from one controlling session: spawn lane children, steer, wait, collect reports. Use when a session should delegate work to persistent opencode agents (coder, mechanic, reviewer, orchestrator lanes); never run raw hc."
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/oc-herdr
+    install_to: ~/.claude/skills/oc-herdr
+
+  - name: slack-feedback
+    description: Follow a Slack thread as ongoing engineering feedback when explicitly asked to watch or work from it. Ordinary thread reads do not activate a watch.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/slack-feedback
+    install_to: ~/.claude/skills/slack-feedback
+
+  - name: brainstorm
+    description: Idea generation from observed pains; routes evaluation to council, records via worklog.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/brainstorm
+    install_to: ~/.claude/skills/brainstorm
+
+  - name: loop-helpers
+    description: Opt-in transport gates and compact context-pack helpers for loop-engineering.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/loop-helpers
+    install_to: ~/.claude/skills/loop-helpers
+
+  - name: evidence-gate
+    description: Verify multi-clause completion claims against command, artifact, Git, GitHub or URL evidence. Use when passing tests alone cannot prove delivery or user-visible success.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/evidence-gate
+    install_to: ~/.claude/skills/evidence-gate
+
+  - name: requirement-sync
+    description: Reconcile changed requirements or facts across records and derived views. Use when written sources disagree after a change; ordinary task-status updates belong to worklog.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/requirement-sync
+    install_to: ~/.claude/skills/requirement-sync
+
+  - name: pr-review
+    description: Review one PR or close out completed work, including tighten-up and wrap-up requests. Multi-PR sweeps belong to ship-hygiene.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/pr-review
+    install_to: ~/.claude/skills/pr-review
+
+  - name: ship-hygiene
+    description: Sweep multiple open PRs for stale tasks, failing CI, unresolved reviews and cleanup. Use for PR hygiene or /ship-hygiene; one PR belongs to pr-review.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/ship-hygiene
+    install_to: ~/.claude/skills/ship-hygiene
+
+  - name: serena-rg-search
+    description: Choose tools for multi-faceted code investigation across symbols, text, history and logs. Skip simple literal searches and known-file lookups.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/serena-rg-search
+    install_to: ~/.claude/skills/serena-rg-search
+    # NOTE: serena-rg-search also needs the Serena MCP server registered.
+    # See skills/serena-rg-search/references/mcp-setup.md for host setup.
+
+  - name: karpathy-guidelines
+    description: Behavioral guidelines reducing common LLM coding mistakes.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/karpathy-guidelines
+    install_to: ~/.claude/skills/karpathy-guidelines
+
+  - name: example-led-instructions
+    description: Design compact examples for brittle reusable instructions, schemas or output formats when behavior is underspecified or repeatedly wrong, or when explicitly invoked.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/example-led-instructions
+    install_to: ~/.claude/skills/example-led-instructions
+
+  - name: tightening-a-pr
+    description: DEPRECATED shim — delegates to pr-review's closeout entry point. Kept so existing routing keeps working.
+    optional: true
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/tightening-a-pr
+    install_to: ~/.claude/skills/tightening-a-pr
+
+  - name: which-model
+    description: Choose model lanes by capability, cost and harness availability. Use /which-model for model recommendations, token-value comparisons or session model selection.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/which-model
+    install_to: ~/.claude/skills/which-model
+
+  - name: artifact-gate
+    description: Check shared HTML before publication for structural errors, broken links and factual drift. Use to verify links and claims; visual design critique belongs to impeccable.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/artifact-gate
+    install_to: ~/.claude/skills/artifact-gate
+
+  # Go guidance from github.com/samber/cc-skills-golang (MIT). Only the
+  # library-neutral skills that apply to plain net/http services are listed.
+  # One SHA pins all of them; bump it for every entry together.
+  - name: golang-code-style
+    description: "Golang code style conventions — line length and breaking, variable declarations, control flow clarity, when comments help vs hurt."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-code-style
+    install_to: ~/.claude/skills/golang-code-style
+
+  - name: golang-naming
+    description: "Go (Golang) naming conventions — covers packages, constructors, structs, interfaces, constants, enums, errors, booleans, receivers, getters/setters, functional options, acronyms, test functions, and subtest names."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-naming
+    install_to: ~/.claude/skills/golang-naming
+
+  - name: golang-error-handling
+    description: "Idiomatic Golang error handling — creation, wrapping with %w, errors.Is/As, errors.Join, custom error types, sentinel errors, panic/recover, the single handling rule, structured logging with slog, HTTP request logging middleware, and samber/oops for production errors."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-error-handling
+    install_to: ~/.claude/skills/golang-error-handling
+
+  - name: golang-concurrency
+    description: "Golang concurrency design — goroutine lifecycle and leak prevention, channels and `select`, channel ownership and direction, `sync.Mutex`/`RWMutex`/`sync.Map`/`sync.Once`/atomics, `errgroup`, `singleflight`, worker pools, and fan-out/fan-in pipelines."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-concurrency
+    install_to: ~/.claude/skills/golang-concurrency
+
+  - name: golang-context
+    description: "Idiomatic context.Context usage in Golang — propagation through API boundaries, cancellation, timeouts and deadlines, request-scoped values, context.WithoutCancel for background work outliving requests."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-context
+    install_to: ~/.claude/skills/golang-context
+
+  - name: golang-safety
+    description: "Defensive Golang coding against accidental bugs — nil panics, typed-nil interfaces, `append` backing-array aliasing, silent int64-to-int32 truncation, float `==` comparison, `defer` inside loops, defensive copies of slices and maps, and usable zero values."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-safety
+    install_to: ~/.claude/skills/golang-safety
+
+  - name: golang-testing
+    description: "Production-ready Golang tests — table-driven tests, testify suites and mocks, parallel tests, fuzzing, fixtures, goroutine leak detection with goleak, snapshot testing, code coverage, integration tests, idiomatic test naming."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-testing
+    install_to: ~/.claude/skills/golang-testing
+
+  - name: golang-lint
+    description: "Linting best practices and golangci-lint configuration for Golang projects — running linters, configuring .golangci.yml, suppressing warnings with nolint directives, interpreting lint output, and selecting linters."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-lint
+    install_to: ~/.claude/skills/golang-lint
+
+  - name: golang-modernize
+    description: "Modernize Golang code to use recent language features, standard library improvements, and idiomatic patterns."
+    source:
+      type: git
+      repo: samber/cc-skills-golang
+      ref: d68d80aec298e1b74b37c2a472c002b5217248b3
+      path: skills/golang-modernize
+    install_to: ~/.claude/skills/golang-modernize
+
+# Notes:
+# - `source.ref: HEAD` is a placeholder for skills that live inside THIS repo
+#   (vendored under skills/<name>/). When a skill graduates to its own repo,
+#   change `repo:` to that URL and pin a real SHA.
+# - For ref: <sha> form, bin/install-skills.sh does `git checkout <sha>` after
+#   clone and refuses to proceed on a dirty SHA mismatch.
+# - To upgrade a skill: bump the ref:, re-run `bin/install-skills.sh`.

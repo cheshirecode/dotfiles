@@ -1,0 +1,10 @@
+[package]
+name = "oc-herdr"
+version = "0.1.0"
+edition = "2021"
+description = "Drive opencode fleet children through herdr-core — Rust port of bin/oc-herdr"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
