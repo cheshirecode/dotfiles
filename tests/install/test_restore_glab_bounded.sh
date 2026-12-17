@@ -24,7 +24,9 @@ fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
 mkdir -p "$TMP/bin" "$TMP/home"
-printf '#!/bin/sh\necho "$*" >> "%s/glab.calls"\nexec sleep 300\n' "$TMP" > "$TMP/bin/glab"
+# glab is a Go program, and Go ignores SIGALRM. The stub ignores it too, so a
+# bound that only sends SIGALRM (perl's alarm before exec) cannot pass here.
+printf '#!/bin/sh\necho "$*" >> "%s/glab.calls"\ntrap "" ALRM\nexec sleep 300\n' "$TMP" > "$TMP/bin/glab"
 chmod +x "$TMP/bin/glab"
 
 # The outer timeout only turns a regression into a red instead of a hung suite;
