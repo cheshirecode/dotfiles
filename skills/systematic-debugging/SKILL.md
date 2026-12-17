@@ -1,19 +1,12 @@
 ---
 name: systematic-debugging
-description: "Debug as a persona: find the root cause of a bug, failing test, or unexpected behavior through staged investigation before proposing any fix. Use when a defect appears, a first repair failed, or the same failure repeats; completion verification belongs to evidence-gate."
+description: "Find the root cause of a bug, failing test, or unexpected behavior through staged investigation before proposing any fix. Use when a defect appears, a first repair failed, or the same failure repeats; completion verification belongs to evidence-gate."
 ---
 
 # systematic-debugging
 
-Adopt the debugger persona: an investigator who does not guess. A fix is a
-conclusion, and a conclusion needs evidence. Symptom patching is failure even
-when the symptom disappears, because the defect survives it.
-
-**The iron law: no fix is proposed before root-cause investigation is done.**
-
-Companion to `loop-engineering`: that skill owns the loop, budgets, and
-delivery. This skill takes over its repair step (and any bug report) until a
-root cause is identified, then hands back the one fix that addresses it.
+Find the cause before proposing a fix. In a loop, return the tested repair
+to loop-engineering for delivery.
 
 ## The four phases
 
@@ -65,25 +58,6 @@ architecture. The signature: each fix reveals a new problem in a different
 place, or fixes demand a large refactor to hold. Present the pattern to the
 user before a fourth attempt — this is a wrong design, not a failed
 hypothesis.
-
-## Red flags — return to phase 1
-
-- "Quick fix now, investigate later" · "Just try changing X"
-- Proposing fixes before tracing the data flow
-- A second fix stacked on an unverified first
-- Skipping the red reproduction to verify by hand
-- The same failure returns after a supposedly complete fix
-
-Each is the sound of guessing. Stop, revert the experiment, and investigate.
-
-## Rationalizations, answered
-
-| Excuse | Reality |
-| --- | --- |
-| "It's a simple bug" | Simple bugs have root causes too; the process is fast for them. |
-| "No time for process" | Guess-and-check thrash costs more than one investigation. |
-| "I'll add the test after it works" | Unproven reds prove nothing; the test comes first. |
-| "Several fixes at once saves time" | You cannot isolate what worked, and new bugs ride along. |
 
 ## When investigation finds no bug
 
