@@ -29,8 +29,7 @@ Complete each phase before the next. Skipping ahead is how thrash starts.
 
 - Find a working analogue in the same codebase and compare. List every
   difference; assume any difference can matter until proven otherwise.
-- If the code follows a documented pattern or reference, read the reference in
-  full before adapting it. Partial reading guarantees a wrong adaptation.
+- If the code follows a documented pattern, read the reference in full first.
 
 ### 3. Hypothesis
 
@@ -38,7 +37,6 @@ Complete each phase before the next. Skipping ahead is how thrash starts.
 - Test it with the smallest possible change. One variable per test.
 - Disconfirmed means form a new hypothesis — never stack a second fix on the
   first. Revert the failed experiment before trying the next.
-- Unknowns are spoken aloud or researched, never papered over.
 
 ### 4. Repair
 
@@ -68,8 +66,6 @@ sooner. Most "no root cause" verdicts are incomplete investigations.
 
 ## Provenance
 
-Adapted from the `systematic-debugging` skill in obra/superpowers
-(https://github.com/obra/superpowers), rewritten to fit this repo's
-conventions — `loop-engineering` as the governing loop, red-test-first
-discipline, `$evidence-gate` verification. Locally owned; upstream changes do
-not flow in automatically.
+Adapted from `systematic-debugging` in obra/superpowers
+(https://github.com/obra/superpowers). Locally owned; upstream changes do not
+flow in.
