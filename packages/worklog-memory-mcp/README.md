@@ -50,7 +50,6 @@ stated reason in `coverage.json`:
 |---|---|
 | `plan`, `spawn`, `review` | Reasoning and text generation. The model does this work; there is no vault operation to wrap |
 | `init`, `export`, `import` | Machine and session setup, not task memory. `memory_status` covers the part a cold agent actually needs |
-| `scrape-slack` | An external integration behind a mandatory human review gate |
 | `help` | The MCP client lists tools itself |
 | `project` | **Deferred, not rejected.** Multi-task projects need a `depends_on` graph and a per-task advisory mutex arbitrated by session id. This server serializes every write through one in-process queue, so `claim`/`release` needs its own design before it is safe to expose |
 

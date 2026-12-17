@@ -5,9 +5,7 @@
 # wired up by existing (CLAUDE.md test discipline: a check nothing runs is
 # not coverage). The env scrub exists because fixtures inherit the invoking
 # shell: a developer profile exports WORKLOG_* at the real vault (batch and
-# status fixtures then graded the wrong checkout) and SLACK_BOT_TOKEN for
-# MCP (the scrape-slack "unavailable provider" branch then found a real
-# token — and a live-token test run must never reach the real Slack API).
+# status fixtures then graded the wrong checkout).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -33,7 +31,6 @@ for fixture in tests/*/*.sh; do
     continue
   fi
   if out=$(env -u WORKLOG_REPO -u WORKLOG_LDAP -u WORKLOG_NS -u WORKLOG_BIN \
-    -u SLACK_BOT_TOKEN -u SLACK_TOKEN -u SLACK_TEAM_ID \
     SOURCE="${SOURCE:-}" bash "$fixture" 2>&1); then
     pass=$((pass + 1))
   else

@@ -240,7 +240,7 @@ import_mode = (skill / "modes/import.md").read_text()
 
 required_modes = {
     "init", "sync", "status", "context", "plan", "spawn", "export",
-    "import", "lint", "project", "scrape-slack", "review",
+    "import", "lint", "project", "review",
 }
 missing_modes = sorted(mode for mode in required_modes if not (skill / "modes" / f"{mode}.md").is_file())
 checks = {
@@ -712,7 +712,7 @@ PY
   # Everything else under skills/worklog/tests/. Before this, the runner reached
   # exactly three of ~20 fixture directories: reconcile_pr, verify_refs and
   # lint/. The other 19 ran only if someone invoked them by hand, so a
-  # regression in autosave, project, frontmatter, hooks, okf, scrape-slack,
+  # regression in autosave, project, frontmatter, hooks, okf,
   # status, surface, transcript or worklog-manager surfaced nowhere. Glob the
   # directory rather than listing files, so a new fixture is wired up by
   # existing rather than by being remembered.

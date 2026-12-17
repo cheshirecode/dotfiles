@@ -24,7 +24,6 @@ Parse the first argument. If empty, `help`, `-h`, `--help`, or unknown, print th
   import <path>            merge an export artifact into this machine
   lint [--cross-task]      validate task files; --cross-task adds drift checks
   project <subcommand>     multi-task projects with per-task mutex (new|add-child|next|claim|release|reap|verify|list)
-  scrape-slack [flags]     preview Slack-derived task context enrichments
   review                   periodic protocol review (structure / skills / commands / perf)
   help                     this menu
 
@@ -47,7 +46,6 @@ Once a known mode is parsed: run preamble (per table), read `modes/<mode>.md`, f
 | import  | none     | no                       | no               | no |
 | lint    | none     | no                       | no               | no |
 | project | none for supported `--dry-run`; `--minimal` (read-only subs: `list`, `verify`, `next`); `--full` (mutating: `new`, `add-child`, `claim`, `release`, `reap`) | no | no | no |
-| scrape-slack | none | no                      | no               | no |
 | review  | none     | no                       | yes              | full |
 
 ## Paths — single source of truth
