@@ -238,7 +238,7 @@ skills:
       path: skills/serena-rg-search
     install_to: ~/.claude/skills/serena-rg-search
     # NOTE: serena-rg-search also needs the Serena MCP server registered.
-    # See docs/mcp-servers.md for the .mcp.json snippet.
+    # See skills/serena-rg-search/references/mcp-setup.md for host setup.
 
   - name: karpathy-guidelines
     description: Behavioral guidelines reducing common LLM coding mistakes.
