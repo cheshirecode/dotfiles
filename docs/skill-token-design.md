@@ -7,18 +7,6 @@ only when its trigger applies. The root retains authorization, evidence and
 completion requirements. Models and hosts use the same portable file layout;
 Astra, Sol, Fable, crew and orchestrator routes remain directly discoverable.
 
-Each rule has one owner. Composition and mutation rules move verbatim from
-current loop-engineering into dedicated references. Context packing does not
-load transport guidance. Resolver fallbacks stay inline: flattened installations
-can separate the root from its payload and references. A fallback needed to find
-the payload cannot depend on a reference inside that missing payload.
-Linear council voting stays together; its quorum, deadlines and voting rules
-remain in the root. Short prose edits preserve operational boundaries.
-
-There is no new runtime loader, plugin, provider call or global configuration.
-The state engine, timeout fixes and generated package sources are unchanged.
-`loop_state.json` is identified explicitly as state; `run.json` is configuration.
-
 ## Measurement contract
 
 `tools/measure-skill-context.py` compares declared route file sets in
