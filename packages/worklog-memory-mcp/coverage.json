@@ -53,9 +53,6 @@
     "project": {
       "exempt": "Multi-task projects: declaration-order sequencing, a depends_on graph and a per-task advisory mutex arbitrated by session id. Deliberately not wrapped yet. The mutex assumes one caller per session, and this server serialises every write through a single in-process queue, so claim/release needs its own design before it is safe to expose."
     },
-    "scrape-slack": {
-      "exempt": "Scrapes Slack for task enrichments behind a mandatory human review gate. An external integration with an approval step, not a memory operation."
-    },
     "review": {
       "exempt": "Periodic protocol review across structure, skills, commands and performance. A reasoning mode with no fixed vault operation."
     }

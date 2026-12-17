@@ -240,7 +240,7 @@ import_mode = (skill / "modes/import.md").read_text()
 
 required_modes = {
     "init", "sync", "status", "context", "plan", "spawn", "export",
-    "import", "lint", "project", "scrape-slack", "review",
+    "import", "lint", "project", "review",
 }
 missing_modes = sorted(mode for mode in required_modes if not (skill / "modes" / f"{mode}.md").is_file())
 checks = {
@@ -712,8 +712,8 @@ PY
   # Everything else under skills/worklog/tests/. Before this, the runner reached
   # exactly three of ~20 fixture directories: reconcile_pr, verify_refs and
   # lint/. The other 19 ran only if someone invoked them by hand, so a
-  # regression in autosave, project, frontmatter, hooks, okf, scrape-slack,
-  # status, surface, transcript or worklog-manager surfaced nowhere. Glob the
+  # regression in autosave, project, frontmatter, hooks, okf,
+  # status, surface or transcript surfaced nowhere. Glob the
   # directory rather than listing files, so a new fixture is wired up by
   # existing rather than by being remembered.
   #
@@ -722,7 +722,7 @@ PY
   # autosave commits as input and cannot run hermetically. Invoke it directly
   # with SOURCE=/path/to/vault when changing log-compact.sh.
   #
-  # .mjs is globbed alongside .sh: worklog_manager/test_units.mjs was named by
+  # .mjs is globbed alongside .sh: a former worklog_manager/test_units.mjs was named by
   # hand in test_worklog_skill() only, so `run.sh fixtures` never ran it.
   for t in skills/worklog/tests/*/test_*.sh skills/worklog/tests/*/test_*.mjs; do
     [[ -e "$t" ]] || continue
@@ -2112,11 +2112,11 @@ test_worklog_skill() {
     say SKIP "worklog e2e suite ($sb/e2e.sh missing or not executable)"
   fi
 
-  # These five used to be named file by file. Glob the two directories instead,
-  # so a new worklog_manager or context fixture runs in `run.sh worklog-skill`
-  # by existing. Both directories are also covered by test_fixtures(); this mode
-  # is separately invocable, so it must reach them on its own.
-  for t in "$skill"/tests/worklog_manager/test_* "$skill"/tests/context/test_*; do
+  # Glob the directory instead of naming files, so a new context fixture runs in
+  # `run.sh worklog-skill` by existing. The directory is also covered by
+  # test_fixtures(); this mode is separately invocable, so it must reach it on
+  # its own.
+  for t in "$skill"/tests/context/test_*; do
     [[ -f "$t" ]] || continue
     case "$t" in
       *.sh) runner=(bash) ;;

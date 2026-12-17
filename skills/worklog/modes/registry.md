@@ -16,6 +16,5 @@ file.
 - import
 - lint
 - project
-- scrape-slack
 - review
 <!-- MODE_REGISTRY_END -->
