@@ -57,9 +57,9 @@ usage: checkpoint.sh <slug> [--status=X] [--next="..."] [--pr=N]
               onto a concurrent session's push; a hand edit to the same lines
               makes it stop and ask instead.
   --rename    this commit renames OLD_SLUG to <slug> (emits Worklog-Previous-Slug trailer)
-  --include   stage an additional path alongside the task file (repeatable).
+  --include   stage an additional file alongside the task file (repeatable).
               Use when work for this slug touches sibling files (README,
-              AGENTS.md, bin/, etc.) and the task file alone wouldn't cover them.
+              AGENTS.md, bin/foo.sh, etc.).
 EOF
       exit 0
       ;;
@@ -346,15 +346,31 @@ fi
 # with other sessions — see CLAUDE.md, "Never a bare `git commit` in a
 # checkout another session may use".
 stage_paths() {
-COMMIT_PATHS=("$FILE")
-git add "$FILE"
-
+# Validate the full include list before changing the shared index.
+local inc ignore_status
 for inc in ${INCLUDES[@]+"${INCLUDES[@]}"}; do
   if [[ ! -e "$inc" ]]; then
     echo "checkpoint: --include path not found: $inc" >&2
     exit 1
   fi
-  git add "$inc"
+  if [[ -d "$inc" ]]; then
+    echo "checkpoint: --include path is a directory: $inc" >&2
+    echo "  pass each file as its own --include=<file>" >&2
+    exit 1
+  fi
+  if git check-ignore -q -- "$inc"; then
+    echo "checkpoint: --include path is ignored: $inc" >&2
+    exit 1
+  else
+    ignore_status=$?
+    [[ "$ignore_status" -eq 1 ]] || exit "$ignore_status"
+  fi
+done
+
+COMMIT_PATHS=("$FILE")
+git add -- "$FILE"
+for inc in ${INCLUDES[@]+"${INCLUDES[@]}"}; do
+  git add -- "$inc"
   COMMIT_PATHS+=("$inc")
 done
 
