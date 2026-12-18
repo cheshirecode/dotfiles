@@ -59,18 +59,26 @@ python3 <skill-dir>/scripts/context_guard.py \
 
 One unit is one completed tool batch or delegate wave, including failed attempts.
 Record the counters in the task checkpoint. Do not wait for accepted results.
+Wait for CI or a peer with one host notification or one long timed wait.
+Each short poll is a unit.
 Pass `--role-switch` before changing roles and `--read-truncated` after unexpected
-host truncation. A deliberate excerpt of a saved log is not a truncated read. Add `--context-pct N` only from current host telemetry. Account usage limits
-and the agent's intuition do not measure the session window. Missing telemetry
-stays `unknown`; unit limits still apply.
+host truncation. Truncation hides output but does not measure context pressure.
+Save the full output to an artifact, then read bounded slices.
+A deliberate excerpt of a saved log is not a truncated read. Add `--context-pct N` only from current host telemetry. Account usage limits
+and the agent's intuition do not measure the session window. A current
+measurement replaces the unit limit. Missing telemetry stays `unknown`, and the
+unit limit applies.
 For an existing long session with unknown counters, pass `--history-unknown`.
 Do not invent a zero count to keep working.
+Pass `--handoffs-without-progress N` for transfers in this work order that
+recorded no new accepted result. Set it to 0 after an accepted result.
 
 | Decision | Trigger | Required action before more task work |
 | --- | --- | --- |
 | `continue` | No boundary reached | Execute the next bounded unit |
-| `checkpoint` | Three units since checkpoint, or role switch | Save and read back the task checkpoint and recovery locator |
-| `handoff` | Eight session units, measured context at least 50%, unexpected truncation, or unknown prior history | Checkpoint, verify recovery, then reset context or transfer ownership |
+| `checkpoint` | Three units since checkpoint, role switch, or unexpected truncation | Save and read back the task checkpoint and recovery locator |
+| `handoff` | Measured context at least 50%, eight session units without a measurement, or unknown prior history | Checkpoint, verify recovery, then reset context or transfer ownership |
+| `stop` | A handoff is due after two handoffs without progress | Checkpoint, then report the blocker and the ready handoff to the user |
 
 Exit 0 means continue, 1 requires the named action, and 2 rejects invalid input.
 The helper is stateless. It neither reads host usage nor writes Worklog, changes

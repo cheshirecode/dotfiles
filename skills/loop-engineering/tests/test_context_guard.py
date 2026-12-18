@@ -48,10 +48,38 @@ class ContextGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout)["action"], "checkpoint")
 
-    def test_truncated_read_requires_handoff(self):
-        result = self.run_guard(0, 0, "--read-truncated")
+    def test_truncated_read_requires_checkpoint_not_handoff(self):
+        result = self.run_guard(1, 0, "--read-truncated")
         self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout), {
+            "action": "checkpoint", "reasons": ["truncated-read"],
+            "context_pct": None, "context_source": "unknown",
+        })
+
+    def test_truncated_read_with_measured_pressure_hands_off(self):
+        result = self.run_guard(1, 0, "--read-truncated", "--context-pct", "50")
         self.assertEqual(json.loads(result.stdout)["action"], "handoff")
+
+    def test_measured_context_replaces_unit_limit(self):
+        result = self.run_guard(8, 0, "--context-pct", "20")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["action"], "continue")
+
+    def test_repeated_handoffs_without_progress_stop(self):
+        for count, action in [(1, "handoff"), (2, "stop")]:
+            with self.subTest(count=count):
+                result = self.run_guard(8, 0, "--handoffs-without-progress",
+                                        str(count))
+                self.assertEqual(result.returncode, 1)
+                payload = json.loads(result.stdout)
+                self.assertEqual(payload["action"], action)
+                self.assertEqual("no-progress-handoffs" in payload["reasons"],
+                                 action == "stop")
+
+    def test_handoff_counter_alone_does_not_stop_work(self):
+        result = self.run_guard(1, 1, "--handoffs-without-progress", "5")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["action"], "continue")
 
     def test_unknown_existing_history_requires_handoff(self):
         result = self.run_guard(0, 0, "--history-unknown")
@@ -62,7 +90,8 @@ class ContextGuardTest(unittest.TestCase):
     def test_invalid_observations_emit_no_decision(self):
         for units, since, extra in [(-1, 0, []), (1, 2, []),
                                     (1, 0, ["--context-pct", "101"]),
-                                    (1, 0, ["--context-pct", "unknown"])]:
+                                    (1, 0, ["--context-pct", "unknown"]),
+                                    (1, 0, ["--handoffs-without-progress", "-1"])]:
             with self.subTest(units=units, since=since, extra=extra):
                 result = self.run_guard(units, since, *extra)
                 self.assertEqual(result.returncode, 2)
