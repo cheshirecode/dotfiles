@@ -60,7 +60,7 @@ case "$1 $2" in
   "auth status") exit 0 ;;
 esac
 if [[ "$1" == api && "$2" == user ]]; then
-  echo '{"username":"fred.tran","state":"active"}'; exit 0
+  echo '{"username":"example.user","state":"active"}'; exit 0
 fi
 if [[ "$1" == mr && "$2" == list ]]; then
   # Only the MR list for examplens/example-repo is populated.
@@ -76,7 +76,7 @@ if [[ "$1" == api && "$2" == *merge_requests* ]]; then
   # Adversarial payload: the object's own state is "merged" but a NESTED
   # author.state of "active" appears LATER in the one-line JSON. A greedy
   # regex takes the last match and reports the wrong, confident answer.
-  echo '{"iid":1770,"state":"merged","author":{"username":"fred.tran","state":"active"}}'
+  echo '{"iid":1770,"state":"merged","author":{"username":"example.user","state":"active"}}'
   exit 0
 fi
 exit 1
@@ -116,7 +116,7 @@ check "PATH pinning took: glab resolves to the stub" "$rc"
 if [[ -z "$(command -v gh)" ]]; then rc=0; else rc=1; fi
 check "PATH pinning took: gh is absent" "$rc"
 
-out="$("$FORGE" list --author fred.tran "$TMP/clones/example-repo" "$TMP/clones/dotfiles" 2>/dev/null)"
+out="$("$FORGE" list --author example.user "$TMP/clones/example-repo" "$TMP/clones/dotfiles" 2>/dev/null)"
 
 if [[ -n "$out" ]]; then rc=0; else rc=1; fi
 check "drift output is never silently empty" "$rc"
@@ -138,7 +138,7 @@ check "in-review drift: MR state parsed as 'merged' (got '$st'; nested author.st
 # MIRROR excludes gh AND glab, so this really is "no forge CLI" rather than
 # "whichever of the two this host lacks today".
 export PATH="$MIRROR"
-out2="$("$FORGE" list --author fred.tran "$TMP/clones/example-repo" "$TMP/clones/dotfiles" 2>/dev/null)"
+out2="$("$FORGE" list --author example.user "$TMP/clones/example-repo" "$TMP/clones/dotfiles" 2>/dev/null)"
 if [[ -n "$out2" ]]; then rc=0; else rc=1; fi
 check "no-CLI case still produces output instead of an empty drift block" "$rc"
 printf '%s' "$out2" | grep -q $'^gap\tgitlab\texamplens/example-repo\tglab-not-installed$'
@@ -154,7 +154,7 @@ check "no-CLI case names the GitHub repo it could not check" $?
 export PATH="$TMP/stub:$MIRROR"
 git init -q "$TMP/clones/example-repo-wt" 2>/dev/null
 git -C "$TMP/clones/example-repo-wt" remote add origin "https://gitlab.com/examplens/example-repo.git"
-dup="$("$FORGE" list --author fred.tran "$TMP/clones/example-repo" "$TMP/clones/example-repo-wt" 2>/dev/null \
+dup="$("$FORGE" list --author example.user "$TMP/clones/example-repo" "$TMP/clones/example-repo-wt" 2>/dev/null \
        | grep -c $'^open\tgitlab\texamplens/example-repo\t1770\t' || true)"
 [[ "$dup" == 1 ]]
 check "one project cloned twice reports each MR once (got $dup rows)" $?

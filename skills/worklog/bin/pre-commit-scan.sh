@@ -7,10 +7,8 @@
 # § Drift surfaces (D5).
 #
 # Scope decision (Karpathy 2: simplicity-first): secrets only, not PII.
-# Worklog task bodies routinely contain @cheshirecode.ai email addresses by design
-# (collaborator references, PR authors). A PII scanner that flagged those
-# every commit would be pure noise; export-side already maps the org domain
-# to users.noreply.github.com for outside-of-org sharing. If targeted PII surfaces
+# Worklog tasks can include collaborator and PR author addresses. Export
+# replaces the configured organization domain with a placeholder. If targeted PII surfaces
 # (phone numbers, customer email) ever materialize as a real failure mode,
 # extend then — don't speculate now.
 #

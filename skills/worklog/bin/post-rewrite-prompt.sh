@@ -70,9 +70,9 @@ if git ls-remote --exit-code origin "refs/heads/${TAG}-snapshot" >/dev/null 2>&1
 fi
 
 cat <<EOF
-The _worklog repo's main was history-rewritten on $(date +%Y-%m-%d)${REASON_LINE}. Tree content at HEAD is identical to before (verified by tree-fingerprint match) — only commit IDs changed. Sync this clone:
+The _worklog repo's main was history-rewritten on $(date +%Y-%m-%d)${REASON_LINE}. Tree content at HEAD is identical to before (verified by tree-fingerprint match) — only commit IDs changed. Use the path of the destination clone to sync it:
 
-cd ~/Documents/projects/_worklog
+cd "/path/to/_worklog"
 git status                          # if dirty, commit-or-stash first
 git fetch origin
 git reset --hard origin/main        # adopts the rewritten main

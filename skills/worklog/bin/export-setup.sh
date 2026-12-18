@@ -144,8 +144,7 @@ Placeholders to resolve with the user before writing files:
 Procedure:
   1. Confirm placeholders with the user.
   2. Create an empty GitHub repo `<your-org>/_worklog`.
-  3. Clone it under `~/Documents/projects/_worklog` (or the user's
-     projects dir).
+  3. Choose a local path for the vault and clone it there.
   4. Land every file in the "FILE:" sections below at the indicated
      path, substituting placeholders.
   5. Install the skill files at `~/.claude/skills/worklog/SKILL.md`
@@ -240,7 +239,7 @@ PREAMBLE
 ## Post-setup checklist
 
 - [ ] `gh repo view <your-org>/_worklog` succeeds
-- [ ] `cd ~/Documents/projects/_worklog && ls people/` shows your `<ldap>/` dir with `active/` and `archive/`
+- [ ] `cd "/path/to/_worklog" && ls people/` shows your `<ldap>/` dir with `active/` and `archive/`
 - [ ] `bin/install-hooks.sh --write` exits 0 and `~/.claude/settings.json` contains a PreCompact hook pointing at `bin/autosave.sh`
 - [ ] `~/.claude/skills/worklog/SKILL.md` exists; `/worklog help` in a fresh Claude session prints the menu
 - [ ] `~/.codex/skills/worklog/SKILL.md` exists; `worklog help` in a fresh Codex session prints the menu after restart if needed

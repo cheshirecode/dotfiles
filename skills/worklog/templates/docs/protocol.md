@@ -492,7 +492,7 @@ git log --all --grep='^<slug>:' --grep='Worklog-Previous-Slug: <slug>$' --regexp
 
 Or prefer `bin/status.sh --since=yesterday` / `bin/status.sh --slug=<slug>`.
 
-## Frontend environment notes (`website`, `ui/frontend/react`)
+## Frontend environment notes
 
 ### Node on macOS — avoid Codex.app's bundled node
 
