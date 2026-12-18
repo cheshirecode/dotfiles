@@ -16,7 +16,7 @@ checkpoints. Pure export.
    `README.md`, `docs/*.md`, `bin/*` (scripts only), both local worklog
    skill roots plus their `modes/*.md` and `references/*.md`, and the advisory agent settings/config surfaces
    (`~/.claude/settings*.json`, `~/.codex/config.toml`). Secrets get
-   masked; org strings (`cheshirecode`, `@cheshirecode.ai`, known repos, LDAP,
+   masked; org identifiers (org name, email domain, repo names, namespace,
    `/Users/<name>/`) get replaced with `<your-*>` placeholders.
 
 2. **Memory distillation** (3 passes — judgment work, script skips it).
@@ -26,18 +26,16 @@ checkpoints. Pure export.
    - **Pass A — drop user-specific:** any memory whose entire content
      is personal (user's role, internal teammates, one-off incidents
      naming internal tools) → delete the whole `### FILE:` block.
-   - **Pass B — generalize survivors:** rewrite specifics into
-     placeholder form. "Fred works on ingestion" → "`<user>` works on
-     `users.noreply.github.com`". Keep the structural lesson; strip the identifying
-     detail.
-   - **Pass C — residual sweep:** `grep -iE 'cheshirecode|cheshirecode|@users.noreply.github.com'`
-     on the memory section. Any remaining hit → drop that memory or
+   - **Pass B — generalize survivors:** replace names and domains with
+     placeholders. Keep the lesson.
+   - **Pass C — residual sweep:** search the memory section for the source
+     organization, domain, repo names and namespace. For each hit, drop the memory or
      re-generalize. If empty dir on source, the script writes a
      `_(no memory files…)_` placeholder — leave it.
 
 3. Verify deliverable:
    - File exists at reported path, non-empty, <500KB.
-   - `grep -iE 'cheshirecode|cheshirecode|@cheshirecode\.ai'` → 0 hits.
+   - The source organization, domain, repo names and namespace are absent.
    - Secret regex sweep (`sk-…{20,}`, `ghp_…{20,}`, `AIza…{35}`,
      `AKIA…{16}`) → 0 hits.
    - Section headers 1–4 + post-setup checklist all present.

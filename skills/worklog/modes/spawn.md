@@ -26,7 +26,7 @@ Relevant repos:
 Worklog env (required before any $WORKLOG_BIN helper):
   export WORKLOG_BIN="<verified-skill-bin-on-receiving-host>"
   export WORKLOG_REPO="${WORKLOG_REPO:-<$PROJECTS_DIR>/_worklog}"
-  export WORKLOG_LDAP=<ldap-for-this-task>   # e.g. fredtran — omit --ldap on search sweeps to see all namespaces
+  export WORKLOG_LDAP=<ldap-for-this-task>   # e.g. example-user — omit --ldap on search sweeps to see all namespaces
   # Prefer: direnv exec "$WORKLOG_REPO" env WORKLOG_LDAP=<ldap> "$WORKLOG_BIN/<helper>.sh" …
 
 Read these first (in order):

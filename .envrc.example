@@ -86,4 +86,4 @@ export WORKLOG_IDENTITY_DOMAIN=users.noreply.github.com
 # Uncomment and set on machines that run them:
 # export PAPER_BIN="/path/to/paper(.exe)"
 # export WORKLOG_MCP_SERVER="$HOME/projects/dotfiles/packages/worklog-memory-mcp/server.js"
-# export WORKLOG_REPO="$HOME/projects/_worklog"
+# export WORKLOG_REPO="/path/to/_worklog"

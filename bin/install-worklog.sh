@@ -7,10 +7,7 @@
 #   WORKLOG_TARGET   clone path (default: bootstrap.sh probe's SUGGESTED_REPO)
 #   WORKLOG_NS       namespace under people/ (default: from the git identity)
 #
-# No default remote. The old default cloned one fixed vault into
-# ~/Documents/projects/_worklog, which on a machine with a work vault at that
-# path is the other vault. It also called <vault>/bin/install-hooks.sh, which
-# the data repo does not ship, so hooks were never wired.
+# Require an explicit remote to avoid cloning the wrong vault.
 
 set -euo pipefail
 

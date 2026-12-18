@@ -29,10 +29,8 @@ resolve_worklog_repo() {
 
 # Resolve the caller's worklog namespace (historically named LDAP). Precedence:
 # $WORKLOG_LDAP -> $WORKLOG_NS -> clone-local `git config worklog.namespace`
-# -> git email -> $USER. Cache key includes the resolved repo path so
-# projects/_worklog and oss/_worklog cannot poison each other's fallback result
-# on the same machine. Cached 24h to avoid re-running git config / gcloud on
-# every invocation.
+# -> git email -> $USER. Cache by vault path so separate vaults can use
+# separate namespaces. Entries expire after 24 hours.
 #
 # worklog.namespace lives in the clone's .git/config (written by bootstrap.sh),
 # so a shell with no direnv still resolves it. Without it, a tool shell inside

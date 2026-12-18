@@ -39,8 +39,8 @@ Args:
            as bin/_lib.sh::resolve_ldap if omitted).
 
 Examples:
-  init-new-data-repo.sh ~/Documents/projects/_worklog            # implicit ldap
-  init-new-data-repo.sh ~/Documents/projects/_worklog fredtran   # explicit
+  init-new-data-repo.sh /path/to/_worklog               # implicit namespace
+  init-new-data-repo.sh /path/to/_worklog example-user  # explicit namespace
 USAGE
   exit "${1:-2}"
 }
