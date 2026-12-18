@@ -90,7 +90,7 @@ AMBIGUOUS_OWNER_RES = [
 # write an example. Banning every /home/<x>/ would fail a WSL tutorial's
 # /home/user/project, and the usual response to that is to delete the check.
 PLACEHOLDERS = {"user", "username", "yourusername", "youruser", "yourname",
-                "name", "me", "you", "someone", "fredtran-example"}
+                "name", "me", "you", "someone"}
 HOME_RE = re.compile(r"/(?:Users|home)/([A-Za-z0-9_.-]+)/")
 OWNER_RE = re.compile("|".join(OWNERS), re.I)
 
