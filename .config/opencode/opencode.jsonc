@@ -1,7 +1,8 @@
+// opencode config - single source of truth (leak-guard scans this file).
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "openrouter/z-ai/glm-5.2",
-  "small_model": "openrouter/deepseek/deepseek-v4.1-flash",
+  "model": "gemini-direct/gemini-3.5-flash-lite",
+  "small_model": "gemini-direct/gemini-3.5-flash-lite",
   "agent": {
     "plan": {
       "model": "openrouter/~anthropic/claude-opus-latest"
@@ -20,7 +21,7 @@
       "mode": "subagent",
       "model": "openrouter/z-ai/glm-5.2",
       "description": "Implementation lane for multi-file code changes and fixes.",
-      "prompt": "You implement exactly the specified changes and run the given verification gates. Report diff stat, gate exit codes, and anything you could not apply. You do not commit unless told to.",
+      "prompt": "You implement exactly the specified changes and run the given verification gates. Report diff stat, gate exit codes, and anything you could not apply. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints. Fleet counterpart: the oc-coder herdr template.",
       "permission": {
         "edit": "allow",
         "bash": "ask"
@@ -30,7 +31,7 @@
       "mode": "subagent",
       "model": "openrouter/deepseek/deepseek-v4.1-flash",
       "description": "Cheap lane for mechanical edits, doc hygiene, and bounded sweeps.",
-      "prompt": "You perform mechanical, fully-specified edits and simple verification runs. Report what changed and gate exit codes. You do not commit unless told to.",
+      "prompt": "You perform mechanical, fully-specified edits and simple verification runs. Report what changed and gate exit codes. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints. Fleet counterpart: the oc-mechanic herdr template.",
       "permission": {
         "edit": "allow",
         "bash": "ask"
@@ -55,12 +56,18 @@
   "mcp": {
     "paper": {
       "type": "local",
-      "command": ["{env:PAPER_BIN}", "mcp"],
+      "command": [
+        "{env:PAPER_BIN}",
+        "mcp"
+      ],
       "enabled": true
     },
     "worklog-memory": {
       "type": "local",
-      "command": ["node", "{env:WORKLOG_MCP_SERVER}"],
+      "command": [
+        "node",
+        "{env:WORKLOG_MCP_SERVER}"
+      ],
       "environment": {
         "WORKLOG_REPO": "{env:WORKLOG_REPO}"
       },
@@ -68,7 +75,11 @@
     },
     "gdrive": {
       "type": "local",
-      "command": ["npx", "-y", "@isaacphi/mcp-gdrive"],
+      "command": [
+        "npx",
+        "-y",
+        "@isaacphi/mcp-gdrive"
+      ],
       "enabled": true,
       "environment": {
         "CLIENT_ID": "613313731108-qvpjs130js8lpoupm68knifbebvcec40.apps.googleusercontent.com",
@@ -124,5 +135,23 @@
       "prettier *": "allow",
       "*": "ask"
     }
-  }
+  },
+  "providers": {
+    "gemini-direct": {
+      "name": "Gemini via OpenAI-compatible endpoint",
+      "env": [
+        "GEMINNI_API_KEY",
+        "GEMINI_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai"
+      },
+      "models": {
+        "gemini-3.5-flash-lite": { "name": "Gemini 3.5 Flash Lite" },
+        "gemini-3.8-flash": { "name": "Gemini 3.8 Flash" },
+        "gemini-3.1-pro-preview": { "name": "Gemini 3.1 Pro (needs billing)" }
+      }
+    }
+  },
 }
