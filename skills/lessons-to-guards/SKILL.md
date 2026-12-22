@@ -103,3 +103,16 @@ name = "skills on disk vs manifest"
 left  = { dir_glob = "skills/*" }
 right = { file = "manifest/skills.yaml", line_regex = "- name: (.+)$" }
 ```
+
+## Evidence base (cross-repo; table restored after the 2026-11-29 history squash trimmed it)
+
+| Incident | Repo | Class |
+|---|---|---|
+| four contradictory verdicts from `opencode run` while the config file was already correct — the long-lived serve daemon served pre-edit state, and each failure was read as evidence about the current file | dotfiles | diagnostic-from-wrong-vantage (masked by stale state); guard = bin/oc-config-doctor.sh file-vs-service differential |
+| gemini model ids checked against three catalogs that drift independently (models.dev, the key's own project catalog, retired ids): gemini-2.5-* retired for new keys, gemini-3.6-flash invisible to the key, -latest aliases absent from models.dev | dotfiles | drift-keyed; guard = oc-config-doctor cross-checks every configured id against `opencode models` of the installed binary |
+| provider option keys read differently across opencode builds (npm/options vs package/settings); the shipped docs described neither | dotfiles | duplicated source of truth (docs vs binary schema); guard = parse + service differential in oc-config-doctor; verify shapes on an isolated serve, never the shared daemon |
+| `cargo build` cited as green while the crate's test target had never compiled anywhere (raw-string closer shipped as a silent 18-error desync) | dotfiles | diagnostic-from-wrong-vantage; guard = packages cargo-test lane glob-wired into tests/run.sh |
+| eight identical dispatches of MCP-vault work to Task lanes that see the MCP server but not its tools | dotfiles | diagnostic-from-wrong-vantage (assumed state) |
+| `SKILL_COMMANDS` registry missed new skills twice (leak scan blind at add time) | dotfiles | drift-keyed |
+
+The pre-squash table carried more rows (fingerprint flattening, case-card counts, symlink residue, exit-code laundering across three repos); the classes above are the ones with live guards in this tree.
