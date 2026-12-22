@@ -260,3 +260,21 @@ if [ -t 1 ]; then
     fi
 fi
 # --- end reporting-mode reset ----------------------------------------------
+
+#------------------------------------------////
+## Gemini direct (opencode gemini-direct provider)
+#------------------------------------------////
+# One key via the one reader (docs/machine-local-secrets.md). The background
+# opencode service inherits this at first spawn; without it the daemon serves
+# the provider credential-less until restarted. Absent key stays absent —
+# no noise, no placeholder.
+_oc_env_secret=""
+for _d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles"; do
+  [ -x "$_d/bin/env-secret.sh" ] && { _oc_env_secret="$_d/bin/env-secret.sh"; break; }
+done
+if [ -n "$_oc_env_secret" ]; then
+  _gemini_key="$("$_oc_env_secret" GEMINNI_API_KEY 2>/dev/null)"
+  [ -n "$_gemini_key" ] && export GEMINNI_API_KEY="$_gemini_key"
+  unset _gemini_key
+fi
+unset _oc_env_secret
