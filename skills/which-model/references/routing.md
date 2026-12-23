@@ -10,6 +10,23 @@ Read only the subsection for the harness in play. Lanes are not portable between
 harnesses: the model ids differ, and so does whether a route can actually be
 selected.
 
+#### Antigravity (agy) / Gemini
+
+In Antigravity (`agy`), `invoke_subagent` exposes an enforceable `Model` alias
+for delegated subagents. Passing an alias overrides the parent model for that
+child; omitting it (or passing `inherit`) reuses the parent session model.
+
+| Lane | `Model` alias | When to pick |
+| --- | --- | --- |
+| **mechanical search / parallel voter** | `flash_lite` | inventory/grep, Stage 3 council discussion, Stage 5 parallel council voters |
+| **routine coding / research angles** | `flash` | targeted edits, bounded reviews, Stage 1 council research angles |
+| **planning / synthesis** | `pro` | architecture, cross-context judgment, conflict resolution |
+| **parent default** | `inherit` | continue with the active session model |
+
+Keep `flash_lite` for high-fanout verification and voting, `flash` for bounded
+research and implementation, and reserve `pro` or the parent session for final
+synthesis.
+
 #### Codex
 
 Read the current delegate tool's model list and select a model it accepts.
