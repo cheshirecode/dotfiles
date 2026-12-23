@@ -273,8 +273,8 @@ for _d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles"; do
   [ -x "$_d/bin/env-secret.sh" ] && { _oc_env_secret="$_d/bin/env-secret.sh"; break; }
 done
 if [ -n "$_oc_env_secret" ]; then
-  _gemini_key="$("$_oc_env_secret" GEMINNI_API_KEY 2>/dev/null)"
-  [ -n "$_gemini_key" ] && export GEMINNI_API_KEY="$_gemini_key"
+  _gemini_key="$("$_oc_env_secret" GEMINI_API_KEY 2>/dev/null)"
+  [ -n "$_gemini_key" ] && export GEMINI_API_KEY="$_gemini_key"
   unset _gemini_key
 fi
 unset _oc_env_secret
