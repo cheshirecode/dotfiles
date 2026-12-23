@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestXDGPaths(t *testing.T) {
@@ -190,5 +191,66 @@ func TestHarnessModel(t *testing.T) {
 	}
 	if got := cfg.LaneModel("fleet-orchestrator"); got != "gemini-pro-orchestrator-neon" {
 		t.Errorf("LaneModel(fleet-orchestrator) = %q, want gemini-pro-orchestrator-neon", got)
+	}
+}
+
+func TestAutoRespawnAndInterval(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		body         string
+		wantRespawn  bool
+		wantInterval time.Duration
+	}{
+		{
+			name:         "defaults when unset",
+			body:         "",
+			wantRespawn:  true,
+			wantInterval: 15 * time.Second,
+		},
+		{
+			name:         "disabled by 0",
+			body:         "AUTO_RESPAWN=0\nRESPAWN_CHECK_INTERVAL=30s\n",
+			wantRespawn:  false,
+			wantInterval: 30 * time.Second,
+		},
+		{
+			name:         "disabled by FALSE",
+			body:         "AUTO_RESPAWN=FALSE\nRESPAWN_CHECK_INTERVAL=45\n",
+			wantRespawn:  false,
+			wantInterval: 45 * time.Second,
+		},
+		{
+			name:         "disabled by Off",
+			body:         "AUTO_RESPAWN=Off\nRESPAWN_CHECK_INTERVAL=2m\n",
+			wantRespawn:  false,
+			wantInterval: 2 * time.Minute,
+		},
+		{
+			name:         "enabled explicitly and invalid interval falls back",
+			body:         "AUTO_RESPAWN=true\nRESPAWN_CHECK_INTERVAL=bad\n",
+			wantRespawn:  true,
+			wantInterval: 15 * time.Second,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error: %v", err)
+			}
+			if got := cfg.AutoRespawn(); got != tc.wantRespawn {
+				t.Errorf("AutoRespawn() = %v, want %v", got, tc.wantRespawn)
+			}
+			if got := cfg.RespawnCheckInterval(); got != tc.wantInterval {
+				t.Errorf("RespawnCheckInterval() = %v, want %v", got, tc.wantInterval)
+			}
+		})
 	}
 }

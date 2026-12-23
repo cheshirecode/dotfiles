@@ -8,6 +8,12 @@ HARNESS_ORDER=opencode agy claude codex gemini
 # Context-token ceiling before cycling a session (ADR-0008).
 RESPAWN_TOKENS=150000
 
+# Automatic background respawn in fleet station ("0", "false", or "off" disables).
+AUTO_RESPAWN=true
+
+# Interval between station context-budget checks (duration like "15s" or integer seconds).
+RESPAWN_CHECK_INTERVAL=15s
+
 # Per-harness startup settle windows (seconds before fallback/fingerprint check).
 HARNESS_OPENCODE_SETTLE=4
 HARNESS_AGY_SETTLE=12

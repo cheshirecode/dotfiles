@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultHarnessOrder is the built-in auto-detection order for agent harnesses.
@@ -17,6 +18,9 @@ var DefaultHarnessOrder = []string{"claude", "opencode", "codex", "gemini", "agy
 
 // DefaultRespawnTokens is the default context-token ceiling before cycling a session.
 const DefaultRespawnTokens = 150000
+
+// DefaultRespawnCheckInterval is how often the station checks peer context budgets.
+const DefaultRespawnCheckInterval = 15 * time.Second
 
 // Config holds parsed fleet configuration entries.
 type Config struct {
@@ -268,4 +272,32 @@ func (c *Config) RespawnTokens() int {
 		return DefaultRespawnTokens
 	}
 	return n
+}
+
+// AutoRespawn returns AUTO_RESPAWN (default true).
+// Values "0", "false", and "off" (case-insensitive) disable it.
+func (c *Config) AutoRespawn() bool {
+	raw := strings.ToLower(strings.TrimSpace(c.Get("AUTO_RESPAWN")))
+	switch raw {
+	case "0", "false", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+// RespawnCheckInterval returns RESPAWN_CHECK_INTERVAL or DefaultRespawnCheckInterval when unset/invalid.
+// Accepts a Go duration string (e.g. "15s", "1m") or an integer number of seconds.
+func (c *Config) RespawnCheckInterval() time.Duration {
+	raw := strings.TrimSpace(c.Get("RESPAWN_CHECK_INTERVAL"))
+	if raw == "" {
+		return DefaultRespawnCheckInterval
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return DefaultRespawnCheckInterval
 }

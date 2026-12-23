@@ -239,6 +239,8 @@ new options:
   --json                Print JSON spawn record
 
 cycle options:
+  --self                Target $HC_TERMINAL_ID (spawn-first, keeps old alive)
+  --keep-old            Spawn replacement without killing the old terminal
   --force               Respawn even when telemetry does not require cycling
   --dry-run             Print planned respawn without touching terminals or state
   --brief FILE          Include structured brief in stateless handoff
@@ -1181,8 +1183,7 @@ func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: telemetry: %v\n", err)
 		return 1
 	}
-	harness := term.Labels["fleet.harness"]
-	res := telemetry.Probe(ctx, deps.Client, term.Address, harness, cfg.RespawnTokens())
+	res := telemetry.ProbeTerminal(ctx, deps.Client, term, cfg.RespawnTokens(), deps.Getenv)
 	if jsonOut {
 		enc := json.NewEncoder(deps.Stdout)
 		_ = enc.Encode(res)
@@ -1208,6 +1209,8 @@ func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 
 type cycleOptions struct {
 	target         string
+	self           bool
+	keepOld        bool
 	force          bool
 	dryRun         bool
 	briefPath      string
@@ -1224,6 +1227,10 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 		case "-h", "--help":
 			opts.help = true
 			return opts, nil
+		case "--self":
+			opts.self = true
+		case "--keep-old":
+			opts.keepOld = true
 		case "--force":
 			opts.force = true
 		case "--dry-run":
@@ -1252,8 +1259,11 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 			opts.target = arg
 		}
 	}
-	if opts.target == "" {
-		return opts, fmt.Errorf("usage: fleet cycle NAME [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+	if opts.target == "" && !opts.self {
+		return opts, fmt.Errorf("usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+	}
+	if opts.target != "" && opts.self {
+		return opts, fmt.Errorf("pass either NAME or --self, not both")
 	}
 	if opts.briefPath != "" && opts.worklogCtxPath != "" {
 		return opts, fmt.Errorf("pass either --brief or --worklog-context, not both")
@@ -1261,11 +1271,21 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 	return opts, nil
 }
 
-func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, deps Deps) string {
+func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, liveChildren []hc.Terminal, unreadMail int, deps Deps) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("Continuing lineage %s", lineageID))
 	if trimmed := strings.TrimSpace(extraBrief); trimmed != "" {
 		parts = append(parts, trimmed)
+	}
+	if len(liveChildren) > 0 {
+		lines := make([]string, 0, len(liveChildren))
+		for _, c := range liveChildren {
+			lines = append(lines, fmt.Sprintf("- %s (%s, state=%s)", dashOr(c.Name), dashOr(c.Address), dashOr(c.State)))
+		}
+		parts = append(parts, "## Live children\n"+strings.Join(lines, "\n"))
+	}
+	if unreadMail > 0 {
+		parts = append(parts, fmt.Sprintf("## Unread mail\n%d unread message(s) for lineage %s (run: fleet mail inbox --lineage %s --unread)", unreadMail, lineageID, lineageID))
 	}
 	if gitDir != "" {
 		if out, _, code, err := deps.ExecCmd(ctx, "git", "-C", gitDir, "status", "--short"); err == nil && code == 0 {
@@ -1282,6 +1302,31 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 	return strings.Join(parts, "\n\n")
 }
 
+func liveChildrenOf(terms []hc.Terminal, parentAddr string) []hc.Terminal {
+	if parentAddr == "" {
+		return nil
+	}
+	var children []hc.Terminal
+	for _, t := range terms {
+		if t.Parent == parentAddr {
+			children = append(children, t)
+		}
+	}
+	return children
+}
+
+func nameCollides(name string, terms []hc.Terminal) bool {
+	if name == "" {
+		return true
+	}
+	for _, t := range terms {
+		if t.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	opts, err := parseCycleArgs(args)
 	if err != nil {
@@ -1289,8 +1334,17 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 	if opts.help {
-		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet cycle NAME [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
 		return 0
+	}
+
+	selfAddr := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	if opts.self {
+		if selfAddr == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: cycle: --self requires HC_TERMINAL_ID to be set")
+			return 2
+		}
+		opts.target = selfAddr
 	}
 
 	var extraBrief string
@@ -1343,6 +1397,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if lane == "" {
 		lane = defaultLane
 	}
+	shortLane := strings.TrimPrefix(lane, "fleet-")
 	lineageID := term.Labels["fleet.lineage"]
 	if lineageID == "" {
 		lineageID = repName
@@ -1351,7 +1406,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if n, err := strconv.Atoi(term.Labels["fleet.gen"]); err == nil && n >= 0 {
 		gen = n
 	}
-	harness := agent.NormalizeHarness(term.Labels["fleet.harness"])
+	harness := telemetry.InferHarness(term)
 	model := term.Labels["fleet.model"]
 	wtPath := term.Labels["fleet.worktree"]
 	space := term.Labels["herdr.space"]
@@ -1360,7 +1415,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		cwd = wtPath
 	}
 
-	probeRes := telemetry.Probe(ctx, deps.Client, oldAddr, harness, cfg.RespawnTokens())
+	probeRes := telemetry.ProbeTerminal(ctx, deps.Client, term, cfg.RespawnTokens(), deps.Getenv)
 	if !opts.force && !probeRes.NeedsCycle {
 		tok := "unknown"
 		if probeRes.HasTokens {
@@ -1382,16 +1437,34 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		reason = "forced"
 	}
 
+	stateDir := config.StateDir(deps.Getenv)
+	unreadMail := 0
+	if msgs, err := mail.Inbox(stateDir, lineageID, true); err == nil {
+		unreadMail = len(msgs)
+	}
+
+	var dryRunChildren []hc.Terminal
+	if opts.dryRun {
+		if list, listErr := deps.Client.List(ctx, false); listErr == nil {
+			dryRunChildren = liveChildrenOf(list, oldAddr)
+			keepOld := opts.keepOld || oldAddr == selfAddr || len(dryRunChildren) > 0
+			if keepOld && (repName == "" || nameCollides(repName, list)) {
+				repName = nextName(gen, shortLane, list)
+			}
+		}
+	}
+
 	gitDir := cwd
 	if gitDir == "" {
 		gitDir = wtPath
 	}
-	handoffBody := buildCycleBrief(ctx, lineageID, extraBrief, gitDir, deps)
+	handoffBody := buildCycleBrief(ctx, lineageID, extraBrief, gitDir, dryRunChildren, unreadMail, deps)
 
 	type cycleRecord struct {
 		DryRun     bool             `json:"dry_run,omitempty"`
 		OldAddress string           `json:"old_address"`
 		NewAddress string           `json:"new_address,omitempty"`
+		OldKept    bool             `json:"old_kept,omitempty"`
 		Name       string           `json:"name"`
 		Lane       string           `json:"lane"`
 		Lineage    string           `json:"lineage"`
@@ -1409,9 +1482,11 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if opts.dryRun {
+		keepOld := opts.keepOld || oldAddr == selfAddr || len(dryRunChildren) > 0
 		rec := cycleRecord{
 			DryRun:     true,
 			OldAddress: oldAddr,
+			OldKept:    keepOld,
 			Name:       repName,
 			Lane:       lane,
 			Lineage:    lineageID,
@@ -1431,9 +1506,13 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 			_ = enc.Encode(rec)
 			return 0
 		}
+		keptNote := ""
+		if keepOld {
+			keptNote = " old_kept=true"
+		}
 		_, _ = fmt.Fprintf(
 			deps.Stdout,
-			"[dry-run] would cycle %s (%s) lineage=%s gen=%d lane=%s harness=%s model=%s reason=%s cwd=%s\n",
+			"[dry-run] would cycle %s (%s) lineage=%s gen=%d lane=%s harness=%s model=%s reason=%s cwd=%s%s\n",
 			repName,
 			oldAddr,
 			lineageID,
@@ -1443,11 +1522,11 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 			dashOr(model),
 			reason,
 			dashOr(cwd),
+			keptNote,
 		)
 		return 0
 	}
 
-	stateDir := config.StateDir(deps.Getenv)
 	unlock, err := lineage.Lock(stateDir, lineageID)
 	if err != nil {
 		if errors.Is(err, lineage.ErrLocked) {
@@ -1464,8 +1543,12 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
 		return 1
 	}
+	retired, _ := lineage.RetiredAddresses(stateDir, lineageID)
 	for _, t := range liveTerms {
 		if t.Address == oldAddr || (t.Address == "" && t.Name == repName) {
+			continue
+		}
+		if t.Address != "" && retired[t.Address] {
 			continue
 		}
 		otherLin := t.Labels["fleet.lineage"]
@@ -1486,6 +1569,16 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	liveChildren := liveChildrenOf(liveTerms, oldAddr)
+	hasLiveChildren := len(liveChildren) > 0
+	keepOld := opts.keepOld || (selfAddr != "" && oldAddr == selfAddr) || hasLiveChildren
+	spawnFirst := keepOld || gen == 0
+
+	if spawnFirst && (repName == "" || nameCollides(repName, liveTerms)) {
+		repName = nextName(gen, shortLane, liveTerms)
+	}
+	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
+
 	if wtPath != "" {
 		attached, err := deps.WorktreeAttach(ctx, wtPath)
 		if err != nil {
@@ -1498,13 +1591,15 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
-	if err := deps.Client.Kill(ctx, oldAddr); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
-		return 1
-	}
-	if err := deps.Client.Remove(ctx, oldAddr); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
-		return 1
+	if !spawnFirst {
+		if err := deps.Client.Kill(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
+			return 1
+		}
+		if err := deps.Client.Remove(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
+			return 1
+		}
 	}
 
 	labels := []string{
@@ -1569,10 +1664,22 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 
+	if spawnFirst && !keepOld {
+		if err := deps.Client.Kill(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
+			return 1
+		}
+		if err := deps.Client.Remove(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
+			return 1
+		}
+	}
+
 	if opts.jsonOut {
 		rec := cycleRecord{
 			OldAddress: oldAddr,
 			NewAddress: newTerm.Address,
+			OldKept:    keepOld,
 			Name:       repName,
 			Lane:       lane,
 			Lineage:    lineageID,
@@ -1592,14 +1699,19 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 0
 	}
 
+	keptSuffix := ""
+	if keepOld {
+		keptSuffix = ", old kept"
+	}
 	_, _ = fmt.Fprintf(
 		deps.Stdout,
-		"cycled %s (%s -> %s, gen %d, lineage %s)\n",
+		"cycled %s (%s -> %s, gen %d, lineage %s%s)\n",
 		repName,
 		oldAddr,
 		newTerm.Address,
 		gen,
 		lineageID,
+		keptSuffix,
 	)
 	return 0
 }
@@ -1807,6 +1919,32 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return proc.Signal(syscall.Signal(0)) == nil
+}
+
+func isStationPID(ctx context.Context, sockPath string, pid int) bool {
+	if !pidAlive(pid) {
+		return false
+	}
+	client := station.NewClient(sockPath)
+	if h, err := client.Health(ctx); err == nil && h.OK && h.PID == pid {
+		return true
+	}
+	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	if err == nil && strings.Contains(string(cmdline), "station") {
+		return true
+	}
+	return false
+}
+
 func cmdStation(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|status [--json]")
@@ -1831,12 +1969,24 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 
 	switch sub {
 	case "serve":
+		cfg, err := config.Load(config.ConfigFile(deps.Getenv))
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station serve: %v\n", err)
+			return 1
+		}
 		srvCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		srv := station.NewServer(station.ServerConfig{
 			HC:         deps.Client,
 			StateDir:   stateDir,
 			SocketPath: sockPath,
+			Options: station.ServerOptions{
+				AutoRespawn:    cfg.AutoRespawn(),
+				RespawnTokens:  cfg.RespawnTokens(),
+				BudgetInterval: cfg.RespawnCheckInterval(),
+				Getenv:         deps.Getenv,
+				StateDir:       stateDir,
+			},
 		})
 		if err := srv.Serve(srvCtx); err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station serve: %v\n", err)
@@ -1896,18 +2046,32 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		return 1
 
 	case "stop":
+		_, pidStatErr := os.Stat(pidPath)
+		_, sockStatErr := os.Stat(sockPath)
+		if errors.Is(pidStatErr, os.ErrNotExist) && errors.Is(sockStatErr, os.ErrNotExist) {
+			if jsonOut {
+				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true, "already_stopped": true})
+			} else {
+				_, _ = fmt.Fprintln(deps.Stdout, "station: already stopped")
+			}
+			return 0
+		}
 		data, err := os.ReadFile(pidPath)
 		if err == nil {
 			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pid > 0 {
-				if proc, findErr := os.FindProcess(pid); findErr == nil {
-					_ = proc.Signal(syscall.SIGTERM)
-					deadline := time.Now().Add(2 * time.Second)
-					for time.Now().Before(deadline) {
-						if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
-							break
+				if isStationPID(ctx, sockPath, pid) {
+					if proc, findErr := os.FindProcess(pid); findErr == nil {
+						_ = proc.Signal(syscall.SIGTERM)
+						deadline := time.Now().Add(2 * time.Second)
+						for time.Now().Before(deadline) {
+							if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+								break
+							}
+							deps.Sleep(50 * time.Millisecond)
 						}
-						deps.Sleep(50 * time.Millisecond)
 					}
+				} else if pidAlive(pid) {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: station stop: pid %d does not appear to be a station process; skipping signal\n", pid)
 				}
 			}
 		}

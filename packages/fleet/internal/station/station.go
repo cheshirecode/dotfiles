@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/telemetry"
 )
 
 const (
@@ -30,13 +32,23 @@ const (
 	// DefaultFlushInterval is how often the station retries queued mail deliveries.
 	DefaultFlushInterval = 2 * time.Second
 
+	// DefaultBudgetInterval is how often the station checks peer context budgets.
+	DefaultBudgetInterval = 15 * time.Second
+
+	// DefaultCycleCooldown prevents retry loops when auto-cycling fails or is still settling.
+	DefaultCycleCooldown = 60 * time.Second
+
 	socketFilename = "station.sock"
 	pidFilename    = "station.pid"
+	lockFilename   = "station.lock"
 	dirName        = "herdr-fleet"
 )
 
 // ErrUnavailable indicates the station Unix-socket daemon is not running or unreachable.
 var ErrUnavailable = errors.New("station daemon unavailable")
+
+// ErrAlreadyRunning indicates another station daemon already holds station.lock.
+var ErrAlreadyRunning = errors.New("station daemon already running")
 
 // Peer describes a live terminal indexed by the station discovery directory.
 type Peer struct {
@@ -63,6 +75,15 @@ type HealthResponse struct {
 // PeersResponse is returned by GET /peers.
 type PeersResponse struct {
 	Peers []Peer `json:"peers"`
+}
+
+// BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
+type BudgetSnapshot struct {
+	Address   string           `json:"address"`
+	Name      string           `json:"name"`
+	Lineage   string           `json:"lineage,omitempty"`
+	Status    string           `json:"status,omitempty"`
+	Telemetry telemetry.Result `json:"telemetry"`
 }
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
@@ -304,22 +325,43 @@ func FormatNotice(msg mail.Message) string {
 	return fmt.Sprintf("[mail from %s id=%s] %s", from, msg.ID, msg.Body)
 }
 
+// ServerOptions configures optional background budget monitoring and auto-respawn.
+type ServerOptions struct {
+	AutoRespawn    bool
+	RespawnTokens  int
+	BudgetInterval time.Duration
+	Getenv         func(string) string
+	CycleFunc      func(ctx context.Context, addr string) error
+	StateDir       string
+}
+
 // ServerConfig configures a station Server.
 type ServerConfig struct {
 	HC            *hc.Client
 	StateDir      string
 	SocketPath    string
 	FlushInterval time.Duration
+	Options       ServerOptions
 }
 
 // Server is the dumb HTTP-over-Unix-socket station daemon.
 type Server struct {
-	hc            *hc.Client
-	stateDir      string
-	socketPath    string
-	flushInterval time.Duration
-	mux           *http.ServeMux
-	mu            sync.Mutex
+	hc             *hc.Client
+	stateDir       string
+	socketPath     string
+	flushInterval  time.Duration
+	autoRespawn    bool
+	respawnTokens  int
+	budgetInterval time.Duration
+	getenv         func(string) string
+	cycleFunc      func(ctx context.Context, addr string) error
+	cycleCooldown  time.Duration
+	mux            *http.ServeMux
+	mu             sync.Mutex
+	budgetMu       sync.Mutex
+	cycleInFlight  map[string]bool
+	lastCycleAt    map[string]time.Time
+	warnedPeers    map[string]bool
 }
 
 // NewServer constructs a station Server.
@@ -328,15 +370,52 @@ func NewServer(cfg ServerConfig) *Server {
 	if interval <= 0 {
 		interval = DefaultFlushInterval
 	}
+	budgetInterval := cfg.Options.BudgetInterval
+	if budgetInterval <= 0 {
+		budgetInterval = DefaultBudgetInterval
+	}
+	stateDir := cfg.StateDir
+	if cfg.Options.StateDir != "" {
+		stateDir = cfg.Options.StateDir
+	}
+	getenv := cfg.Options.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	cycleFunc := cfg.Options.CycleFunc
+	if cycleFunc == nil {
+		cycleFunc = defaultCycleFunc
+	}
 	s := &Server{
-		hc:            cfg.HC,
-		stateDir:      cfg.StateDir,
-		socketPath:    cfg.SocketPath,
-		flushInterval: interval,
-		mux:           http.NewServeMux(),
+		hc:             cfg.HC,
+		stateDir:       stateDir,
+		socketPath:     cfg.SocketPath,
+		flushInterval:  interval,
+		autoRespawn:    cfg.Options.AutoRespawn,
+		respawnTokens:  cfg.Options.RespawnTokens,
+		budgetInterval: budgetInterval,
+		getenv:         getenv,
+		cycleFunc:      cycleFunc,
+		cycleCooldown:  DefaultCycleCooldown,
+		mux:            http.NewServeMux(),
+		cycleInFlight:  map[string]bool{},
+		lastCycleAt:    map[string]time.Time{},
+		warnedPeers:    map[string]bool{},
 	}
 	s.routes()
 	return s
+}
+
+func defaultCycleFunc(ctx context.Context, addr string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("station: locate executable for cycle: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "cycle", addr, "--json")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("station: auto-cycle %s: %w (%s)", addr, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // Handler returns the HTTP handler backing the station server.
@@ -347,13 +426,30 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /peers", s.handlePeers)
+	s.mux.HandleFunc("GET /budgets", s.handleBudgets)
 	s.mux.HandleFunc("POST /mail/send", s.handleMailSend)
 	s.mux.HandleFunc("GET /mail/inbox", s.handleMailInbox)
 	s.mux.HandleFunc("POST /mail/ack", s.handleMailAck)
 }
 
-// Serve creates the Unix socket, starts the background mail flush loop, and
-// serves HTTP requests until ctx is canceled.
+func acquireLock(dir string) (*os.File, error) {
+	lockPath := filepath.Join(dir, lockFilename)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("station: open lock %s: %w", lockPath, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, fmt.Errorf("station: lock %s: %w", lockPath, ErrAlreadyRunning)
+		}
+		return nil, fmt.Errorf("station: flock %s: %w", lockPath, err)
+	}
+	return f, nil
+}
+
+// Serve creates the Unix socket, starts the background mail flush loop (and
+// optional budget auto-respawn loop), and serves HTTP requests until ctx is canceled.
 func (s *Server) Serve(ctx context.Context) error {
 	if strings.TrimSpace(s.socketPath) == "" {
 		return errors.New("station: empty socket path")
@@ -362,6 +458,15 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("station: create runtime dir %s: %w", dir, err)
 	}
+	lockFile, err := acquireLock(dir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}()
+
 	if err := os.Remove(s.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("station: remove stale socket %s: %w", s.socketPath, err)
 	}
@@ -401,6 +506,23 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}()
 
+	if s.autoRespawn {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(s.budgetInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_ = s.CheckBudgets(ctx)
+				}
+			}
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -420,6 +542,138 @@ func (s *Server) Serve(ctx context.Context) error {
 		wg.Wait()
 		return err
 	}
+}
+
+func isFleetPeer(term hc.Terminal) bool {
+	if strings.HasPrefix(term.Name, "fl") && len(term.Name) > 2 && term.Name[2] >= '0' && term.Name[2] <= '9' {
+		return true
+	}
+	return term.Labels["fleet"] == "1" || term.Labels["fleet.lineage"] != ""
+}
+
+func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
+	if s.hc == nil {
+		return nil, errors.New("station: nil hc client")
+	}
+	terms, err := s.hc.List(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("station: list terminals: %w", err)
+	}
+	snaps := make([]BudgetSnapshot, 0, len(terms))
+	for _, t := range terms {
+		detail := t
+		if full, _, err := s.hc.Get(ctx, t.Address); err == nil {
+			detail = full
+		}
+		if detail.Labels == nil {
+			detail.Labels = map[string]string{}
+		}
+		if !isFleetPeer(detail) {
+			continue
+		}
+		status := detail.Labels["status"]
+		if status == "" {
+			status = detail.Labels["fleet.status"]
+		}
+		res := telemetry.ProbeTerminal(ctx, s.hc, detail, s.respawnTokens, s.getenv)
+		snaps = append(snaps, BudgetSnapshot{
+			Address:   detail.Address,
+			Name:      detail.Name,
+			Lineage:   detail.Labels["fleet.lineage"],
+			Status:    status,
+			Telemetry: res,
+		})
+	}
+	return snaps, nil
+}
+
+// CheckBudgets probes live fleet peers and triggers auto-respawn for idle
+// over-budget peers, or sends a single non-repeating warning mail to working
+// over-budget peers.
+func (s *Server) CheckBudgets(ctx context.Context) error {
+	if s.hc == nil {
+		return nil
+	}
+	snaps, err := s.collectBudgets(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	retiredCache := map[string]map[string]bool{}
+	for _, snap := range snaps {
+		if !snap.Telemetry.NeedsCycle || snap.Address == "" {
+			continue
+		}
+		if s.stateDir != "" && snap.Lineage != "" {
+			retired, cached := retiredCache[snap.Lineage]
+			if !cached {
+				if r, err := lineage.RetiredAddresses(s.stateDir, snap.Lineage); err == nil {
+					retired = r
+				}
+				retiredCache[snap.Lineage] = retired
+			}
+			if retired[snap.Address] {
+				continue
+			}
+		}
+		if strings.EqualFold(snap.Status, "working") {
+			s.warnOverBudget(snap)
+			continue
+		}
+		s.tryAutoCycle(ctx, snap.Address, now)
+	}
+	return nil
+}
+
+func (s *Server) warnOverBudget(snap BudgetSnapshot) {
+	key := snap.Lineage
+	if key == "" {
+		key = snap.Name
+	}
+	if key == "" {
+		key = snap.Address
+	}
+	s.budgetMu.Lock()
+	if s.warnedPeers[key] {
+		s.budgetMu.Unlock()
+		return
+	}
+	s.warnedPeers[key] = true
+	s.budgetMu.Unlock()
+
+	body := fmt.Sprintf(
+		"context budget exceeded (%d/%d tokens); auto-respawn will trigger when idle",
+		snap.Telemetry.Tokens,
+		snap.Telemetry.Threshold,
+	)
+	_, _ = mail.Append(s.stateDir, key, mail.Message{
+		From: "station",
+		To:   key,
+		Body: body,
+	})
+}
+
+func (s *Server) tryAutoCycle(ctx context.Context, addr string, now time.Time) {
+	s.budgetMu.Lock()
+	if s.cycleInFlight[addr] {
+		s.budgetMu.Unlock()
+		return
+	}
+	if last, ok := s.lastCycleAt[addr]; ok && now.Sub(last) < s.cycleCooldown {
+		s.budgetMu.Unlock()
+		return
+	}
+	s.cycleInFlight[addr] = true
+	s.lastCycleAt[addr] = now
+	s.budgetMu.Unlock()
+
+	defer func() {
+		s.budgetMu.Lock()
+		delete(s.cycleInFlight, addr)
+		s.budgetMu.Unlock()
+	}()
+
+	_ = s.cycleFunc(ctx, addr)
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
@@ -495,6 +749,19 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 		Query:  q.Get("query"),
 	})
 	writeJSON(w, http.StatusOK, PeersResponse{Peers: filtered})
+}
+
+func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request) {
+	if s.hc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hc client not configured"})
+		return
+	}
+	snaps, err := s.collectBudgets(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, snaps)
 }
 
 func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +947,18 @@ func (c *Client) Peers(ctx context.Context, opts PeersOptions) ([]Peer, error) {
 		return []Peer{}, nil
 	}
 	return resp.Peers, nil
+}
+
+// Budgets queries GET /budgets.
+func (c *Client) Budgets(ctx context.Context) ([]BudgetSnapshot, error) {
+	var snaps []BudgetSnapshot
+	if err := c.doJSON(ctx, http.MethodGet, "/budgets", nil, &snaps); err != nil {
+		return nil, err
+	}
+	if snaps == nil {
+		return []BudgetSnapshot{}, nil
+	}
+	return snaps, nil
 }
 
 // SendMail posts to POST /mail/send.

@@ -115,6 +115,22 @@ func ReadHistory(stateDir, lineageID string) ([]CycleEntry, error) {
 	return entries, nil
 }
 
+// RetiredAddresses returns the set of non-empty OldAddress values recorded in
+// lineageID's cycle history. A missing history file returns an empty map.
+func RetiredAddresses(stateDir, lineageID string) (map[string]bool, error) {
+	entries, err := ReadHistory(stateDir, lineageID)
+	if err != nil {
+		return nil, err
+	}
+	retired := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if addr := strings.TrimSpace(entry.OldAddress); addr != "" {
+			retired[addr] = true
+		}
+	}
+	return retired, nil
+}
+
 // RecordCycle appends entry to <stateDir>/lineage/<id>.json atomically via
 // write-temp-and-rename.
 func RecordCycle(stateDir, lineageID string, entry CycleEntry) error {

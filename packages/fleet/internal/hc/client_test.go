@@ -115,3 +115,77 @@ func TestClient_ListEmptySliceNotNil(t *testing.T) {
 		t.Fatalf("got args %v, want %v", fr.calls[0].args, want)
 	}
 }
+
+func TestStatus_UnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		payload   string
+		wantAgent string
+		wantSt    *Status
+		wantErr   bool
+	}{
+		{
+			name:      "hc ls string status and agent field",
+			payload:   `{"address":"t1","status":"working","agent":"antigravity"}`,
+			wantAgent: "antigravity",
+			wantSt:    &Status{State: "working"},
+		},
+		{
+			name:    "hc get object status",
+			payload: `{"address":"t2","status":{"app":"antigravity","state":"working","title":"running tests"}}`,
+			wantSt:  &Status{App: "antigravity", State: "working", Title: "running tests"},
+		},
+		{
+			name:    "null status",
+			payload: `{"address":"t3","status":null}`,
+			wantSt:  nil,
+		},
+		{
+			name:    "invalid status type returns error",
+			payload: `{"address":"t4","status":123}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fr := &fakeRunner{
+				reply: func(args []string) ([]byte, []byte, int, error) {
+					if args[0] == "ls" {
+						return []byte(`{"terminals":[` + tc.payload + `]}`), nil, 0, nil
+					}
+					return []byte(tc.payload), nil, 0, nil
+				},
+			}
+			terms, err := New(fr).List(context.Background(), false)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for payload %s", tc.payload)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("List() unexpected error: %v", err)
+			}
+			if len(terms) != 1 {
+				t.Fatalf("got %d terminals, want 1", len(terms))
+			}
+			if terms[0].Agent != tc.wantAgent {
+				t.Errorf("Agent = %q, want %q", terms[0].Agent, tc.wantAgent)
+			}
+			if !reflect.DeepEqual(terms[0].Status, tc.wantSt) {
+				t.Errorf("Status = %+v, want %+v", terms[0].Status, tc.wantSt)
+			}
+
+			got, _, err := New(fr).Get(context.Background(), "t1")
+			if err != nil {
+				t.Fatalf("Get() unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got.Status, tc.wantSt) {
+				t.Errorf("Get() Status = %+v, want %+v", got.Status, tc.wantSt)
+			}
+		})
+	}
+}

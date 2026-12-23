@@ -52,6 +52,49 @@ type FirstMessage struct {
 	Reason string `json:"reason"`
 }
 
+// Foreground describes the foreground process running in a terminal.
+type Foreground struct {
+	Name string   `json:"name"`
+	PID  int      `json:"pid"`
+	Argv []string `json:"argv"`
+	Cwd  string   `json:"cwd"`
+}
+
+// Status describes the terminal status metadata reported by hc.
+// `hc ls --json` emits a string (e.g. "working"), while `hc get --json`
+// emits an object ({"app":..., "state":..., "title":...}).
+type Status struct {
+	App   string `json:"app"`
+	State string `json:"state"`
+	Title string `json:"title"`
+}
+
+// UnmarshalJSON accepts null, a JSON string (mapped to State), or a JSON object.
+func (s *Status) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var state string
+		if err := json.Unmarshal(trimmed, &state); err != nil {
+			return fmt.Errorf("parse status string: %w", err)
+		}
+		s.State = state
+		return nil
+	}
+	if trimmed[0] == '{' {
+		type statusAlias Status
+		var obj statusAlias
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return fmt.Errorf("parse status object: %w", err)
+		}
+		*s = Status(obj)
+		return nil
+	}
+	return fmt.Errorf("status: expected string, object, or null, got %s", string(trimmed))
+}
+
 // Terminal represents a single terminal returned by `hc ls` or `hc get`.
 type Terminal struct {
 	Address      string            `json:"address"`
@@ -60,6 +103,11 @@ type Terminal struct {
 	Parent       string            `json:"parent"`
 	Cwd          string            `json:"cwd"`
 	Template     string            `json:"template"`
+	Agent        string            `json:"agent,omitempty"`
+	CreatedMS    int64             `json:"created_ms"`
+	PID          int               `json:"pid"`
+	Foreground   *Foreground       `json:"foreground"`
+	Status       *Status           `json:"status"`
 	Labels       map[string]string `json:"labels"`
 	FirstMessage *FirstMessage     `json:"first_message"`
 }

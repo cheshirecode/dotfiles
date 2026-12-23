@@ -12,14 +12,16 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 )
 
 type fakeRunner struct {
-	mu      sync.Mutex
-	terms   []hc.Terminal
-	sent    [][2]string
-	sendErr error
+	mu       sync.Mutex
+	terms    []hc.Terminal
+	sent     [][2]string
+	readByID map[string]string
+	sendErr  error
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
@@ -41,6 +43,13 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, [
 			}
 		}
 		return nil, []byte("not found"), 1, nil
+	case "read":
+		if f.readByID != nil && len(args) > 1 {
+			if body, ok := f.readByID[args[1]]; ok {
+				return []byte(body), nil, 0, nil
+			}
+		}
+		return []byte(""), nil, 0, nil
 	case "send":
 		if f.sendErr != nil {
 			return nil, []byte(f.sendErr.Error()), 1, nil
@@ -383,5 +392,252 @@ func TestClient_Unavailable(t *testing.T) {
 	_, err := client.Health(context.Background())
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Health() err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestServe_FlockPreventsDualDaemon(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "station.sock")
+	stateDir := filepath.Join(dir, "state")
+
+	srv1 := NewServer(ServerConfig{
+		StateDir:   stateDir,
+		SocketPath: sockPath,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- srv1.Serve(ctx)
+	}()
+
+	client := NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	srv2 := NewServer(ServerConfig{
+		StateDir:   stateDir,
+		SocketPath: sockPath,
+	})
+	err := srv2.Serve(ctx)
+	if !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("second Serve() err = %v, want ErrAlreadyRunning", err)
+	}
+
+	// First server must remain healthy and its socket intact.
+	if h, err := client.Health(ctx); err != nil || !h.OK {
+		t.Fatalf("first server unhealthy after rejected second serve: h=%+v err=%v", h, err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("first Serve() error: %v", err)
+	}
+}
+
+func TestCheckBudgets_AndBudgetsEndpoint(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "station.sock")
+	stateDir := filepath.Join(dir, "state")
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tIdleOver",
+				Name:    "fl1-coder-1",
+				State:   "live",
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-idle",
+					"fleet.harness": "opencode",
+					"status":        "idle",
+				},
+			},
+			{
+				Address: "tWorkOver",
+				Name:    "fl1-rev-1",
+				State:   "live",
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-work",
+					"fleet.harness": "opencode",
+					"status":        "working",
+				},
+			},
+			{
+				Address: "tOK",
+				Name:    "fl1-mech-1",
+				State:   "live",
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-ok",
+					"fleet.harness": "opencode",
+					"status":        "idle",
+				},
+			},
+		},
+		readByID: map[string]string{
+			"tIdleOver": "165.0K (16%)",
+			"tWorkOver": "180.0K (18%)",
+			"tOK":       "20.0K (2%)",
+		},
+	}
+
+	var mu sync.Mutex
+	var cycled []string
+	srv := NewServer(ServerConfig{
+		HC:            hc.New(runner),
+		StateDir:      stateDir,
+		SocketPath:    sockPath,
+		FlushInterval: 500 * time.Millisecond,
+		Options: ServerOptions{
+			AutoRespawn:    true,
+			RespawnTokens:  150000,
+			BudgetInterval: 500 * time.Millisecond,
+			StateDir:       stateDir,
+			CycleFunc: func(_ context.Context, addr string) error {
+				mu.Lock()
+				cycled = append(cycled, addr)
+				mu.Unlock()
+				return nil
+			},
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Serve(ctx)
+	}()
+
+	client := NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Verify GET /budgets returns live fleet snapshots.
+	snaps, err := client.Budgets(ctx)
+	if err != nil {
+		t.Fatalf("Budgets() error: %v", err)
+	}
+	if len(snaps) != 3 {
+		t.Fatalf("Budgets() len = %d, want 3", len(snaps))
+	}
+
+	// First check: cycles tIdleOver once, warns tWorkOver once, leaves tOK alone.
+	if err := srv.CheckBudgets(ctx); err != nil {
+		t.Fatalf("CheckBudgets() #1 error: %v", err)
+	}
+	// Second check immediately: respects cooldown for tIdleOver and does not duplicate warning for tWorkOver.
+	if err := srv.CheckBudgets(ctx); err != nil {
+		t.Fatalf("CheckBudgets() #2 error: %v", err)
+	}
+
+	mu.Lock()
+	gotCycled := append([]string(nil), cycled...)
+	mu.Unlock()
+	if !reflect.DeepEqual(gotCycled, []string{"tIdleOver"}) {
+		t.Fatalf("cycled = %v, want [tIdleOver]", gotCycled)
+	}
+
+	msgs, err := mail.Inbox(stateDir, "lin-work", true)
+	if err != nil {
+		t.Fatalf("Inbox(lin-work) error: %v", err)
+	}
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Body, "180000/150000") {
+		t.Fatalf("lin-work warning mail = %+v, want 1 message citing 180000/150000", msgs)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve() error: %v", err)
+	}
+}
+
+func TestCheckBudgets_SkipsRetiredPredecessor(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+
+	if err := lineage.RecordCycle(stateDir, "lin-orch", lineage.CycleEntry{
+		OldAddress: "tRetired",
+		NewAddress: "tActive",
+		Reason:     "threshold",
+		Timestamp:  "2026-12-23T14:00:00Z",
+	}); err != nil {
+		t.Fatalf("RecordCycle error: %v", err)
+	}
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tRetired",
+				Name:    "fl0-orch-1",
+				State:   "live",
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-orch",
+					"fleet.harness": "opencode",
+					"status":        "idle",
+				},
+			},
+			{
+				Address: "tActive",
+				Name:    "fl0-orch-2",
+				State:   "live",
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-orch",
+					"fleet.harness": "opencode",
+					"status":        "idle",
+				},
+			},
+		},
+		readByID: map[string]string{
+			"tRetired": "190.0K (19%)",
+			"tActive":  "160.0K (16%)",
+		},
+	}
+
+	var mu sync.Mutex
+	var cycled []string
+	srv := NewServer(ServerConfig{
+		HC:         hc.New(runner),
+		StateDir:   stateDir,
+		SocketPath: filepath.Join(dir, "station.sock"),
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			StateDir:      stateDir,
+			CycleFunc: func(_ context.Context, addr string) error {
+				mu.Lock()
+				cycled = append(cycled, addr)
+				mu.Unlock()
+				return nil
+			},
+		},
+	})
+
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets() error: %v", err)
+	}
+	mu.Lock()
+	got := append([]string(nil), cycled...)
+	mu.Unlock()
+	if !reflect.DeepEqual(got, []string{"tActive"}) {
+		t.Fatalf("cycled = %v, want [tActive] (tRetired must be skipped)", got)
 	}
 }

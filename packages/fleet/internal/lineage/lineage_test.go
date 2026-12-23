@@ -141,3 +141,36 @@ func TestRecordCycle_AppendsAtomically(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredAddresses(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+
+	// Missing history returns empty map, no error.
+	missing, err := RetiredAddresses(stateDir, "lin-absent")
+	if err != nil {
+		t.Fatalf("RetiredAddresses(absent) error: %v", err)
+	}
+	if len(missing) != 0 {
+		t.Fatalf("RetiredAddresses(absent) = %v, want empty map", missing)
+	}
+
+	// Recorded entries return all non-empty OldAddress values.
+	for _, entry := range []CycleEntry{
+		{OldAddress: "t1", NewAddress: "t2", Reason: "threshold"},
+		{OldAddress: "  ", NewAddress: "t3", Reason: "forced"},
+		{OldAddress: "t2", NewAddress: "t4", Reason: "threshold"},
+	} {
+		if err := RecordCycle(stateDir, "lin-ret", entry); err != nil {
+			t.Fatalf("RecordCycle(%+v) error: %v", entry, err)
+		}
+	}
+
+	got, err := RetiredAddresses(stateDir, "lin-ret")
+	if err != nil {
+		t.Fatalf("RetiredAddresses(lin-ret) error: %v", err)
+	}
+	if len(got) != 2 || !got["t1"] || !got["t2"] {
+		t.Fatalf("RetiredAddresses(lin-ret) = %v, want {t1:true, t2:true}", got)
+	}
+}

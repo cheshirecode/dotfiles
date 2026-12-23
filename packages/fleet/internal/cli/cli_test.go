@@ -16,6 +16,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
+	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
@@ -996,5 +997,194 @@ func TestWhoAndDiscoverCLI_WithLiveStation(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("station serve error: %v", err)
+	}
+}
+
+func TestCycle_SelfAndLiveChildrenSpawnFirst(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	envMap := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(tmp, "cfg"),
+		"XDG_STATE_HOME":  stateDir,
+		"HC_TERMINAL_ID":  "tOrch",
+	}
+
+	// Queue unread mail for the orchestrator lineage.
+	if _, err := mail.Append(filepath.Join(stateDir, "herdr-fleet"), "lin-orch", mail.Message{
+		From: "lin-child",
+		To:   "lin-orch",
+		Body: "status update",
+	}); err != nil {
+		t.Fatalf("append mail: %v", err)
+	}
+
+	mock := newMockHC()
+	mock.lsJSON = `{"terminals":[` +
+		`{"address":"tOrch","name":"fl0-orch-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}},` +
+		`{"address":"tChild","name":"fl1-coder-1","parent":"tOrch","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-child"}}` +
+		`]}`
+	mock.getByID["tOrch"] = `{"address":"tOrch","name":"fl0-orch-1","state":"live","cwd":"/repo","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
+	mock.getByID["tNew"] = `{"address":"tNew","name":"fl0-orchestrator-1","state":"live","first_message":{"sent":true}}`
+	mock.readByID["tOrch"] = "160.0K (16%)"
+	mock.runJSON = `{"address":"tNew","name":"fl0-orchestrator-1","state":"live"}`
+
+	deps, stdout, stderr := testDeps(mock, envMap, map[string]bool{})
+	rc := Run(context.Background(), []string{"cycle", "--self", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("cycle --self rc = %d, stderr=%s", rc, stderr.String())
+	}
+
+	var rec struct {
+		OldAddress string `json:"old_address"`
+		NewAddress string `json:"new_address"`
+		OldKept    bool   `json:"old_kept"`
+		Name       string `json:"name"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &rec); err != nil {
+		t.Fatalf("decode cycle json: %v (raw=%s)", err, stdout.String())
+	}
+	if !rec.OldKept {
+		t.Fatalf("expected old_kept=true, got %+v", rec)
+	}
+	if rec.OldAddress != "tOrch" || rec.NewAddress != "tNew" {
+		t.Fatalf("unexpected addresses: %+v", rec)
+	}
+	if rec.Name == "fl0-orch-1" || !strings.HasPrefix(rec.Name, "fl0-") {
+		t.Fatalf("expected fresh fl0-* name when keeping old, got %q", rec.Name)
+	}
+	if mock.countCmd("kill") != 0 || mock.countCmd("rm") != 0 {
+		t.Fatalf("expected no kill/rm in --self/live-children mode, calls=%v", mock.calls)
+	}
+	runCall := mock.findCall("run")
+	if runCall == nil {
+		t.Fatalf("expected hc run call")
+	}
+	taskArg := runCall[len(runCall)-1]
+	if !strings.Contains(taskArg, "fl1-coder-1") || !strings.Contains(taskArg, "tChild") {
+		t.Fatalf("expected live child in cycle brief, got: %s", taskArg)
+	}
+	if !strings.Contains(taskArg, "1 unread message") {
+		t.Fatalf("expected unread mail count in cycle brief, got: %s", taskArg)
+	}
+}
+
+func TestStationStop_AlreadyStoppedAndRecycledPID(t *testing.T) {
+	t.Parallel()
+	// 1. Neither pid nor sock exists -> "already stopped".
+	rtAbsent := t.TempDir()
+	mock := newMockHC()
+	deps, out, _ := testDeps(mock, map[string]string{"XDG_RUNTIME_DIR": rtAbsent}, map[string]bool{})
+	if rc := Run(context.Background(), []string{"station", "stop"}, deps); rc != 0 {
+		t.Fatalf("station stop absent rc = %d, want 0", rc)
+	}
+	if !strings.Contains(out.String(), "already stopped") {
+		t.Fatalf("station stop absent stdout = %q, want 'already stopped'", out.String())
+	}
+
+	// 2. Recycled PID (non-station process) must NOT be signalled.
+	rtRecycled := t.TempDir()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	pidPath := filepath.Join(rtRecycled, "herdr-fleet", "station.pid")
+	if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(pidPath, []byte(stringInt(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatalf("write pid: %v", err)
+	}
+
+	deps2, _, errBuf2 := testDeps(mock, map[string]string{"XDG_RUNTIME_DIR": rtRecycled}, map[string]bool{})
+	if rc := Run(context.Background(), []string{"station", "stop"}, deps2); rc != 0 {
+		t.Fatalf("station stop recycled pid rc = %d, want 0", rc)
+	}
+	// sleep process must still be alive!
+	if !pidAlive(cmd.Process.Pid) {
+		t.Fatalf("recycled non-station process %d was killed!", cmd.Process.Pid)
+	}
+	if !strings.Contains(errBuf2.String(), "does not appear to be a station process") {
+		t.Fatalf("expected warning about non-station pid, got stderr=%q", errBuf2.String())
+	}
+}
+
+func stringInt(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func TestCycle_RetiredPredecessorAndSpawnFirstFreshName(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	fleetStateDir := filepath.Join(stateDir, "herdr-fleet")
+	envMap := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(tmp, "cfg"),
+		"XDG_STATE_HOME":  stateDir,
+	}
+
+	// Record an earlier cycle that retired tOld0 -> tCur (tOld0 stays live).
+	if err := lineage.RecordCycle(fleetStateDir, "lin-orch", lineage.CycleEntry{
+		OldAddress: "tOld0",
+		NewAddress: "tCur",
+		Reason:     "threshold",
+		Timestamp:  "2026-12-23T14:00:00Z",
+	}); err != nil {
+		t.Fatalf("RecordCycle error: %v", err)
+	}
+
+	// tCur is gen=0 (so spawnFirst=true even though keepOld=false, no --self, no live children).
+	mock := newMockHC()
+	mock.lsJSON = `{"terminals":[` +
+		`{"address":"tOld0","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}},` +
+		`{"address":"tCur","name":"fl0-orchestrator-2","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}` +
+		`]}`
+	mock.getByID["tCur"] = `{"address":"tCur","name":"fl0-orchestrator-2","state":"live","cwd":"/repo","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
+	mock.getByID["tNext"] = `{"address":"tNext","name":"fl0-orchestrator-3","state":"live","first_message":{"sent":true}}`
+	mock.readByID["tCur"] = "170.0K (17%)"
+	mock.runJSON = `{"address":"tNext","name":"fl0-orchestrator-3","state":"live"}`
+
+	deps, stdout, stderr := testDeps(mock, envMap, map[string]bool{})
+	rc := Run(context.Background(), []string{"cycle", "tCur", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("cycle tCur rc = %d, stderr=%s", rc, stderr.String())
+	}
+
+	var rec struct {
+		OldAddress string `json:"old_address"`
+		NewAddress string `json:"new_address"`
+		OldKept    bool   `json:"old_kept"`
+		Name       string `json:"name"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &rec); err != nil {
+		t.Fatalf("decode cycle json: %v (raw=%s)", err, stdout.String())
+	}
+	if rec.OldKept {
+		t.Fatalf("expected old_kept=false for spawnFirst && !keepOld, got %+v", rec)
+	}
+	if rec.Name != "fl0-orchestrator-3" {
+		t.Fatalf("expected fresh non-colliding name fl0-orchestrator-3, got %q", rec.Name)
+	}
+
+	// Verify spawn-first order: run happens before kill/rm of tCur.
+	runIdx, killIdx := -1, -1
+	for i, c := range mock.calls {
+		if len(c) == 0 {
+			continue
+		}
+		if c[0] == "run" && runIdx == -1 {
+			runIdx = i
+		}
+		if c[0] == "kill" && killIdx == -1 {
+			killIdx = i
+		}
+	}
+	if runIdx == -1 || killIdx == -1 || runIdx > killIdx {
+		t.Fatalf("expected run before kill in spawn-first mode, runIdx=%d killIdx=%d calls=%v", runIdx, killIdx, mock.calls)
 	}
 }
