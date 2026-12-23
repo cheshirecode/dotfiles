@@ -194,6 +194,8 @@ new options:
   --brief FILE          Read structured brief (Goal / Done when / Report to / Limits)
   --worklog-context F   Hydrate brief from a worklog-context/v1 JSON file
   --lineage ID          Stable lineage id (default: session name)
+  --space ID            Target Herdr GUI space id (default: inherit parent's herdr.space)
+  --no-space            Do not inherit herdr.space from parent terminal
   --name NAME           Default: fl<gen>-<short-role>-<seq> (custom must match fl<digit>*)
   --cwd DIR             Working directory
   --on MACHINE          Run on another machine via hc
@@ -398,6 +400,8 @@ type newOptions struct {
 	briefPath       string
 	worklogCtxPath  string
 	lineage         string
+	space           string
+	noSpace         bool
 	name            string
 	cwd             string
 	on              string
@@ -461,6 +465,14 @@ func parseNewArgs(args []string) (newOptions, error) {
 				return opts, err
 			}
 			opts.lineage, i = v, next
+		case "--space":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.space, i = v, next
+		case "--no-space":
+			opts.noSpace = true
 		case "--name":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -563,7 +575,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 
-	gen := ownGen(ctx, deps)
+	gen, parentSpace := parentContext(ctx, opts.parent, deps)
 	if gen >= opts.genCap {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: generation %d reached cap %d — children of children stop here\n", gen, opts.genCap)
 		return 3
@@ -662,6 +674,17 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 	if wtPath != "" {
 		labels = append(labels, "fleet.worktree="+wtPath)
+	}
+	space := ""
+	if !opts.noSpace {
+		if opts.space != "" {
+			space = opts.space
+		} else if !hasLabelKey(opts.labels, "herdr.space") {
+			space = parentSpace
+		}
+	}
+	if space != "" {
+		labels = append(labels, "herdr.space="+space)
 	}
 	labels = append(labels, opts.labels...)
 
@@ -1197,7 +1220,8 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdGen(ctx context.Context, deps Deps) int {
-	_, _ = fmt.Fprintf(deps.Stdout, "%d\n", ownGen(ctx, deps))
+	gen, _ := parentContext(ctx, "", deps)
+	_, _ = fmt.Fprintf(deps.Stdout, "%d\n", gen)
 	return 0
 }
 
@@ -1265,20 +1289,33 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
-func ownGen(ctx context.Context, deps Deps) int {
-	termID := deps.Getenv("HC_TERMINAL_ID")
+func parentContext(ctx context.Context, parentID string, deps Deps) (int, string) {
+	termID := parentID
 	if termID == "" {
-		return 0
+		termID = deps.Getenv("HC_TERMINAL_ID")
+	}
+	if termID == "" {
+		return 0, ""
 	}
 	term, _, err := deps.Client.Get(ctx, termID)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
-	n, err := strconv.Atoi(term.Labels["fleet.gen"])
-	if err != nil || n < 0 {
-		return 0
+	gen := 0
+	if n, err := strconv.Atoi(term.Labels["fleet.gen"]); err == nil && n >= 0 {
+		gen = n
 	}
-	return n
+	return gen, term.Labels["herdr.space"]
+}
+
+func hasLabelKey(labels []string, key string) bool {
+	prefix := key + "="
+	for _, lbl := range labels {
+		if strings.HasPrefix(lbl, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func isFleetName(name string) bool {

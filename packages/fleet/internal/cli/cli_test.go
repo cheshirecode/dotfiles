@@ -259,6 +259,48 @@ func TestNew_AtomicLabelsBriefAliasAndFallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("inherits herdr.space from parent terminal", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","labels":{"fleet.gen":"0","herdr.space":"sp123"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg, "HC_TERMINAL_ID": "t16"}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 0 {
+			t.Fatalf("got rc=%d stderr=%s", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if !strings.Contains(runArgs, "--label herdr.space=sp123") {
+			t.Fatalf("expected inherited herdr.space label, got: %s", runArgs)
+		}
+	})
+
+	t.Run("--no-space suppresses herdr.space inheritance", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","labels":{"fleet.gen":"0","herdr.space":"sp123"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg, "HC_TERMINAL_ID": "t16"}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--no-space", "--", "task"}, deps); rc != 0 {
+			t.Fatalf("got rc=%d stderr=%s", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if strings.Contains(runArgs, "herdr.space") {
+			t.Fatalf("expected herdr.space suppressed, got: %s", runArgs)
+		}
+	})
+
+	t.Run("explicit --label herdr.space is not duplicated", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","labels":{"fleet.gen":"0","herdr.space":"sp123"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg, "HC_TERMINAL_ID": "t16"}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--label", "herdr.space=sp999", "--", "task"}, deps); rc != 0 {
+			t.Fatalf("got rc=%d stderr=%s", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if got := strings.Count(runArgs, "herdr.space="); got != 1 || !strings.Contains(runArgs, "herdr.space=sp999") {
+			t.Fatalf("expected single explicit herdr.space=sp999, got: %s", runArgs)
+		}
+	})
+
 	t.Run("early exit returns exit 4", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
