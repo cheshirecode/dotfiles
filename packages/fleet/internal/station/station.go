@@ -1,0 +1,774 @@
+// Package station implements the dumb Unix-socket mail & discovery daemon (ADR-0009).
+package station
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/lineage"
+	"github.com/cheshirecode/fleet/internal/mail"
+)
+
+const (
+	// MaxSocketPathLen keeps station.sock safely below Linux's 107-byte sun_path limit.
+	MaxSocketPathLen = 100
+
+	// DefaultFlushInterval is how often the station retries queued mail deliveries.
+	DefaultFlushInterval = 2 * time.Second
+
+	socketFilename = "station.sock"
+	pidFilename    = "station.pid"
+	dirName        = "herdr-fleet"
+)
+
+// ErrUnavailable indicates the station Unix-socket daemon is not running or unreachable.
+var ErrUnavailable = errors.New("station daemon unavailable")
+
+// Peer describes a live terminal indexed by the station discovery directory.
+type Peer struct {
+	Address string `json:"address"`
+	Name    string `json:"name"`
+	Parent  string `json:"parent,omitempty"`
+	Lineage string `json:"lineage,omitempty"`
+	Gen     string `json:"gen,omitempty"`
+	Lane    string `json:"lane,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Space   string `json:"space,omitempty"`
+	State   string `json:"state,omitempty"`
+	Status  string `json:"status,omitempty"`
+}
+
+// HealthResponse is returned by GET /health.
+type HealthResponse struct {
+	OK     bool   `json:"ok"`
+	PID    int    `json:"pid"`
+	Socket string `json:"socket"`
+	Peers  int    `json:"peers"`
+}
+
+// PeersResponse is returned by GET /peers.
+type PeersResponse struct {
+	Peers []Peer `json:"peers"`
+}
+
+// SendMailRequest is the JSON body accepted by POST /mail/send.
+type SendMailRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Body string `json:"body"`
+}
+
+// SendMailResponse is returned by POST /mail/send.
+type SendMailResponse struct {
+	Message       mail.Message `json:"message"`
+	Delivered     bool         `json:"delivered"`
+	TargetAddress string       `json:"target_address,omitempty"`
+}
+
+// InboxResponse is returned by GET /mail/inbox.
+type InboxResponse struct {
+	Lineage  string         `json:"lineage"`
+	Messages []mail.Message `json:"messages"`
+}
+
+// AckRequest is the JSON body accepted by POST /mail/ack.
+type AckRequest struct {
+	Lineage string `json:"lineage"`
+	ID      string `json:"id"`
+}
+
+// PeersOptions configures directory filtering for Client.Peers and FilterPeers.
+type PeersOptions struct {
+	Caller string
+	All    bool
+	Role   string
+	Query  string
+}
+
+// RuntimeDir returns ${XDG_RUNTIME_DIR:-/tmp}/herdr-fleet, falling back to
+// /tmp/herdr-fleet if the resulting socket path would be >= 100 bytes.
+func RuntimeDir(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	base := strings.TrimSpace(getenv("XDG_RUNTIME_DIR"))
+	if base == "" {
+		base = "/tmp"
+	}
+	dir := filepath.Join(base, dirName)
+	if len(filepath.Join(dir, socketFilename)) >= MaxSocketPathLen {
+		return filepath.Join("/tmp", dirName)
+	}
+	return dir
+}
+
+// SocketPath returns the Unix socket path inside RuntimeDir.
+func SocketPath(getenv func(string) string) string {
+	return filepath.Join(RuntimeDir(getenv), socketFilename)
+}
+
+// PIDPath returns the PID file path inside RuntimeDir.
+func PIDPath(getenv func(string) string) string {
+	return filepath.Join(RuntimeDir(getenv), pidFilename)
+}
+
+// FilterScope enforces ADR-0009 default subtree visibility:
+//   - If all is true or callerAddr is empty, all peers are returned.
+//   - If caller has any direct children (p.Parent == caller.Address),
+//     coordinator view returns direct children only.
+//   - Else if caller has a Parent, worker view returns the parent and direct
+//     siblings (excluding caller).
+//   - Else (standalone peer with no parent and no children), an empty slice is returned.
+func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
+	if all || strings.TrimSpace(callerAddr) == "" {
+		out := make([]Peer, len(peers))
+		copy(out, peers)
+		return out
+	}
+
+	callerIdx := -1
+	for i, p := range peers {
+		if p.Address == callerAddr || (p.Name != "" && p.Name == callerAddr) {
+			callerIdx = i
+			break
+		}
+	}
+	if callerIdx == -1 {
+		return []Peer{}
+	}
+	caller := peers[callerIdx]
+
+	children := []Peer{}
+	for _, p := range peers {
+		if caller.Address != "" && p.Parent == caller.Address {
+			children = append(children, p)
+		}
+	}
+	if len(children) > 0 {
+		return children
+	}
+
+	if caller.Parent != "" {
+		out := []Peer{}
+		for _, p := range peers {
+			if p.Address == caller.Parent {
+				out = append(out, p)
+			} else if p.Parent == caller.Parent && p.Address != caller.Address {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
+	return []Peer{}
+}
+
+// FilterPeers applies scope, optional role (lane or short lane), and optional
+// case-insensitive query filters across peers.
+func FilterPeers(peers []Peer, opts PeersOptions) []Peer {
+	scoped := FilterScope(peers, opts.Caller, opts.All)
+	role := strings.ToLower(strings.TrimSpace(opts.Role))
+	query := strings.ToLower(strings.TrimSpace(opts.Query))
+	if role == "" && query == "" {
+		return scoped
+	}
+
+	out := make([]Peer, 0, len(scoped))
+	for _, p := range scoped {
+		if role != "" {
+			laneLower := strings.ToLower(p.Lane)
+			shortLane := strings.TrimPrefix(laneLower, "fleet-")
+			if laneLower != role && shortLane != role {
+				continue
+			}
+		}
+		if query != "" && !peerMatchesQuery(p, query) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func peerMatchesQuery(p Peer, query string) bool {
+	fields := []string{p.Name, p.Address, p.Lineage, p.Lane, p.Harness, p.Space}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), query) {
+			return true
+		}
+	}
+	return false
+}
+
+// ListPeers lists live hc terminals enriched with their labels.
+func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
+	if client == nil {
+		return nil, errors.New("station: nil hc client")
+	}
+	terms, err := client.List(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("station: list terminals: %w", err)
+	}
+	peers := make([]Peer, 0, len(terms))
+	for _, t := range terms {
+		labels := t.Labels
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		if detail, _, err := client.Get(ctx, t.Address); err == nil {
+			if detail.Labels != nil {
+				labels = detail.Labels
+			}
+			if t.Parent == "" {
+				t.Parent = detail.Parent
+			}
+			if t.State == "" {
+				t.State = detail.State
+			}
+		}
+		status := labels["status"]
+		if status == "" {
+			status = labels["fleet.status"]
+		}
+		peers = append(peers, Peer{
+			Address: t.Address,
+			Name:    t.Name,
+			Parent:  t.Parent,
+			Lineage: labels["fleet.lineage"],
+			Gen:     labels["fleet.gen"],
+			Lane:    labels["fleet.lane"],
+			Harness: labels["fleet.harness"],
+			Space:   labels["herdr.space"],
+			State:   t.State,
+			Status:  status,
+		})
+	}
+	return peers, nil
+}
+
+// ResolvePeer finds a peer matching target by fleet.lineage, terminal name, or address.
+func ResolvePeer(peers []Peer, target string) (Peer, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return Peer{}, false
+	}
+	for _, p := range peers {
+		if p.Lineage != "" && p.Lineage == target {
+			return p, true
+		}
+	}
+	for _, p := range peers {
+		if p.Name != "" && p.Name == target {
+			return p, true
+		}
+	}
+	for _, p := range peers {
+		if p.Address != "" && p.Address == target {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+// PeerLineageKey returns the stable mailbox key for a peer.
+func PeerLineageKey(p Peer) string {
+	if p.Lineage != "" {
+		return p.Lineage
+	}
+	if p.Name != "" {
+		return p.Name
+	}
+	return p.Address
+}
+
+// FormatNotice formats the compact terminal notification sent for queued mail.
+func FormatNotice(msg mail.Message) string {
+	from := msg.From
+	if from == "" {
+		from = "unknown"
+	}
+	return fmt.Sprintf("[mail from %s id=%s] %s", from, msg.ID, msg.Body)
+}
+
+// ServerConfig configures a station Server.
+type ServerConfig struct {
+	HC            *hc.Client
+	StateDir      string
+	SocketPath    string
+	FlushInterval time.Duration
+}
+
+// Server is the dumb HTTP-over-Unix-socket station daemon.
+type Server struct {
+	hc            *hc.Client
+	stateDir      string
+	socketPath    string
+	flushInterval time.Duration
+	mux           *http.ServeMux
+	mu            sync.Mutex
+}
+
+// NewServer constructs a station Server.
+func NewServer(cfg ServerConfig) *Server {
+	interval := cfg.FlushInterval
+	if interval <= 0 {
+		interval = DefaultFlushInterval
+	}
+	s := &Server{
+		hc:            cfg.HC,
+		stateDir:      cfg.StateDir,
+		socketPath:    cfg.SocketPath,
+		flushInterval: interval,
+		mux:           http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+// Handler returns the HTTP handler backing the station server.
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("GET /peers", s.handlePeers)
+	s.mux.HandleFunc("POST /mail/send", s.handleMailSend)
+	s.mux.HandleFunc("GET /mail/inbox", s.handleMailInbox)
+	s.mux.HandleFunc("POST /mail/ack", s.handleMailAck)
+}
+
+// Serve creates the Unix socket, starts the background mail flush loop, and
+// serves HTTP requests until ctx is canceled.
+func (s *Server) Serve(ctx context.Context) error {
+	if strings.TrimSpace(s.socketPath) == "" {
+		return errors.New("station: empty socket path")
+	}
+	dir := filepath.Dir(s.socketPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("station: create runtime dir %s: %w", dir, err)
+	}
+	if err := os.Remove(s.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("station: remove stale socket %s: %w", s.socketPath, err)
+	}
+
+	ln, err := net.Listen("unix", s.socketPath)
+	if err != nil {
+		return fmt.Errorf("station: listen unix %s: %w", s.socketPath, err)
+	}
+	if err := os.Chmod(s.socketPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(s.socketPath)
+		return fmt.Errorf("station: chmod socket %s: %w", s.socketPath, err)
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(s.socketPath)
+	}()
+
+	httpSrv := &http.Server{
+		Handler:           s.mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(s.flushInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = s.FlushPending(ctx)
+			}
+		}
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+		wg.Wait()
+		return nil
+	case err := <-errCh:
+		wg.Wait()
+		return err
+	}
+}
+
+// FlushPending attempts to deliver undelivered, unacked queued messages to
+// live peers whose status is not "working".
+func (s *Server) FlushPending(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.hc == nil {
+		return nil
+	}
+	peers, err := ListPeers(ctx, s.hc)
+	if err != nil {
+		return err
+	}
+	for _, p := range peers {
+		if p.Address == "" || strings.EqualFold(p.Status, "working") {
+			continue
+		}
+		lineageKey := PeerLineageKey(p)
+		if lineageKey == "" {
+			continue
+		}
+		msgs, err := mail.Inbox(s.stateDir, lineageKey, true)
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if m.Delivered || m.Acked {
+				continue
+			}
+			if err := s.hc.Send(ctx, p.Address, FormatNotice(m)); err != nil {
+				// Leave queued for the next flush tick.
+				continue
+			}
+			_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	peerCount := 0
+	if s.hc != nil {
+		if peers, err := ListPeers(r.Context(), s.hc); err == nil {
+			peerCount = len(peers)
+		}
+	}
+	writeJSON(w, http.StatusOK, HealthResponse{
+		OK:     true,
+		PID:    os.Getpid(),
+		Socket: s.socketPath,
+		Peers:  peerCount,
+	})
+}
+
+func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
+	if s.hc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hc client not configured"})
+		return
+	}
+	peers, err := ListPeers(r.Context(), s.hc)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	q := r.URL.Query()
+	allFlag := parseBoolQuery(q.Get("all"))
+	filtered := FilterPeers(peers, PeersOptions{
+		Caller: q.Get("caller"),
+		All:    allFlag,
+		Role:   q.Get("role"),
+		Query:  q.Get("query"),
+	})
+	writeJSON(w, http.StatusOK, PeersResponse{Peers: filtered})
+}
+
+func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
+	var req SendMailRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	to := strings.TrimSpace(req.To)
+	if to == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'to'"})
+		return
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'body'"})
+		return
+	}
+
+	var targetPeer Peer
+	var live bool
+	if s.hc != nil {
+		if peers, err := ListPeers(r.Context(), s.hc); err == nil {
+			targetPeer, live = ResolvePeer(peers, to)
+		}
+	}
+
+	var lineageID string
+	if live {
+		lineageID = PeerLineageKey(targetPeer)
+	} else {
+		var err error
+		lineageID, err = lineage.SanitizeID(to)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	msg, err := mail.Append(s.stateDir, lineageID, mail.Message{
+		From: strings.TrimSpace(req.From),
+		To:   lineageID,
+		Body: req.Body,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	delivered := false
+	targetAddr := ""
+	if live && targetPeer.Address != "" {
+		targetAddr = targetPeer.Address
+		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil {
+			if err := s.hc.Send(r.Context(), targetPeer.Address, FormatNotice(msg)); err == nil {
+				if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
+					msg.Delivered = true
+					delivered = true
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, SendMailResponse{
+		Message:       msg,
+		Delivered:     delivered,
+		TargetAddress: targetAddr,
+	})
+}
+
+func (s *Server) handleMailInbox(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	lineageID := strings.TrimSpace(q.Get("lineage"))
+	if lineageID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'lineage'"})
+		return
+	}
+	unreadOnly := parseBoolQuery(q.Get("unread"))
+	msgs, err := mail.Inbox(s.stateDir, lineageID, unreadOnly)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, InboxResponse{
+		Lineage:  lineageID,
+		Messages: msgs,
+	})
+}
+
+func (s *Server) handleMailAck(w http.ResponseWriter, r *http.Request) {
+	var req AckRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	lineageID := strings.TrimSpace(req.Lineage)
+	id := strings.TrimSpace(req.ID)
+	if lineageID == "" || id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'lineage' or 'id'"})
+		return
+	}
+	if err := mail.Ack(s.stateDir, lineageID, id); err != nil {
+		if errors.Is(err, mail.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lineage": lineageID, "id": id})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func parseBoolQuery(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// Client talks to a running station daemon over its Unix domain socket.
+type Client struct {
+	socketPath string
+	httpClient *http.Client
+}
+
+// NewClient constructs a Unix-socket Client targeting socketPath.
+func NewClient(socketPath string) *Client {
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socketPath)
+		},
+	}
+	return &Client{
+		socketPath: socketPath,
+		httpClient: &http.Client{
+			Transport: transport,
+			Timeout:   5 * time.Second,
+		},
+	}
+}
+
+// Health queries GET /health.
+func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
+	var resp HealthResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/health", nil, &resp); err != nil {
+		return HealthResponse{}, err
+	}
+	return resp, nil
+}
+
+// Peers queries GET /peers.
+func (c *Client) Peers(ctx context.Context, opts PeersOptions) ([]Peer, error) {
+	q := url.Values{}
+	if opts.Caller != "" {
+		q.Set("caller", opts.Caller)
+	}
+	if opts.All {
+		q.Set("all", "1")
+	}
+	if opts.Role != "" {
+		q.Set("role", opts.Role)
+	}
+	if opts.Query != "" {
+		q.Set("query", opts.Query)
+	}
+	path := "/peers"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var resp PeersResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Peers == nil {
+		return []Peer{}, nil
+	}
+	return resp.Peers, nil
+}
+
+// SendMail posts to POST /mail/send.
+func (c *Client) SendMail(ctx context.Context, req SendMailRequest) (SendMailResponse, error) {
+	var resp SendMailResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/mail/send", req, &resp); err != nil {
+		return SendMailResponse{}, err
+	}
+	return resp, nil
+}
+
+// Inbox queries GET /mail/inbox.
+func (c *Client) Inbox(ctx context.Context, lineageID string, unreadOnly bool) (InboxResponse, error) {
+	q := url.Values{}
+	q.Set("lineage", lineageID)
+	if unreadOnly {
+		q.Set("unread", "1")
+	}
+	var resp InboxResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/mail/inbox?"+q.Encode(), nil, &resp); err != nil {
+		return InboxResponse{}, err
+	}
+	if resp.Messages == nil {
+		resp.Messages = []mail.Message{}
+	}
+	return resp, nil
+}
+
+// Ack posts to POST /mail/ack.
+func (c *Client) Ack(ctx context.Context, lineageID, id string) error {
+	return c.doJSON(ctx, http.MethodPost, "/mail/ack", AckRequest{
+		Lineage: lineageID,
+		ID:      id,
+	}, nil)
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("station client: marshal request: %w", err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://station"+path, reader)
+	if err != nil {
+		return fmt.Errorf("station client: build request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		if isUnavailableErr(err) {
+			return fmt.Errorf("station client %s: %w", c.socketPath, ErrUnavailable)
+		}
+		return fmt.Errorf("station client %s %s: %w", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errDoc struct {
+			Error string `json:"error"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if json.Unmarshal(raw, &errDoc) == nil && errDoc.Error != "" {
+			return fmt.Errorf("station: %s", errDoc.Error)
+		}
+		return fmt.Errorf("station: http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("station client: decode response: %w", err)
+	}
+	return nil
+}
+
+func isUnavailableErr(err error) bool {
+	if errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ENOENT) ||
+		errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return opErr.Op == "dial"
+	}
+	return false
+}

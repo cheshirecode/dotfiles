@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/agent"
+	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
+	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
 
@@ -750,4 +752,249 @@ func mustJSONString(t *testing.T, s string) string {
 		t.Fatalf("json.Marshal(%q): %v", s, err)
 	}
 	return string(b)
+}
+
+type failingSendHC struct {
+	*mockHC
+	sendErr error
+}
+
+func (f *failingSendHC) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+	if len(args) > 0 && args[0] == "send" && f.sendErr != nil {
+		return nil, []byte(f.sendErr.Error()), 1, nil
+	}
+	return f.mockHC.Run(ctx, dir, args...)
+}
+
+func TestSettleAndDeliver_SendError(t *testing.T) {
+	t.Parallel()
+	mock := newMockHC()
+	mock.getByID["t7"] = `{"address":"t7","state":"live","first_message":{"sent":false}}`
+	mock.readByID["t7"] = "booting..."
+	runner := &failingSendHC{mockHC: mock, sendErr: errors.New("terminal busy")}
+
+	deps, _, stderr := testDeps(mock, map[string]string{}, map[string]bool{})
+	deps.Client = hc.New(runner)
+
+	method, ok := settleAndDeliver(context.Background(), "t7", "claude", config.NewEmpty(), "do work", "do work\nreport", deps)
+	if ok || method != "" {
+		t.Fatalf("settleAndDeliver() = (%q, %v), want (\"\", false)", method, ok)
+	}
+	if !strings.Contains(stderr.String(), "fallback send to t7 failed") {
+		t.Fatalf("expected stderr error message, got %q", stderr.String())
+	}
+}
+
+func TestCmdCycle_RecordCycleFailureWarnsLiveReplacement(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	// Make stateDir/lineage a regular file so lineage.RecordCycle fails after spawn.
+	stateBase := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(filepath.Join(stateBase, "herdr-fleet"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// lineage.Lock creates lineage dir first, so make <lineageID>.json a directory
+	// so ReadHistory fails after replacement is already spawned!
+	linDir := filepath.Join(stateBase, "herdr-fleet", "lineage")
+	if err := os.MkdirAll(filepath.Join(linDir, "lin-warn.json"), 0o700); err != nil {
+		t.Fatalf("mkdir colliding history path: %v", err)
+	}
+
+	mock := newMockHC()
+	mock.getByID["t4"] = `{"address":"t4","name":"fl1-coder-1","state":"live","parent":"t1","cwd":"` + tmp + `","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-warn","fleet.harness":"claude"}}`
+	mock.runJSON = `{"address":"t15","name":"fl1-coder-1","state":"live","first_message":{"sent":true}}`
+	mock.getByID["t15"] = `{"address":"t15","name":"fl1-coder-1","state":"live","first_message":{"sent":true}}`
+
+	envMap := map[string]string{
+		"XDG_STATE_HOME": stateBase,
+	}
+	deps, _, stderr := testDeps(mock, envMap, map[string]bool{"hc": true})
+	rc := Run(context.Background(), []string{"cycle", "t4", "--force"}, deps)
+	if rc != 1 {
+		t.Fatalf("cycle rc = %d, want 1 (stderr=%q)", rc, stderr.String())
+	}
+	out := stderr.String()
+	for _, want := range []string{"fl1-coder-1", "t15", "already live", "duplicate-lineage"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stderr missing %q: %q", want, out)
+		}
+	}
+}
+
+func TestStationStatusAndStop_Absent(t *testing.T) {
+	t.Parallel()
+	rtDir := t.TempDir()
+	mock := newMockHC()
+	envMap := map[string]string{"XDG_RUNTIME_DIR": rtDir}
+
+	deps, stdout, _ := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"station", "status"}, deps); rc != 1 {
+		t.Fatalf("station status when absent = %d, want 1", rc)
+	}
+	if !strings.Contains(stdout.String(), "stopped") {
+		t.Fatalf("station status stdout = %q, want 'stopped'", stdout.String())
+	}
+
+	deps2, stdout2, _ := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"station", "stop"}, deps2); rc != 0 {
+		t.Fatalf("station stop when absent = %d, want 0 (idempotent)", rc)
+	}
+	if !strings.Contains(stdout2.String(), "stopped") {
+		t.Fatalf("station stop stdout = %q, want 'stopped'", stdout2.String())
+	}
+}
+
+func TestMailCLI_DirectFallback(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	envMap := map[string]string{
+		"XDG_RUNTIME_DIR": filepath.Join(tmp, "rt"),
+		"XDG_STATE_HOME":  filepath.Join(tmp, "state"),
+		"HC_TERMINAL_ID":  "tW3",
+	}
+	mock := newMockHC()
+	mock.lsJSON = `{"terminals":[{"address":"tW3","name":"fl1-mech-1","state":"live","labels":{"fleet.lineage":"lin-w3"}}]}`
+	mock.getByID["tW3"] = `{"address":"tW3","name":"fl1-mech-1","state":"live","labels":{"fleet.lineage":"lin-w3"}}`
+
+	// Send while station is down -> direct JSONL fallback
+	deps, out, errBuf := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"mail", "send", "lin-w3", "hello", "from", "fallback", "--from", "lin-w1", "--json"}, deps); rc != 0 {
+		t.Fatalf("mail send rc=%d stderr=%q", rc, errBuf.String())
+	}
+	var sendResp station.SendMailResponse
+	if err := json.Unmarshal(out.Bytes(), &sendResp); err != nil {
+		t.Fatalf("unmarshal send response: %v (%q)", err, out.String())
+	}
+	if sendResp.Delivered || sendResp.Message.To != "lin-w3" || sendResp.Message.Body != "hello from fallback" {
+		t.Fatalf("unexpected send response: %+v", sendResp)
+	}
+
+	// Inbox defaults to caller's fleet.lineage label (lin-w3)
+	deps, out, errBuf = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"mail", "inbox", "--unread", "--json"}, deps); rc != 0 {
+		t.Fatalf("mail inbox rc=%d stderr=%q", rc, errBuf.String())
+	}
+	var inboxResp station.InboxResponse
+	if err := json.Unmarshal(out.Bytes(), &inboxResp); err != nil {
+		t.Fatalf("unmarshal inbox response: %v (%q)", err, out.String())
+	}
+	if len(inboxResp.Messages) != 1 || inboxResp.Messages[0].ID != sendResp.Message.ID {
+		t.Fatalf("unexpected inbox response: %+v", inboxResp)
+	}
+
+	// Ack defaults to caller's fleet.lineage label
+	deps, out, errBuf = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"mail", "ack", sendResp.Message.ID, "--json"}, deps); rc != 0 {
+		t.Fatalf("mail ack rc=%d stderr=%q", rc, errBuf.String())
+	}
+
+	// Inbox --unread now empty
+	deps, out, errBuf = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"mail", "inbox", "--unread", "--json"}, deps); rc != 0 {
+		t.Fatalf("mail inbox after ack rc=%d stderr=%q", rc, errBuf.String())
+	}
+	var emptyResp station.InboxResponse
+	if err := json.Unmarshal(out.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("unmarshal empty inbox: %v", err)
+	}
+	if len(emptyResp.Messages) != 0 {
+		t.Fatalf("expected 0 unread messages after ack, got %+v", emptyResp.Messages)
+	}
+}
+
+func TestWhoAndDiscoverCLI_WithLiveStation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	rtDir := filepath.Join(tmp, "rt")
+	stateDir := filepath.Join(tmp, "state")
+	envMap := map[string]string{
+		"XDG_RUNTIME_DIR": rtDir,
+		"XDG_STATE_HOME":  stateDir,
+		"HC_TERMINAL_ID":  "tC2",
+	}
+
+	mock := newMockHC()
+	mock.lsJSON = `{"terminals":[
+		{"address":"tC","name":"fl0-orch-1","state":"live"},
+		{"address":"tC2","name":"fl1-orch-1","parent":"tC","state":"live"},
+		{"address":"tW1","name":"fl2-coder-1","parent":"tC2","state":"live"},
+		{"address":"tW2","name":"fl2-rev-1","parent":"tC2","state":"live"},
+		{"address":"tW3","name":"fl1-mech-1","parent":"tC","state":"live"}
+	]}`
+	mock.getByID["tC"] = `{"address":"tC","name":"fl0-orch-1","state":"live","labels":{"fleet.lineage":"lin-c","fleet.lane":"fleet-orchestrator"}}`
+	mock.getByID["tC2"] = `{"address":"tC2","name":"fl1-orch-1","parent":"tC","state":"live","labels":{"fleet.lineage":"lin-c2","fleet.lane":"fleet-orchestrator"}}`
+	mock.getByID["tW1"] = `{"address":"tW1","name":"fl2-coder-1","parent":"tC2","state":"live","labels":{"fleet.lineage":"lin-w1","fleet.lane":"fleet-coder","fleet.harness":"claude"}}`
+	mock.getByID["tW2"] = `{"address":"tW2","name":"fl2-rev-1","parent":"tC2","state":"live","labels":{"fleet.lineage":"lin-w2","fleet.lane":"fleet-reviewer","fleet.harness":"codex"}}`
+	mock.getByID["tW3"] = `{"address":"tW3","name":"fl1-mech-1","parent":"tC","state":"live","labels":{"fleet.lineage":"lin-w3","fleet.lane":"fleet-mechanic","fleet.harness":"opencode"}}`
+
+	sockPath := station.SocketPath(func(k string) string { return envMap[k] })
+	srv := station.NewServer(station.ServerConfig{
+		HC:            hc.New(mock),
+		StateDir:      filepath.Join(stateDir, "herdr-fleet"),
+		SocketPath:    sockPath,
+		FlushInterval: 50 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	sc := station.NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := sc.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// station status -> exit 0
+	deps, out, _ := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(ctx, []string{"station", "status", "--json"}, deps); rc != 0 {
+		t.Fatalf("station status rc = %d, want 0", rc)
+	}
+
+	// who (scoped to tC2) -> [tW1, tW2]
+	deps, out, errBuf := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(ctx, []string{"who", "--json"}, deps); rc != 0 {
+		t.Fatalf("who rc=%d stderr=%q", rc, errBuf.String())
+	}
+	var scoped []station.Peer
+	if err := json.Unmarshal(out.Bytes(), &scoped); err != nil {
+		t.Fatalf("unmarshal who: %v", err)
+	}
+	if len(scoped) != 2 || scoped[0].Address != "tW1" || scoped[1].Address != "tW2" {
+		t.Fatalf("who(tC2) = %+v, want [tW1, tW2]", scoped)
+	}
+
+	// who --all -> all 5 peers
+	deps, out, _ = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(ctx, []string{"who", "--all", "--json"}, deps); rc != 0 {
+		t.Fatalf("who --all rc=%d", rc)
+	}
+	var allPeers []station.Peer
+	if err := json.Unmarshal(out.Bytes(), &allPeers); err != nil {
+		t.Fatalf("unmarshal who --all: %v", err)
+	}
+	if len(allPeers) != 5 {
+		t.Fatalf("who --all len = %d, want 5", len(allPeers))
+	}
+
+	// discover across subtrees (from tC2 finding tW3)
+	deps, out, _ = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(ctx, []string{"discover", "opencode", "--role", "mechanic", "--json"}, deps); rc != 0 {
+		t.Fatalf("discover rc=%d", rc)
+	}
+	var found []station.Peer
+	if err := json.Unmarshal(out.Bytes(), &found); err != nil {
+		t.Fatalf("unmarshal discover: %v", err)
+	}
+	if len(found) != 1 || found[0].Address != "tW3" {
+		t.Fatalf("discover = %+v, want [tW3]", found)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("station serve error: %v", err)
+	}
 }

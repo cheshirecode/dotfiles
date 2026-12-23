@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -22,6 +24,8 @@ import (
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
+	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
@@ -167,6 +171,14 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdGen(ctx, deps)
 	case "agent-exec":
 		return cmdAgentExec(ctx, args[1:], deps)
+	case "station":
+		return cmdStation(ctx, args[1:], deps)
+	case "mail":
+		return cmdMail(ctx, args[1:], deps)
+	case "who":
+		return cmdWho(ctx, args[1:], deps)
+	case "discover":
+		return cmdDiscover(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -193,6 +205,17 @@ func printUsage(w io.Writer) {
   report MSG...                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
+  station serve|start|stop|status [--json]
+                                 Manage the dumb Unix-socket mail & discovery daemon
+  mail send <to> <msg...> [--from ID] [--json]
+                                 Send durable async mail to a lineage/name/address
+  mail inbox [--lineage ID] [--unread] [--json]
+                                 Read durable mailbox messages
+  mail ack <id> [--lineage ID] [--json]
+                                 Acknowledge a mailbox message
+  who [--all] [--json]           List peers scoped to caller's subtree (or --all)
+  discover [query] [--role NAME] [--json]
+                                 Cross-subtree peer discovery directory query
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -823,7 +846,10 @@ func settleAndDeliver(ctx context.Context, addr, harness string, cfg *config.Con
 		}
 	}
 
-	_ = deps.Client.Send(ctx, addr, taskFull)
+	if err := deps.Client.Send(ctx, addr, taskFull); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: fallback send to %s failed: %v\n", addr, err)
+		return "", false
+	}
 	return "fallback", true
 }
 
@@ -1533,7 +1559,13 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		Worktree:   wtPath,
 	}
 	if err := lineage.RecordCycle(stateDir, lineageID, entry); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
+		_, _ = fmt.Fprintf(
+			deps.Stderr,
+			"fleet: cycle: %v (warning: replacement %s (%s) IS already live; retrying will hit duplicate-lineage refusal unless handled)\n",
+			err,
+			repName,
+			newTerm.Address,
+		)
 		return 1
 	}
 
@@ -1773,4 +1805,511 @@ func dashOr(v string) string {
 func isDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func cmdStation(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|status [--json]")
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+	jsonOut := false
+	for _, arg := range rest {
+		switch arg {
+		case "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station %s: unknown option %s\n", sub, arg)
+			return 2
+		}
+	}
+
+	sockPath := station.SocketPath(deps.Getenv)
+	pidPath := station.PIDPath(deps.Getenv)
+	stateDir := config.StateDir(deps.Getenv)
+
+	switch sub {
+	case "serve":
+		srvCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		srv := station.NewServer(station.ServerConfig{
+			HC:         deps.Client,
+			StateDir:   stateDir,
+			SocketPath: sockPath,
+		})
+		if err := srv.Serve(srvCtx); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station serve: %v\n", err)
+			return 1
+		}
+		return 0
+
+	case "start":
+		client := station.NewClient(sockPath)
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			if jsonOut {
+				_ = json.NewEncoder(deps.Stdout).Encode(h)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "station already running (pid %d, socket %s)\n", h.PID, h.Socket)
+			}
+			return 0
+		}
+
+		exe, err := os.Executable()
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: locate executable: %v\n", err)
+			return 1
+		}
+		if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: create runtime dir: %v\n", err)
+			return 1
+		}
+		cmd := exec.Command(exe, "station", "serve")
+		cmd.Stdin = nil
+		cmd.Stdout = nil
+		cmd.Stderr = nil
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: spawn daemon: %v\n", err)
+			return 1
+		}
+		pid := cmd.Process.Pid
+		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: write pid file: %v\n", err)
+			return 1
+		}
+		_ = cmd.Process.Release()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if h, err := client.Health(ctx); err == nil && h.OK {
+				if jsonOut {
+					_ = json.NewEncoder(deps.Stdout).Encode(h)
+				} else {
+					_, _ = fmt.Fprintf(deps.Stdout, "station started (pid %d, socket %s)\n", h.PID, h.Socket)
+				}
+				return 0
+			}
+			deps.Sleep(100 * time.Millisecond)
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: daemon pid %d did not become healthy within 3s (%s)\n", pid, sockPath)
+		return 1
+
+	case "stop":
+		data, err := os.ReadFile(pidPath)
+		if err == nil {
+			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pid > 0 {
+				if proc, findErr := os.FindProcess(pid); findErr == nil {
+					_ = proc.Signal(syscall.SIGTERM)
+					deadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(deadline) {
+						if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+							break
+						}
+						deps.Sleep(50 * time.Millisecond)
+					}
+				}
+			}
+		}
+		_ = os.Remove(sockPath)
+		_ = os.Remove(pidPath)
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true})
+		} else {
+			_, _ = fmt.Fprintln(deps.Stdout, "station stopped")
+		}
+		return 0
+
+	case "status":
+		client := station.NewClient(sockPath)
+		h, err := client.Health(ctx)
+		if err != nil {
+			if jsonOut {
+				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
+					"ok":     false,
+					"socket": sockPath,
+					"error":  err.Error(),
+				})
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "station: stopped (%s)\n", sockPath)
+			}
+			return 1
+		}
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(h)
+		} else {
+			_, _ = fmt.Fprintf(deps.Stdout, "station: ok (pid %d, peers %d, socket %s)\n", h.PID, h.Peers, h.Socket)
+		}
+		return 0
+
+	default:
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station: unknown subcommand %q (expected serve|start|stop|status)\n", sub)
+		return 2
+	}
+}
+
+func cmdMail(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail: usage: fleet mail send|inbox|ack ...")
+		return 2
+	}
+	switch args[0] {
+	case "send":
+		return cmdMailSend(ctx, args[1:], deps)
+	case "inbox":
+		return cmdMailInbox(ctx, args[1:], deps)
+	case "ack":
+		return cmdMailAck(ctx, args[1:], deps)
+	default:
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail: unknown subcommand %q (expected send|inbox|ack)\n", args[0])
+		return 2
+	}
+}
+
+func resolveCallerLineage(ctx context.Context, deps Deps) string {
+	termID := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	if termID == "" {
+		return ""
+	}
+	term, _, err := deps.Client.Get(ctx, termID)
+	if err != nil {
+		return termID
+	}
+	if l := strings.TrimSpace(term.Labels["fleet.lineage"]); l != "" {
+		return l
+	}
+	if term.Name != "" {
+		return term.Name
+	}
+	if term.Address != "" {
+		return term.Address
+	}
+	return termID
+}
+
+func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
+	from := ""
+	jsonOut := false
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--from":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			from, i = v, next
+		case strings.HasPrefix(arg, "--from="):
+			from = strings.TrimPrefix(arg, "--from=")
+		case arg == "--json":
+			jsonOut = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) < 2 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail send: usage: fleet mail send <to> <msg...> [--from ID] [--json]")
+		return 2
+	}
+	to := pos[0]
+	body := strings.Join(pos[1:], " ")
+	if from == "" {
+		from = resolveCallerLineage(ctx, deps)
+	}
+
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	resp, err := client.SendMail(ctx, station.SendMailRequest{
+		From: from,
+		To:   to,
+		Body: body,
+	})
+	if err != nil {
+		if !errors.Is(err, station.ErrUnavailable) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+			return 1
+		}
+		// Fallback directly to durable JSONL mailbox when station daemon is stopped.
+		stateDir := config.StateDir(deps.Getenv)
+		lineageID := to
+		if peers, listErr := station.ListPeers(ctx, deps.Client); listErr == nil {
+			if p, ok := station.ResolvePeer(peers, to); ok {
+				lineageID = station.PeerLineageKey(p)
+			}
+		}
+		cleanID, sanErr := lineage.SanitizeID(lineageID)
+		if sanErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", sanErr)
+			return 1
+		}
+		msg, appendErr := mail.Append(stateDir, cleanID, mail.Message{
+			From: from,
+			To:   cleanID,
+			Body: body,
+		})
+		if appendErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", appendErr)
+			return 1
+		}
+		resp = station.SendMailResponse{
+			Message:   msg,
+			Delivered: false,
+		}
+	}
+
+	if jsonOut {
+		_ = json.NewEncoder(deps.Stdout).Encode(resp)
+		return 0
+	}
+	status := "queued"
+	if resp.Delivered {
+		status = "delivered"
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "%s id=%s to=%s\n", status, resp.Message.ID, resp.Message.To)
+	return 0
+}
+
+func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
+	lineageID := ""
+	unreadOnly := false
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", err)
+				return 2
+			}
+			lineageID, i = v, next
+		case strings.HasPrefix(arg, "--lineage="):
+			lineageID = strings.TrimPrefix(arg, "--lineage=")
+		case arg == "--unread":
+			unreadOnly = true
+		case arg == "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: unknown option %s\n", arg)
+			return 2
+		}
+	}
+	if lineageID == "" {
+		lineageID = resolveCallerLineage(ctx, deps)
+	}
+	if lineageID == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail inbox: --lineage required when HC_TERMINAL_ID is unset")
+		return 2
+	}
+
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	resp, err := client.Inbox(ctx, lineageID, unreadOnly)
+	if err != nil {
+		if !errors.Is(err, station.ErrUnavailable) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", err)
+			return 1
+		}
+		msgs, directErr := mail.Inbox(config.StateDir(deps.Getenv), lineageID, unreadOnly)
+		if directErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", directErr)
+			return 1
+		}
+		resp = station.InboxResponse{
+			Lineage:  lineageID,
+			Messages: msgs,
+		}
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(resp)
+		return 0
+	}
+	if len(resp.Messages) == 0 {
+		_, _ = fmt.Fprintln(deps.Stdout, "(empty)")
+		return 0
+	}
+	tw := tabwriter.NewWriter(deps.Stdout, 0, 0, 2, ' ', 0)
+	for _, m := range resp.Messages {
+		state := "queued"
+		if m.Acked {
+			state = "acked"
+		} else if m.Delivered {
+			state = "delivered"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.ID, state, dashOr(m.From), m.Body)
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+func cmdMailAck(ctx context.Context, args []string, deps Deps) int {
+	lineageID := ""
+	jsonOut := false
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail ack: %v\n", err)
+				return 2
+			}
+			lineageID, i = v, next
+		case strings.HasPrefix(arg, "--lineage="):
+			lineageID = strings.TrimPrefix(arg, "--lineage=")
+		case arg == "--json":
+			jsonOut = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail ack: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) != 1 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail ack: usage: fleet mail ack <id> [--lineage ID] [--json]")
+		return 2
+	}
+	id := pos[0]
+	if lineageID == "" {
+		lineageID = resolveCallerLineage(ctx, deps)
+	}
+	if lineageID == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail ack: --lineage required when HC_TERMINAL_ID is unset")
+		return 2
+	}
+
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	if err := client.Ack(ctx, lineageID, id); err != nil {
+		if !errors.Is(err, station.ErrUnavailable) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail ack: %v\n", err)
+			return 1
+		}
+		if directErr := mail.Ack(config.StateDir(deps.Getenv), lineageID, id); directErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail ack: %v\n", directErr)
+			return 1
+		}
+	}
+
+	if jsonOut {
+		_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "lineage": lineageID, "id": id})
+	} else {
+		_, _ = fmt.Fprintf(deps.Stdout, "acked id=%s lineage=%s\n", id, lineageID)
+	}
+	return 0
+}
+
+func cmdWho(ctx context.Context, args []string, deps Deps) int {
+	all := false
+	jsonOut := false
+	for _, arg := range args {
+		switch arg {
+		case "--all":
+			all = true
+		case "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: who: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	opts := station.PeersOptions{
+		Caller: deps.Getenv("HC_TERMINAL_ID"),
+		All:    all,
+	}
+	peers, err := fetchPeers(ctx, opts, deps)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: who: %v\n", err)
+		return 1
+	}
+	writePeers(deps.Stdout, peers, jsonOut)
+	return 0
+}
+
+func cmdDiscover(ctx context.Context, args []string, deps Deps) int {
+	role := ""
+	jsonOut := false
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--role":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: discover: %v\n", err)
+				return 2
+			}
+			role, i = v, next
+		case strings.HasPrefix(arg, "--role="):
+			role = strings.TrimPrefix(arg, "--role=")
+		case arg == "--json":
+			jsonOut = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: discover: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	query := strings.Join(pos, " ")
+	opts := station.PeersOptions{
+		All:   true,
+		Role:  role,
+		Query: query,
+	}
+	peers, err := fetchPeers(ctx, opts, deps)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: discover: %v\n", err)
+		return 1
+	}
+	writePeers(deps.Stdout, peers, jsonOut)
+	return 0
+}
+
+func fetchPeers(ctx context.Context, opts station.PeersOptions, deps Deps) ([]station.Peer, error) {
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	peers, err := client.Peers(ctx, opts)
+	if err == nil {
+		return peers, nil
+	}
+	if !errors.Is(err, station.ErrUnavailable) {
+		return nil, err
+	}
+	allPeers, listErr := station.ListPeers(ctx, deps.Client)
+	if listErr != nil {
+		return nil, listErr
+	}
+	return station.FilterPeers(allPeers, opts), nil
+}
+
+func writePeers(w io.Writer, peers []station.Peer, jsonOut bool) {
+	if jsonOut {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(peers)
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, p := range peers {
+		_, _ = fmt.Fprintf(
+			tw,
+			"%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			dashOr(p.Name),
+			dashOr(p.Address),
+			dashOr(p.Parent),
+			dashOr(p.Lineage),
+			dashOr(p.Lane),
+			dashOr(p.Harness),
+			dashOr(p.State),
+		)
+	}
+	_ = tw.Flush()
 }

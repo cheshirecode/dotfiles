@@ -1,0 +1,387 @@
+package station
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/mail"
+)
+
+type fakeRunner struct {
+	mu      sync.Mutex
+	terms   []hc.Terminal
+	sent    [][2]string
+	sendErr error
+}
+
+func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(args) == 0 {
+		return nil, []byte("no args"), 2, nil
+	}
+	switch args[0] {
+	case "ls":
+		b, err := json.Marshal(map[string]any{"terminals": f.terms})
+		return b, nil, 0, err
+	case "get":
+		target := args[1]
+		for _, term := range f.terms {
+			if term.Address == target || term.Name == target {
+				b, err := json.Marshal(term)
+				return b, nil, 0, err
+			}
+		}
+		return nil, []byte("not found"), 1, nil
+	case "send":
+		if f.sendErr != nil {
+			return nil, []byte(f.sendErr.Error()), 1, nil
+		}
+		f.sent = append(f.sent, [2]string{args[1], args[2]})
+		return []byte("ok"), nil, 0, nil
+	default:
+		return nil, []byte("unhandled"), 64, nil
+	}
+}
+
+func (f *fakeRunner) setStatus(addr, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.terms {
+		if f.terms[i].Address == addr {
+			if f.terms[i].Labels == nil {
+				f.terms[i].Labels = map[string]string{}
+			}
+			f.terms[i].Labels["status"] = status
+		}
+	}
+}
+
+func (f *fakeRunner) sentMessages() [][2]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][2]string, len(f.sent))
+	copy(out, f.sent)
+	return out
+}
+
+func TestSocketPath_FallbackAndHelpers(t *testing.T) {
+	t.Parallel()
+	longDir := "/tmp/" + strings.Repeat("a", 95)
+
+	tests := []struct {
+		name       string
+		xdgRuntime string
+		wantDir    string
+		wantSock   string
+		wantPID    string
+	}{
+		{
+			name:       "unset XDG_RUNTIME_DIR uses /tmp",
+			xdgRuntime: "",
+			wantDir:    "/tmp/herdr-fleet",
+			wantSock:   "/tmp/herdr-fleet/station.sock",
+			wantPID:    "/tmp/herdr-fleet/station.pid",
+		},
+		{
+			name:       "short XDG_RUNTIME_DIR honored",
+			xdgRuntime: "/run/user/1000",
+			wantDir:    "/run/user/1000/herdr-fleet",
+			wantSock:   "/run/user/1000/herdr-fleet/station.sock",
+			wantPID:    "/run/user/1000/herdr-fleet/station.pid",
+		},
+		{
+			name:       "long XDG_RUNTIME_DIR falls back to /tmp",
+			xdgRuntime: longDir,
+			wantDir:    "/tmp/herdr-fleet",
+			wantSock:   "/tmp/herdr-fleet/station.sock",
+			wantPID:    "/tmp/herdr-fleet/station.pid",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			getenv := func(k string) string {
+				if k == "XDG_RUNTIME_DIR" {
+					return tc.xdgRuntime
+				}
+				return ""
+			}
+			if got := RuntimeDir(getenv); got != tc.wantDir {
+				t.Fatalf("RuntimeDir() = %q, want %q", got, tc.wantDir)
+			}
+			if got := SocketPath(getenv); got != tc.wantSock {
+				t.Fatalf("SocketPath() = %q, want %q", got, tc.wantSock)
+			}
+			if got := PIDPath(getenv); got != tc.wantPID {
+				t.Fatalf("PIDPath() = %q, want %q", got, tc.wantPID)
+			}
+		})
+	}
+}
+
+func TestFilterScope_Hierarchy(t *testing.T) {
+	t.Parallel()
+	// Tree: C -> C2 -> [W1, W2] and C -> [W3], plus standalone S.
+	peers := []Peer{
+		{Address: "tC", Name: "fl0-orch-1", Lane: "fleet-orchestrator"},
+		{Address: "tC2", Name: "fl1-orch-1", Parent: "tC", Lane: "fleet-orchestrator"},
+		{Address: "tW1", Name: "fl2-coder-1", Parent: "tC2", Lane: "fleet-coder"},
+		{Address: "tW2", Name: "fl2-rev-1", Parent: "tC2", Lane: "fleet-reviewer"},
+		{Address: "tW3", Name: "fl1-mech-1", Parent: "tC", Lane: "fleet-mechanic"},
+		{Address: "tS", Name: "solo", Lane: "fleet-coder"},
+	}
+
+	addrList := func(ps []Peer) []string {
+		out := make([]string, len(ps))
+		for i, p := range ps {
+			out[i] = p.Address
+		}
+		return out
+	}
+
+	tests := []struct {
+		name   string
+		caller string
+		all    bool
+		want   []string
+	}{
+		{
+			name:   "all=true returns every peer",
+			caller: "tC",
+			all:    true,
+			want:   []string{"tC", "tC2", "tW1", "tW2", "tW3", "tS"},
+		},
+		{
+			name:   "empty caller returns every peer",
+			caller: "",
+			all:    false,
+			want:   []string{"tC", "tC2", "tW1", "tW2", "tW3", "tS"},
+		},
+		{
+			name:   "coordinator C sees direct children [C2, W3]",
+			caller: "tC",
+			want:   []string{"tC2", "tW3"},
+		},
+		{
+			name:   "sub-coordinator C2 sees direct children [W1, W2]",
+			caller: "tC2",
+			want:   []string{"tW1", "tW2"},
+		},
+		{
+			name:   "sub-coordinator lookup by name works",
+			caller: "fl1-orch-1",
+			want:   []string{"tW1", "tW2"},
+		},
+		{
+			name:   "worker W1 sees parent C2 and sibling W2",
+			caller: "tW1",
+			want:   []string{"tC2", "tW2"},
+		},
+		{
+			name:   "worker W3 sees parent C and sibling C2",
+			caller: "tW3",
+			want:   []string{"tC", "tC2"},
+		},
+		{
+			name:   "standalone peer sees empty slice",
+			caller: "tS",
+			want:   []string{},
+		},
+		{
+			name:   "unknown caller sees empty slice",
+			caller: "tUnknown",
+			want:   []string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := addrList(FilterScope(peers, tc.caller, tc.all))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("FilterScope(%q, all=%v) = %v, want %v", tc.caller, tc.all, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServerAndClient_EndToEnd(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "station.sock")
+	stateDir := filepath.Join(dir, "state")
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tC", Name: "fl0-orch-1", State: "live",
+				Labels: map[string]string{"fleet.lineage": "lin-c", "fleet.lane": "fleet-orchestrator", "fleet.gen": "0"},
+			},
+			{
+				Address: "tC2", Name: "fl1-orch-1", Parent: "tC", State: "live",
+				Labels: map[string]string{"fleet.lineage": "lin-c2", "fleet.lane": "fleet-orchestrator", "fleet.gen": "1"},
+			},
+			{
+				Address: "tW1", Name: "fl2-coder-1", Parent: "tC2", State: "live",
+				Labels: map[string]string{"fleet.lineage": "lin-w1", "fleet.lane": "fleet-coder", "fleet.harness": "claude", "status": "idle"},
+			},
+			{
+				Address: "tW2", Name: "fl2-rev-1", Parent: "tC2", State: "live",
+				Labels: map[string]string{"fleet.lineage": "lin-w2", "fleet.lane": "fleet-reviewer", "fleet.harness": "codex", "status": "working"},
+			},
+			{
+				Address: "tW3", Name: "fl1-mech-1", Parent: "tC", State: "live",
+				Labels: map[string]string{"fleet.lineage": "lin-w3", "fleet.lane": "fleet-mechanic", "fleet.harness": "opencode", "status": "idle"},
+			},
+		},
+	}
+
+	srv := NewServer(ServerConfig{
+		HC:            hc.New(runner),
+		StateDir:      stateDir,
+		SocketPath:    sockPath,
+		FlushInterval: 50 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Serve(ctx)
+	}()
+
+	client := NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 1. /health
+	h, err := client.Health(ctx)
+	if err != nil {
+		t.Fatalf("Health() error: %v", err)
+	}
+	if !h.OK || h.Peers != 5 {
+		t.Fatalf("Health() = %+v, want ok=true peers=5", h)
+	}
+
+	// 2. Scoped /peers for C2 -> [W1, W2]
+	scoped, err := client.Peers(ctx, PeersOptions{Caller: "tC2"})
+	if err != nil {
+		t.Fatalf("Peers(tC2) error: %v", err)
+	}
+	if len(scoped) != 2 || scoped[0].Address != "tW1" || scoped[1].Address != "tW2" {
+		t.Fatalf("Peers(tC2) = %+v, want [tW1, tW2]", scoped)
+	}
+
+	// 3. Cross-subtree discover with role + query
+	disc, err := client.Peers(ctx, PeersOptions{All: true, Role: "mechanic", Query: "opencode"})
+	if err != nil {
+		t.Fatalf("Peers(discover) error: %v", err)
+	}
+	if len(disc) != 1 || disc[0].Address != "tW3" {
+		t.Fatalf("Peers(discover) = %+v, want [tW3]", disc)
+	}
+
+	// 4. Direct peer-to-peer mail W1 -> W3 (live idle -> immediate delivery)
+	sendResp, err := client.SendMail(ctx, SendMailRequest{
+		From: "lin-w1",
+		To:   "lin-w3",
+		Body: "can you check CI?",
+	})
+	if err != nil {
+		t.Fatalf("SendMail(W1->W3) error: %v", err)
+	}
+	if !sendResp.Delivered || sendResp.TargetAddress != "tW3" {
+		t.Fatalf("SendMail(W1->W3) = %+v, want delivered=true target=tW3", sendResp)
+	}
+	if got := runner.sentMessages(); len(got) != 1 || got[0][0] != "tW3" || !strings.Contains(got[0][1], "can you check CI?") {
+		t.Fatalf("runner sent = %+v, want notice to tW3", got)
+	}
+
+	// 5. Working peer W2 queues message; FlushPending delivers once idle
+	queuedResp, err := client.SendMail(ctx, SendMailRequest{
+		From: "lin-w1",
+		To:   "tW2",
+		Body: "review ready",
+	})
+	if err != nil {
+		t.Fatalf("SendMail(W1->W2) error: %v", err)
+	}
+	if queuedResp.Delivered {
+		t.Fatalf("expected working peer W2 message to remain queued")
+	}
+
+	runner.setStatus("tW2", "idle")
+	if err := srv.FlushPending(ctx); err != nil {
+		t.Fatalf("FlushPending() error: %v", err)
+	}
+	sent := runner.sentMessages()
+	if len(sent) != 2 || sent[1][0] != "tW2" || !strings.Contains(sent[1][1], "review ready") {
+		t.Fatalf("after FlushPending sent = %+v, want delivery to tW2", sent)
+	}
+
+	// 6. Offline recipient queues durably under sanitized lineage
+	offResp, err := client.SendMail(ctx, SendMailRequest{
+		From: "lin-c",
+		To:   "lin-offline-1",
+		Body: "survives restart",
+	})
+	if err != nil {
+		t.Fatalf("SendMail(offline) error: %v", err)
+	}
+	if offResp.Delivered {
+		t.Fatalf("offline send should not report delivered")
+	}
+	offInbox, err := mail.Inbox(stateDir, "lin-offline-1", true)
+	if err != nil || len(offInbox) != 1 || offInbox[0].Body != "survives restart" {
+		t.Fatalf("offline durable inbox = %+v, err=%v", offInbox, err)
+	}
+
+	// 7. Inbox + Ack via HTTP client
+	inbox, err := client.Inbox(ctx, "lin-w3", true)
+	if err != nil {
+		t.Fatalf("Inbox(lin-w3) error: %v", err)
+	}
+	if len(inbox.Messages) != 1 || !inbox.Messages[0].Delivered {
+		t.Fatalf("Inbox(lin-w3) = %+v", inbox)
+	}
+	if err := client.Ack(ctx, "lin-w3", sendResp.Message.ID); err != nil {
+		t.Fatalf("Ack(lin-w3) error: %v", err)
+	}
+	unreadAfter, err := client.Inbox(ctx, "lin-w3", true)
+	if err != nil {
+		t.Fatalf("Inbox(lin-w3, unread) error: %v", err)
+	}
+	if len(unreadAfter.Messages) != 0 {
+		t.Fatalf("expected 0 unread after ack, got %+v", unreadAfter.Messages)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve() returned error on cancel: %v", err)
+	}
+}
+
+func TestClient_Unavailable(t *testing.T) {
+	t.Parallel()
+	sockPath := filepath.Join(t.TempDir(), "does-not-exist.sock")
+	client := NewClient(sockPath)
+	_, err := client.Health(context.Background())
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Health() err = %v, want ErrUnavailable", err)
+	}
+}
