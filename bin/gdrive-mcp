@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# gdrive-mcp: resolve node/npx without relying on login-shell PATH (nvm).
+# The opencode service spawns MCP servers without direnv hooks; a bare
+# `npx` fails with "NotFound: ChildProcess.spawn (npx ...)". Resolve the
+# binary explicitly, prepend its directory to PATH, then exec.
+set -euo pipefail
+
+NODE_BIN="$(command -v node || true)"
+if [[ -z "$NODE_BIN" ]]; then
+  v="$(cat "$HOME/.nvm/alias/default" 2>/dev/null)"
+  [[ -n "$v" && -x "$HOME/.nvm/versions/node/$v/bin/node" ]] && NODE_BIN="$HOME/.nvm/versions/node/$v/bin/node"
+  [[ -z "$NODE_BIN" ]] && NODE_BIN="$(ls -t "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | head -1)"
+fi
+[[ -n "$NODE_BIN" ]] || { echo "gdrive-mcp: no node found (install nvm or node)" >&2; exit 1; }
+export PATH="$(dirname "$NODE_BIN"):$PATH"
+exec npx -y @isaacphi/mcp-gdrive

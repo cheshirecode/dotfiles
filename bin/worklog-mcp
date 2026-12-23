@@ -13,4 +13,13 @@ fi
 eval "$(direnv export bash 2>/dev/null | grep -E '^export (WORKLOG_MCP_SERVER|WORKLOG_REPO)=' || true)"
 SERVER="${WORKLOG_MCP_SERVER:-$DIR/packages/worklog-memory-mcp/server.js}"
 [[ -f "$SERVER" ]] || { echo "worklog-mcp: server.js not found at $SERVER" >&2; exit 1; }
-WORKLOG_REPO="${WORKLOG_REPO:-$HOME/projects/_worklog}" exec node "$SERVER"
+# The opencode service spawns MCP servers without login-shell PATH, so bare
+# `node` (an nvm shim) resolves empty and the server dies with exit 127.
+NODE_BIN="$(command -v node || true)"
+if [[ -z "$NODE_BIN" ]]; then
+  v="$(cat "$HOME/.nvm/alias/default" 2>/dev/null)"
+  [[ -n "$v" && -x "$HOME/.nvm/versions/node/$v/bin/node" ]] && NODE_BIN="$HOME/.nvm/versions/node/$v/bin/node"
+  [[ -z "$NODE_BIN" ]] && NODE_BIN="$(ls -t "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | head -1)"
+fi
+[[ -n "$NODE_BIN" ]] || { echo "worklog-mcp: no node found (install nvm or node)" >&2; exit 1; }
+WORKLOG_REPO="${WORKLOG_REPO:-$HOME/projects/_worklog}" exec "$NODE_BIN" "$SERVER"

@@ -71,9 +71,7 @@
     "gdrive": {
       "type": "local",
       "command": [
-        "npx",
-        "-y",
-        "@isaacphi/mcp-gdrive"
+        "{env:HOME}/.local/bin/gdrive-mcp"
       ],
       "enabled": true,
       "environment": {
