@@ -12,5 +12,6 @@ if [[ -z "$NODE_BIN" ]]; then
   [[ -z "$NODE_BIN" ]] && NODE_BIN="$(ls -t "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | head -1)"
 fi
 [[ -n "$NODE_BIN" ]] || { echo "gdrive-mcp: no node found (install nvm or node)" >&2; exit 1; }
-export PATH="$(dirname "$NODE_BIN"):$PATH"
+NODE_DIR="$(dirname "$NODE_BIN")"
+export PATH="$NODE_DIR:$PATH"
 exec npx -y @isaacphi/mcp-gdrive
