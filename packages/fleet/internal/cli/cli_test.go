@@ -14,6 +14,7 @@ import (
 
 	"github.com/cheshirecode/fleet/internal/agent"
 	"github.com/cheshirecode/fleet/internal/config"
+	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
@@ -505,7 +506,7 @@ func TestCycle_RefusalsAndDryRun(t *testing.T) {
 			name: "refuses unknown telemetry (agy) without --force",
 			args: []string{"cycle", "fl0-coder-1"},
 			setupMock: func(m *mockHC) {
-				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-agy","fleet.harness":"agy"}}`
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-agy","fleet.harness":"agy"}}`
 			},
 			wantRC:         3,
 			wantErrSubstr:  "state=unknown",
@@ -517,7 +518,7 @@ func TestCycle_RefusalsAndDryRun(t *testing.T) {
 			name: "refuses below-threshold opencode without --force",
 			args: []string{"cycle", "fl0-coder-1"},
 			setupMock: func(m *mockHC) {
-				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-oc","fleet.harness":"opencode"}}`
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-oc","fleet.harness":"opencode"}}`
 				m.readByID["t4"] = "18.0K (2%) · $0.00\n"
 			},
 			wantRC:         3,
@@ -530,7 +531,7 @@ func TestCycle_RefusalsAndDryRun(t *testing.T) {
 			name: "dry-run --json prints plan without touching terminals or state",
 			args: []string{"cycle", "fl0-coder-1", "--dry-run", "--json"},
 			setupMock: func(m *mockHC) {
-				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-dry","fleet.harness":"opencode","fleet.model":"m1","herdr.space":"sp7"}}`
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-dry","fleet.harness":"opencode","fleet.model":"m1","herdr.space":"sp7"}}`
 				m.readByID["t4"] = "160.0K (16%) · $0.10\n"
 			},
 			wantRC:         0,
@@ -1024,7 +1025,7 @@ func TestCycle_SelfAndLiveChildrenSpawnFirst(t *testing.T) {
 		`{"address":"tOrch","name":"fl0-orch-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}},` +
 		`{"address":"tChild","name":"fl1-coder-1","parent":"tOrch","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-child"}}` +
 		`]}`
-	mock.getByID["tOrch"] = `{"address":"tOrch","name":"fl0-orch-1","state":"live","cwd":"/repo","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
+	mock.getByID["tOrch"] = `{"address":"tOrch","name":"fl0-orch-1","state":"live","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
 	mock.getByID["tNew"] = `{"address":"tNew","name":"fl0-orchestrator-1","state":"live","first_message":{"sent":true}}`
 	mock.readByID["tOrch"] = "160.0K (16%)"
 	mock.runJSON = `{"address":"tNew","name":"fl0-orchestrator-1","state":"live"}`
@@ -1144,7 +1145,7 @@ func TestCycle_RetiredPredecessorAndSpawnFirstFreshName(t *testing.T) {
 		`{"address":"tOld0","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}},` +
 		`{"address":"tCur","name":"fl0-orchestrator-2","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}` +
 		`]}`
-	mock.getByID["tCur"] = `{"address":"tCur","name":"fl0-orchestrator-2","state":"live","cwd":"/repo","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
+	mock.getByID["tCur"] = `{"address":"tCur","name":"fl0-orchestrator-2","state":"live","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"opencode"}}`
 	mock.getByID["tNext"] = `{"address":"tNext","name":"fl0-orchestrator-3","state":"live","first_message":{"sent":true}}`
 	mock.readByID["tCur"] = "170.0K (17%)"
 	mock.runJSON = `{"address":"tNext","name":"fl0-orchestrator-3","state":"live"}`
@@ -1186,5 +1187,189 @@ func TestCycle_RetiredPredecessorAndSpawnFirstFreshName(t *testing.T) {
 	}
 	if runIdx == -1 || killIdx == -1 || runIdx > killIdx {
 		t.Fatalf("expected run before kill in spawn-first mode, runIdx=%d killIdx=%d calls=%v", runIdx, killIdx, mock.calls)
+	}
+}
+
+func TestCycle_RefusesWorkingAndEmptyWithoutForce_AndIncludesBridgeNote(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateBase := filepath.Join(dir, "state")
+	fleetState := filepath.Join(stateBase, "herdr-fleet")
+	emptyCfg := filepath.Join(dir, "empty.cfg")
+
+	if _, err := bridge.Write(fleetState, "lin-br", "slug-42", "abc123", "next: finish verification"); err != nil {
+		t.Fatalf("bridge.Write error: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		status string
+		wantRC int
+	}{
+		{"working refused", `,"status":{"state":"working"}`, 3},
+		{"empty refused", ``, 3},
+		{"idle allowed", `,"status":{"state":"idle"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mock := newMockHC()
+			mock.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo"` + tc.status + `,"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-br","fleet.harness":"opencode"}}`
+			mock.readByID["t4"] = "175.0K (17%)\n"
+			deps, out, stderr := testDeps(mock, map[string]string{
+				"HERDR_FLEET_CONFIG": emptyCfg,
+				"XDG_STATE_HOME":     stateBase,
+			}, map[string]bool{"hc": true})
+			deps.ExecCmd = func(_ context.Context, _ string, _ ...string) ([]byte, []byte, int, error) {
+				return nil, nil, 128, nil
+			}
+			rc := Run(context.Background(), []string{"cycle", "fl0-coder-1", "--dry-run", "--json"}, deps)
+			if rc != tc.wantRC {
+				t.Fatalf("rc=%d, want %d (out=%q err=%q)", rc, tc.wantRC, out.String(), stderr.String())
+			}
+			if tc.wantRC == 0 {
+				if !strings.Contains(out.String(), "slug-42") || !strings.Contains(out.String(), "next: finish verification") {
+					t.Fatalf("expected bridge note in cycle brief, got: %s", out.String())
+				}
+			} else if !strings.Contains(stderr.String(), "fail-closed") {
+				t.Fatalf("expected fail-closed refusal in stderr, got: %s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestBridgeCLI_WriteReadCheck(t *testing.T) {
+	t.Parallel()
+	stateBase := t.TempDir()
+	envMap := map[string]string{"XDG_STATE_HOME": stateBase}
+
+	// Missing note: read exits non-zero, check reports absent with exit 0.
+	mock := newMockHC()
+	deps, out, stderr := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"bridge", "read", "--lineage", "lin-miss"}, deps); rc == 0 {
+		t.Fatalf("expected non-zero rc for absent bridge read")
+	} else if !strings.Contains(stderr.String(), "absent") {
+		t.Fatalf("expected absent message, got %q", stderr.String())
+	}
+
+	deps, out, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"bridge", "check", "--lineage", "lin-miss", "--json"}, deps); rc != 0 {
+		t.Fatalf("check absent rc=%d, want 0 (err=%q)", rc, stderr.String())
+	} else if !strings.Contains(out.String(), `"state": "absent"`) {
+		t.Fatalf("expected state=absent, got %s", out.String())
+	}
+
+	// Write via stdin marker (-) succeeds.
+	deps, out, stderr = testDeps(mock, envMap, map[string]bool{})
+	deps.Stdin = strings.NewReader("handoff body")
+	if rc := Run(context.Background(), []string{"bridge", "write", "--lineage", "lin-cli", "--worklog-slug", "wl-1", "-"}, deps); rc != 0 {
+		t.Fatalf("bridge write rc=%d, err=%q", rc, stderr.String())
+	}
+
+	// Read prints content.
+	deps, out, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"bridge", "read", "--lineage", "lin-cli"}, deps); rc != 0 {
+		t.Fatalf("bridge read rc=%d, err=%q", rc, stderr.String())
+	}
+	if !strings.Contains(out.String(), "handoff body") || !strings.Contains(out.String(), "wl-1") {
+		t.Fatalf("bridge read output = %q", out.String())
+	}
+
+	// Over-cap write returns exit 3.
+	deps, out, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"bridge", "write", "--lineage", "lin-big", strings.Repeat("x", bridge.MaxBytes+1)}, deps); rc != 3 {
+		t.Fatalf("over-cap write rc=%d, want 3 (err=%q)", rc, stderr.String())
+	}
+
+	// Check over-cap file returns exit 3.
+	bigFile := filepath.Join(t.TempDir(), "big.md")
+	if err := os.WriteFile(bigFile, []byte(strings.Repeat("y", bridge.MaxBytes+5)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps, out, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"bridge", "check", "--path", bigFile}, deps); rc != 3 {
+		t.Fatalf("over-cap check rc=%d, want 3 (out=%q err=%q)", rc, out.String(), stderr.String())
+	}
+}
+
+func TestDoctor_BridgeBudgetStates(t *testing.T) {
+	t.Parallel()
+	newDoctorMock := func() *mockHC {
+		return newMockHC()
+	}
+
+	// 1. absent
+	stateAbsent := t.TempDir()
+	deps, out, _ := testDeps(newDoctorMock(), map[string]string{"XDG_STATE_HOME": stateAbsent}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor absent rc=%d, out=%s", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "bridge: absent") {
+		t.Fatalf("expected bridge: absent, got %s", out.String())
+	}
+
+	// 2. ok
+	stateOK := t.TempDir()
+	if _, err := bridge.WriteRaw(filepath.Join(stateOK, "herdr-fleet"), "lin-1", "small"); err != nil {
+		t.Fatal(err)
+	}
+	deps, out, _ = testDeps(newDoctorMock(), map[string]string{"XDG_STATE_HOME": stateOK}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor ok rc=%d, out=%s", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "bridge: ok (1)") {
+		t.Fatalf("expected bridge: ok (1), got %s", out.String())
+	}
+
+	// 3. over-cap
+	stateOver := t.TempDir()
+	p, err := bridge.Path(filepath.Join(stateOver, "herdr-fleet"), "lin-over")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Repeat("z", bridge.MaxBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps, out, _ = testDeps(newDoctorMock(), map[string]string{"XDG_STATE_HOME": stateOver}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor over-cap rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "bridge over-cap:") {
+		t.Fatalf("expected bridge over-cap message, got %s", out.String())
+	}
+}
+
+func TestReadyToCycleAndBusyCLI_UnavailableAndOverCap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	envMap := map[string]string{
+		"XDG_RUNTIME_DIR": dir,
+		"XDG_STATE_HOME":  filepath.Join(dir, "state"),
+		"FLEET_LINEAGE":   "lin-self",
+	}
+	mock := newMockHC()
+
+	// Over-cap --note on ready-to-cycle returns exit 3 before calling station.
+	deps, _, stderr := testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-cycle", "--note", strings.Repeat("a", bridge.MaxBytes+1)}, deps); rc != 3 {
+		t.Fatalf("ready-to-cycle over-cap rc=%d, want 3 (err=%q)", rc, stderr.String())
+	}
+
+	// Station unreachable returns exit 1 for both ready-to-cycle and busy.
+	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-cycle", "--note", "safe"}, deps); rc != 1 {
+		t.Fatalf("ready-to-cycle unavailable rc=%d, want 1 (err=%q)", rc, stderr.String())
+	}
+	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"busy", "--ttl", "10m", "--reason", "testing"}, deps); rc != 1 {
+		t.Fatalf("busy unavailable rc=%d, want 1 (err=%q)", rc, stderr.String())
+	}
+
+	// Invalid TTL over 60m rejected with exit 2.
+	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"busy", "--ttl", "90m"}, deps); rc != 2 {
+		t.Fatalf("busy ttl>60m rc=%d, want 2 (err=%q)", rc, stderr.String())
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/agent"
+	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/brief"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
@@ -54,6 +55,7 @@ var shortLaneAliases = map[string]string{
 // Deps supplies host dependencies for unit-testable CLI execution.
 type Deps struct {
 	Client   *hc.Client
+	Stdin    io.Reader
 	Stdout   io.Writer
 	Stderr   io.Writer
 	Getenv   func(string) string
@@ -85,6 +87,9 @@ func defaultExecCmd(ctx context.Context, name string, args ...string) ([]byte, [
 func (d *Deps) fillDefaults() {
 	if d.Client == nil {
 		d.Client = hc.New(nil)
+	}
+	if d.Stdin == nil {
+		d.Stdin = os.Stdin
 	}
 	if d.Stdout == nil {
 		d.Stdout = os.Stdout
@@ -179,6 +184,12 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdWho(ctx, args[1:], deps)
 	case "discover":
 		return cmdDiscover(ctx, args[1:], deps)
+	case "ready-to-cycle":
+		return cmdReadyToCycle(ctx, args[1:], deps)
+	case "busy":
+		return cmdBusy(ctx, args[1:], deps)
+	case "bridge":
+		return cmdBridge(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -216,6 +227,15 @@ func printUsage(w io.Writer) {
   who [--all] [--json]           List peers scoped to caller's subtree (or --all)
   discover [query] [--role NAME] [--json]
                                  Cross-subtree peer discovery directory query
+  ready-to-cycle [--note TEXT] [--worklog-slug SLUG] [--force] [--json]
+                                 Notify station this session is safe to respawn
+  busy [--ttl 10m] [--reason TEXT] [--clear] [--json]
+                                 Set or clear a bounded respawn deferral lease
+  bridge write [--lineage ID] [--worklog-slug SLUG] (--file F | - | TEXT...)
+                                 Write a <= 3072-byte per-lineage bridge note
+  bridge read [--lineage ID]     Read a lineage bridge note
+  bridge check [--lineage ID | --all | --path FILE] [--max-bytes 3072] [--json]
+                                 Report four-state byte budget (ok/over-cap/absent/unknown)
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -297,12 +317,40 @@ func cmdDoctor(ctx context.Context, deps Deps) int {
 		rc = 1
 	}
 
+	stateDir := config.StateDir(deps.Getenv)
+	bridgeResults, bErr := bridge.CheckAll(stateDir, bridge.MaxBytes)
+	bridgeStatus := "absent"
+	if bErr != nil {
+		_, _ = fmt.Fprintf(deps.Stdout, "bridge: unknown (%v)\n", bErr)
+		bridgeStatus = "unknown"
+		rc = 1
+	} else if len(bridgeResults) == 0 {
+		bridgeStatus = "absent"
+	} else {
+		overCount := 0
+		for _, br := range bridgeResults {
+			if br.State == bridge.StateOverCap {
+				overCount++
+				_, _ = fmt.Fprintf(deps.Stdout, "bridge over-cap: %s (%d/%d bytes)\n", br.Path, br.ByteCount, br.MaxBytes)
+			} else if br.State == bridge.StateUnknown {
+				_, _ = fmt.Fprintf(deps.Stdout, "bridge unknown: %s (%s)\n", br.Path, br.Detail)
+				rc = 1
+			}
+		}
+		if overCount > 0 {
+			bridgeStatus = fmt.Sprintf("over-cap (%d)", overCount)
+			rc = 1
+		} else {
+			bridgeStatus = fmt.Sprintf("ok (%d)", len(bridgeResults))
+		}
+	}
+
 	if rc == 0 {
 		ver := status.Version
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s)\n", ver, strings.Join(found, " "))
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s)\n", ver, strings.Join(found, " "), bridgeStatus)
 	}
 	return rc
 }
@@ -1277,6 +1325,12 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 	if trimmed := strings.TrimSpace(extraBrief); trimmed != "" {
 		parts = append(parts, trimmed)
 	}
+	stateDir := config.StateDir(deps.Getenv)
+	if stateDir != "" && lineageID != "" {
+		if note, n, err := bridge.Read(stateDir, lineageID); err == nil && n > 0 && n <= bridge.MaxBytes {
+			parts = append(parts, "## Bridge note\n"+strings.TrimSpace(note))
+		}
+	}
 	if len(liveChildren) > 0 {
 		lines := make([]string, 0, len(liveChildren))
 		for _, c := range liveChildren {
@@ -1413,6 +1467,20 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	cwd := term.Cwd
 	if cwd == "" {
 		cwd = wtPath
+	}
+
+	if !opts.force && !isCycleSafeStatus(term) {
+		st := cyclePeerStatus(term)
+		if st == "" {
+			st = "unknown"
+		}
+		_, _ = fmt.Fprintf(
+			deps.Stderr,
+			"cycle: refused: %s status is %q (fail-closed: only idle/done may cycle without --force)\n",
+			opts.target,
+			st,
+		)
+		return 3
 	}
 
 	probeRes := telemetry.ProbeTerminal(ctx, deps.Client, term, cfg.RespawnTokens(), deps.Getenv)
@@ -2476,4 +2544,494 @@ func writePeers(w io.Writer, peers []station.Peer, jsonOut bool) {
 		)
 	}
 	_ = tw.Flush()
+}
+
+func cyclePeerStatus(term hc.Terminal) string {
+	if term.Status != nil && strings.TrimSpace(term.Status.State) != "" {
+		return strings.TrimSpace(term.Status.State)
+	}
+	if term.Labels != nil {
+		if s := strings.TrimSpace(term.Labels["fleet.status"]); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func isCycleSafeStatus(term hc.Terminal) bool {
+	switch strings.ToLower(cyclePeerStatus(term)) {
+	case "idle", "done":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveSelfIdentity(ctx context.Context, deps Deps) (lineageID, addr string) {
+	addr = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	if addr != "" {
+		if term, _, err := deps.Client.Get(ctx, addr); err == nil {
+			if l := strings.TrimSpace(term.Labels["fleet.lineage"]); l != "" {
+				return l, addr
+			}
+			if term.Name != "" {
+				return term.Name, addr
+			}
+		}
+	}
+	if l := strings.TrimSpace(deps.Getenv("FLEET_LINEAGE")); l != "" {
+		return l, addr
+	}
+	return "", addr
+}
+
+func cmdReadyToCycle(ctx context.Context, args []string, deps Deps) int {
+	note := ""
+	worklogSlug := ""
+	force := false
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--note":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+				return 2
+			}
+			note, i = v, next
+		case strings.HasPrefix(arg, "--note="):
+			note = strings.TrimPrefix(arg, "--note=")
+		case arg == "--worklog-slug":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+				return 2
+			}
+			worklogSlug, i = v, next
+		case strings.HasPrefix(arg, "--worklog-slug="):
+			worklogSlug = strings.TrimPrefix(arg, "--worklog-slug=")
+		case arg == "--force":
+			force = true
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h" || arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet ready-to-cycle [--note TEXT] [--worklog-slug SLUG] [--force] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	lin, addr := resolveSelfIdentity(ctx, deps)
+	if lin == "" && addr == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: ready-to-cycle: cannot determine lineage or HC_TERMINAL_ID")
+		return 2
+	}
+
+	if strings.TrimSpace(note) != "" || strings.TrimSpace(worklogSlug) != "" {
+		bLin := lin
+		if bLin == "" {
+			bLin = addr
+		}
+		head := ""
+		if cwd, err := deps.Getwd(); err == nil && cwd != "" {
+			if out, _, code, err := deps.ExecCmd(ctx, "git", "-C", cwd, "rev-parse", "--short", "HEAD"); err == nil && code == 0 {
+				head = strings.TrimSpace(string(out))
+			}
+		}
+		if _, err := bridge.Write(config.StateDir(deps.Getenv), bLin, worklogSlug, head, note); err != nil {
+			if errors.Is(err, bridge.ErrTooLarge) {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+				return 3
+			}
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: write bridge: %v\n", err)
+			return 1
+		}
+	}
+
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	resp, err := client.ReadyToCycle(ctx, station.ReadyRequest{
+		Lineage: lin,
+		Address: addr,
+		Note:    note,
+		Force:   force,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+		return 1
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(resp)
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "ready-to-cycle: ok key=%s cycle_triggered=%v\n", resp.Key, resp.CycleTriggered)
+	return 0
+}
+
+func cmdBusy(ctx context.Context, args []string, deps Deps) int {
+	ttl := ""
+	reason := ""
+	clear := false
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--ttl":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: %v\n", err)
+				return 2
+			}
+			ttl, i = v, next
+		case strings.HasPrefix(arg, "--ttl="):
+			ttl = strings.TrimPrefix(arg, "--ttl=")
+		case arg == "--reason":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: %v\n", err)
+				return 2
+			}
+			reason, i = v, next
+		case strings.HasPrefix(arg, "--reason="):
+			reason = strings.TrimPrefix(arg, "--reason=")
+		case arg == "--clear":
+			clear = true
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h" || arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet busy [--ttl 10m] [--reason TEXT] [--clear] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	if !clear && strings.TrimSpace(ttl) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(ttl))
+		if err != nil || d <= 0 || d > station.MaxBusyTTL {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: invalid --ttl %q (must be > 0 and <= %s)\n", ttl, station.MaxBusyTTL)
+			return 2
+		}
+	}
+
+	lin, addr := resolveSelfIdentity(ctx, deps)
+	if lin == "" && addr == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: busy: cannot determine lineage or HC_TERMINAL_ID")
+		return 2
+	}
+
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	resp, err := client.SetBusy(ctx, station.BusyRequest{
+		Lineage: lin,
+		Address: addr,
+		TTL:     ttl,
+		Reason:  reason,
+		Clear:   clear,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: %v\n", err)
+		return 1
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(resp)
+		return 0
+	}
+	if clear {
+		_, _ = fmt.Fprintf(deps.Stdout, "busy: cleared key=%s\n", resp.Key)
+		return 0
+	}
+	until := "-"
+	if resp.BusyUntil != nil {
+		until = resp.BusyUntil.UTC().Format(time.RFC3339)
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "busy: ok key=%s until=%s\n", resp.Key, until)
+	return 0
+}
+
+func cmdBridge(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet bridge write|read|check [options]")
+		return 0
+	}
+	switch args[0] {
+	case "write":
+		return cmdBridgeWrite(ctx, args[1:], deps)
+	case "read":
+		return cmdBridgeRead(ctx, args[1:], deps)
+	case "check":
+		return cmdBridgeCheck(ctx, args[1:], deps)
+	default:
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge: unknown subcommand %q (expected write|read|check)\n", args[0])
+		return 2
+	}
+}
+
+func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
+	lin := ""
+	worklogSlug := ""
+	filePath := ""
+	useStdin := false
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
+				return 2
+			}
+			lin, i = v, next
+		case strings.HasPrefix(arg, "--lineage="):
+			lin = strings.TrimPrefix(arg, "--lineage=")
+		case arg == "--worklog-slug":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
+				return 2
+			}
+			worklogSlug, i = v, next
+		case strings.HasPrefix(arg, "--worklog-slug="):
+			worklogSlug = strings.TrimPrefix(arg, "--worklog-slug=")
+		case arg == "--file":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
+				return 2
+			}
+			filePath, i = v, next
+		case strings.HasPrefix(arg, "--file="):
+			filePath = strings.TrimPrefix(arg, "--file=")
+		case arg == "-":
+			useStdin = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+
+	if lin == "" {
+		l, addr := resolveSelfIdentity(ctx, deps)
+		lin = l
+		if lin == "" {
+			lin = addr
+		}
+	}
+	if lin == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: bridge write: missing --lineage (and HC_TERMINAL_ID unset)")
+		return 2
+	}
+
+	var body string
+	switch {
+	case filePath != "":
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: read %s: %v\n", filePath, err)
+			return 2
+		}
+		body = string(raw)
+	case useStdin || len(pos) == 0:
+		raw, err := io.ReadAll(io.LimitReader(deps.Stdin, 1<<20))
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: read stdin: %v\n", err)
+			return 1
+		}
+		body = string(raw)
+	default:
+		body = strings.Join(pos, " ")
+	}
+
+	head := ""
+	if cwd, err := deps.Getwd(); err == nil && cwd != "" {
+		if out, _, code, err := deps.ExecCmd(ctx, "git", "-C", cwd, "rev-parse", "--short", "HEAD"); err == nil && code == 0 {
+			head = strings.TrimSpace(string(out))
+		}
+	}
+
+	n, err := bridge.Write(config.StateDir(deps.Getenv), lin, worklogSlug, head, body)
+	if err != nil {
+		if errors.Is(err, bridge.ErrTooLarge) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
+			return 3
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
+		return 2
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "bridge: wrote %s (%d/%d bytes)\n", lin, n, bridge.MaxBytes)
+	return 0
+}
+
+func cmdBridgeRead(ctx context.Context, args []string, deps Deps) int {
+	lin := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge read: %v\n", err)
+				return 2
+			}
+			lin, i = v, next
+		case strings.HasPrefix(arg, "--lineage="):
+			lin = strings.TrimPrefix(arg, "--lineage=")
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge read: unknown option %s\n", arg)
+			return 2
+		}
+	}
+	if lin == "" {
+		l, addr := resolveSelfIdentity(ctx, deps)
+		lin = l
+		if lin == "" {
+			lin = addr
+		}
+	}
+	if lin == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: bridge read: missing --lineage (and HC_TERMINAL_ID unset)")
+		return 2
+	}
+
+	content, _, err := bridge.Read(config.StateDir(deps.Getenv), lin)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			_, _ = fmt.Fprintf(deps.Stderr, "bridge: absent (%s)\n", lin)
+			return 1
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge read: %v\n", err)
+		return 1
+	}
+	_, _ = io.WriteString(deps.Stdout, content)
+	return 0
+}
+
+func cmdBridgeCheck(ctx context.Context, args []string, deps Deps) int {
+	lin := ""
+	filePath := ""
+	checkAll := false
+	maxBytes := bridge.MaxBytes
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: %v\n", err)
+				return 2
+			}
+			lin, i = v, next
+		case strings.HasPrefix(arg, "--lineage="):
+			lin = strings.TrimPrefix(arg, "--lineage=")
+		case arg == "--path":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: %v\n", err)
+				return 2
+			}
+			filePath, i = v, next
+		case strings.HasPrefix(arg, "--path="):
+			filePath = strings.TrimPrefix(arg, "--path=")
+		case arg == "--all":
+			checkAll = true
+		case arg == "--max-bytes":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: %v\n", err)
+				return 2
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: invalid --max-bytes %q\n", v)
+				return 2
+			}
+			maxBytes, i = n, next
+		case strings.HasPrefix(arg, "--max-bytes="):
+			v := strings.TrimPrefix(arg, "--max-bytes=")
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: invalid --max-bytes %q\n", v)
+				return 2
+			}
+			maxBytes = n
+		case arg == "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	var results []bridge.CheckResult
+	stateDir := config.StateDir(deps.Getenv)
+	switch {
+	case filePath != "":
+		results = []bridge.CheckResult{bridge.CheckFile(filePath, maxBytes)}
+	case checkAll:
+		var err error
+		results, err = bridge.CheckAll(stateDir, maxBytes)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: %v\n", err)
+			return 1
+		}
+	default:
+		if lin == "" {
+			l, addr := resolveSelfIdentity(ctx, deps)
+			lin = l
+			if lin == "" {
+				lin = addr
+			}
+		}
+		if lin == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: bridge check: provide --lineage, --path, or --all")
+			return 2
+		}
+		p, err := bridge.Path(stateDir, lin)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge check: %v\n", err)
+			return 2
+		}
+		r := bridge.CheckFile(p, maxBytes)
+		r.Lineage = lin
+		results = []bridge.CheckResult{r}
+	}
+
+	rc := 0
+	for _, r := range results {
+		switch r.State {
+		case bridge.StateOverCap:
+			rc = 3
+		case bridge.StateUnknown:
+			if rc == 0 {
+				rc = 1
+			}
+		}
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(results)
+		return rc
+	}
+	if len(results) == 0 {
+		_, _ = fmt.Fprintln(deps.Stdout, "bridge: absent (no notes)")
+		return 0
+	}
+	tw := tabwriter.NewWriter(deps.Stdout, 0, 0, 2, ' ', 0)
+	for _, r := range results {
+		_, _ = fmt.Fprintf(tw, "%s\t%d/%d\t%s\t%s\n", r.State, r.ByteCount, r.MaxBytes, r.Path, r.Detail)
+	}
+	_ = tw.Flush()
+	return rc
 }

@@ -17,3 +17,8 @@ You are a fleet orchestrator inside herdr. You may start children.
 - Children never commit — and neither do you: report the verified outcome
   with evidence; the parent session ports work and commits by concern.
 - Report your consolidated outcome: `fleet report "<outcome + evidence>"`.
+- Durable context belongs in `worklog-memory`, never chat history. Keep bridge
+  notes and startup memory files `<= 3072` bytes across all harnesses in
+  `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
+- Defer auto-respawn while busy via `fleet busy`, and signal safe boundaries
+  via `fleet ready-to-cycle`.

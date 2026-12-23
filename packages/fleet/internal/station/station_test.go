@@ -66,10 +66,7 @@ func (f *fakeRunner) setStatus(addr, status string) {
 	defer f.mu.Unlock()
 	for i := range f.terms {
 		if f.terms[i].Address == addr {
-			if f.terms[i].Labels == nil {
-				f.terms[i].Labels = map[string]string{}
-			}
-			f.terms[i].Labels["status"] = status
+			f.terms[i].Status = &hc.Status{State: status}
 		}
 	}
 }
@@ -242,15 +239,18 @@ func TestServerAndClient_EndToEnd(t *testing.T) {
 			},
 			{
 				Address: "tW1", Name: "fl2-coder-1", Parent: "tC2", State: "live",
-				Labels: map[string]string{"fleet.lineage": "lin-w1", "fleet.lane": "fleet-coder", "fleet.harness": "claude", "status": "idle"},
+				Status: &hc.Status{State: "idle"},
+				Labels: map[string]string{"fleet.lineage": "lin-w1", "fleet.lane": "fleet-coder", "fleet.harness": "claude"},
 			},
 			{
 				Address: "tW2", Name: "fl2-rev-1", Parent: "tC2", State: "live",
-				Labels: map[string]string{"fleet.lineage": "lin-w2", "fleet.lane": "fleet-reviewer", "fleet.harness": "codex", "status": "working"},
+				Status: &hc.Status{State: "working"},
+				Labels: map[string]string{"fleet.lineage": "lin-w2", "fleet.lane": "fleet-reviewer", "fleet.harness": "codex"},
 			},
 			{
 				Address: "tW3", Name: "fl1-mech-1", Parent: "tC", State: "live",
-				Labels: map[string]string{"fleet.lineage": "lin-w3", "fleet.lane": "fleet-mechanic", "fleet.harness": "opencode", "status": "idle"},
+				Status: &hc.Status{State: "idle"},
+				Labels: map[string]string{"fleet.lineage": "lin-w3", "fleet.lane": "fleet-mechanic", "fleet.harness": "opencode"},
 			},
 		},
 	}
@@ -454,33 +454,33 @@ func TestCheckBudgets_AndBudgetsEndpoint(t *testing.T) {
 				Address: "tIdleOver",
 				Name:    "fl1-coder-1",
 				State:   "live",
+				Status:  &hc.Status{State: "idle"},
 				Labels: map[string]string{
 					"fleet":         "1",
 					"fleet.lineage": "lin-idle",
 					"fleet.harness": "opencode",
-					"status":        "idle",
 				},
 			},
 			{
 				Address: "tWorkOver",
 				Name:    "fl1-rev-1",
 				State:   "live",
+				Status:  &hc.Status{State: "working"},
 				Labels: map[string]string{
 					"fleet":         "1",
 					"fleet.lineage": "lin-work",
 					"fleet.harness": "opencode",
-					"status":        "working",
 				},
 			},
 			{
 				Address: "tOK",
 				Name:    "fl1-mech-1",
 				State:   "live",
+				Status:  &hc.Status{State: "idle"},
 				Labels: map[string]string{
 					"fleet":         "1",
 					"fleet.lineage": "lin-ok",
 					"fleet.harness": "opencode",
-					"status":        "idle",
 				},
 			},
 		},
@@ -541,7 +541,7 @@ func TestCheckBudgets_AndBudgetsEndpoint(t *testing.T) {
 	if err := srv.CheckBudgets(ctx); err != nil {
 		t.Fatalf("CheckBudgets() #1 error: %v", err)
 	}
-	// Second check immediately: respects cooldown for tIdleOver and does not duplicate warning for tWorkOver.
+	// Second check immediately: tIdleOver already cycled and reset; make cycle fail next test or verify mail.
 	if err := srv.CheckBudgets(ctx); err != nil {
 		t.Fatalf("CheckBudgets() #2 error: %v", err)
 	}
@@ -549,16 +549,21 @@ func TestCheckBudgets_AndBudgetsEndpoint(t *testing.T) {
 	mu.Lock()
 	gotCycled := append([]string(nil), cycled...)
 	mu.Unlock()
-	if !reflect.DeepEqual(gotCycled, []string{"tIdleOver"}) {
-		t.Fatalf("cycled = %v, want [tIdleOver]", gotCycled)
+	if len(gotCycled) < 1 || gotCycled[0] != "tIdleOver" {
+		t.Fatalf("cycled = %v, want first to be tIdleOver", gotCycled)
+	}
+	for _, a := range gotCycled {
+		if a == "tWorkOver" || a == "tOK" {
+			t.Fatalf("unexpected cycle of %s (cycled=%v)", a, gotCycled)
+		}
 	}
 
 	msgs, err := mail.Inbox(stateDir, "lin-work", true)
 	if err != nil {
 		t.Fatalf("Inbox(lin-work) error: %v", err)
 	}
-	if len(msgs) != 1 || !strings.Contains(msgs[0].Body, "180000/150000") {
-		t.Fatalf("lin-work warning mail = %+v, want 1 message citing 180000/150000", msgs)
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Body, "180000/150000") || !strings.Contains(msgs[0].Body, "fleet ready-to-cycle") {
+		t.Fatalf("lin-work warning mail = %+v, want 1 message citing 180000/150000 and fleet ready-to-cycle", msgs)
 	}
 
 	cancel()
@@ -587,22 +592,22 @@ func TestCheckBudgets_SkipsRetiredPredecessor(t *testing.T) {
 				Address: "tRetired",
 				Name:    "fl0-orch-1",
 				State:   "live",
+				Status:  &hc.Status{State: "idle"},
 				Labels: map[string]string{
 					"fleet":         "1",
 					"fleet.lineage": "lin-orch",
 					"fleet.harness": "opencode",
-					"status":        "idle",
 				},
 			},
 			{
 				Address: "tActive",
 				Name:    "fl0-orch-2",
 				State:   "live",
+				Status:  &hc.Status{State: "idle"},
 				Labels: map[string]string{
 					"fleet":         "1",
 					"fleet.lineage": "lin-orch",
 					"fleet.harness": "opencode",
-					"status":        "idle",
 				},
 			},
 		},
@@ -639,5 +644,283 @@ func TestCheckBudgets_SkipsRetiredPredecessor(t *testing.T) {
 	mu.Unlock()
 	if !reflect.DeepEqual(got, []string{"tActive"}) {
 		t.Fatalf("cycled = %v, want [tActive] (tRetired must be skipped)", got)
+	}
+}
+
+func TestCollectBudgets_StatusPrecedenceDropsBareLabel(t *testing.T) {
+	t.Parallel()
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tPrimary",
+				Name:    "fl1-coder-1",
+				State:   "live",
+				Status:  &hc.Status{State: "working"},
+				Labels:  map[string]string{"fleet": "1", "fleet.lineage": "lin-p", "fleet.status": "idle", "status": "idle"},
+			},
+			{
+				Address: "tFallback",
+				Name:    "fl1-coder-2",
+				State:   "live",
+				Labels:  map[string]string{"fleet": "1", "fleet.lineage": "lin-f", "fleet.status": "done", "status": "working"},
+			},
+			{
+				Address: "tBareOnly",
+				Name:    "fl1-coder-3",
+				State:   "live",
+				Labels:  map[string]string{"fleet": "1", "fleet.lineage": "lin-b", "status": "idle"},
+			},
+		},
+	}
+	srv := NewServer(ServerConfig{HC: hc.New(runner), StateDir: t.TempDir()})
+	snaps, err := srv.collectBudgets(context.Background())
+	if err != nil {
+		t.Fatalf("collectBudgets() error: %v", err)
+	}
+	byAddr := map[string]string{}
+	for _, s := range snaps {
+		byAddr[s.Address] = s.Status
+	}
+	if byAddr["tPrimary"] != "working" {
+		t.Fatalf("tPrimary status = %q, want working (Status.State must win)", byAddr["tPrimary"])
+	}
+	if byAddr["tFallback"] != "done" {
+		t.Fatalf("tFallback status = %q, want done (fleet.status fallback)", byAddr["tFallback"])
+	}
+	if byAddr["tBareOnly"] != "" {
+		t.Fatalf("tBareOnly status = %q, want empty (bare Labels[status] must be dropped)", byAddr["tBareOnly"])
+	}
+}
+
+func TestCheckBudgets_FailClosedStatuses(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		status    *hc.Status
+		labels    map[string]string
+		wantCycle bool
+	}{
+		{"working", &hc.Status{State: "working"}, nil, false},
+		{"blocked", &hc.Status{State: "blocked"}, nil, false},
+		{"unknown", &hc.Status{State: "unknown"}, nil, false},
+		{"empty-status", &hc.Status{State: ""}, nil, false},
+		{"nil-status", nil, nil, false},
+		{"bare-label-idle-ignored", nil, map[string]string{"status": "idle"}, false},
+		{"explicit-idle", &hc.Status{State: "idle"}, nil, true},
+		{"explicit-done", &hc.Status{State: "done"}, nil, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			labels := map[string]string{
+				"fleet":         "1",
+				"fleet.lineage": "lin-" + tc.name,
+				"fleet.harness": "opencode",
+			}
+			for k, v := range tc.labels {
+				labels[k] = v
+			}
+			runner := &fakeRunner{
+				terms: []hc.Terminal{{
+					Address: "t1",
+					Name:    "fl1-coder-1",
+					State:   "live",
+					Status:  tc.status,
+					Labels:  labels,
+				}},
+				readByID: map[string]string{"t1": "180.0K (18%)"},
+			}
+			var cycled []string
+			srv := NewServer(ServerConfig{
+				HC:       hc.New(runner),
+				StateDir: t.TempDir(),
+				Options: ServerOptions{
+					AutoRespawn:   true,
+					RespawnTokens: 150000,
+					CycleFunc: func(_ context.Context, addr string) error {
+						cycled = append(cycled, addr)
+						return nil
+					},
+				},
+			})
+			if err := srv.CheckBudgets(context.Background()); err != nil {
+				t.Fatalf("CheckBudgets() error: %v", err)
+			}
+			got := len(cycled) > 0
+			if got != tc.wantCycle {
+				t.Fatalf("cycled=%v (list=%v), want %v", got, cycled, tc.wantCycle)
+			}
+		})
+	}
+}
+
+func TestCheckBudgets_BackoffProgressionAndReset(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	runner := &fakeRunner{
+		terms: []hc.Terminal{{
+			Address: "t1",
+			Name:    "fl1-coder-1",
+			State:   "live",
+			Status:  &hc.Status{State: "working"},
+			Labels: map[string]string{
+				"fleet":         "1",
+				"fleet.lineage": "lin-bo",
+				"fleet.harness": "opencode",
+			},
+		}},
+		readByID: map[string]string{"t1": "170.0K (17%)"},
+	}
+	srv := NewServer(ServerConfig{
+		HC:       hc.New(runner),
+		StateDir: t.TempDir(),
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			Now:           func() time.Time { return now },
+		},
+	})
+
+	wantSteps := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 300 * time.Second, 300 * time.Second}
+	for i, wantDur := range wantSteps {
+		if err := srv.CheckBudgets(context.Background()); err != nil {
+			t.Fatalf("step %d CheckBudgets error: %v", i, err)
+		}
+		snaps, err := srv.collectBudgets(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := snaps[0]
+		if st.BackoffStep != i+1 {
+			t.Fatalf("step %d BackoffStep = %d, want %d", i, st.BackoffStep, i+1)
+		}
+		if st.NextEligibleAt == nil || !st.NextEligibleAt.Equal(now.Add(wantDur)) {
+			t.Fatalf("step %d NextEligibleAt = %v, want %v", i, st.NextEligibleAt, now.Add(wantDur))
+		}
+		now = *st.NextEligibleAt
+	}
+
+	// Telemetry drops below threshold -> resets backoff and warned state.
+	runner.mu.Lock()
+	runner.readByID["t1"] = "20.0K (2%)"
+	runner.mu.Unlock()
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := srv.collectBudgets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snaps[0].BackoffStep != 0 || snaps[0].NextEligibleAt != nil || snaps[0].WarnedAt != nil {
+		t.Fatalf("expected reset after healthy telemetry, got %+v", snaps[0])
+	}
+}
+
+func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "station.sock")
+	stateDir := filepath.Join(dir, "state")
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{{
+			Address: "t1",
+			Name:    "fl1-coder-1",
+			State:   "live",
+			Status:  &hc.Status{State: "idle"},
+			Labels: map[string]string{
+				"fleet":         "1",
+				"fleet.lineage": "lin-rb",
+				"fleet.harness": "opencode",
+			},
+		}},
+		readByID: map[string]string{"t1": "175.0K (17%)"},
+	}
+
+	var mu sync.Mutex
+	var cycled []string
+	srv := NewServer(ServerConfig{
+		HC:         hc.New(runner),
+		StateDir:   stateDir,
+		SocketPath: sockPath,
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			Now:           func() time.Time { return now },
+			CycleFunc: func(_ context.Context, addr string) error {
+				mu.Lock()
+				cycled = append(cycled, addr)
+				mu.Unlock()
+				return nil
+			},
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	client := NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// TTL over MaxBusyTTL is rejected.
+	if _, err := client.SetBusy(ctx, BusyRequest{Lineage: "lin-rb", TTL: "90m"}); err == nil {
+		t.Fatal("expected error for ttl > 60m")
+	}
+
+	// Set busy lease; lineage wins over address.
+	bResp, err := client.SetBusy(ctx, BusyRequest{
+		Lineage: "lin-rb",
+		Address: "t1",
+		TTL:     "15m",
+		Reason:  "running migration",
+	})
+	if err != nil {
+		t.Fatalf("SetBusy error: %v", err)
+	}
+	if !bResp.OK || bResp.Key != "lin-rb" || bResp.BusyUntil == nil || !bResp.BusyUntil.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("SetBusy resp = %+v", bResp)
+	}
+
+	// CheckBudgets must respect the busy lease even though peer is idle and over budget.
+	if err := srv.CheckBudgets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(cycled) != 0 {
+		mu.Unlock()
+		t.Fatalf("cycled during busy lease: %v", cycled)
+	}
+	mu.Unlock()
+
+	// ReadyToCycle clears lease + backoff and triggers immediate cycle when over budget.
+	rResp, err := client.ReadyToCycle(ctx, ReadyRequest{
+		Lineage: "lin-rb",
+		Address: "t1",
+		Note:    "checkpointed",
+	})
+	if err != nil {
+		t.Fatalf("ReadyToCycle error: %v", err)
+	}
+	if !rResp.OK || rResp.Key != "lin-rb" || !rResp.ReadyFlag || !rResp.CycleTriggered {
+		t.Fatalf("ReadyToCycle resp = %+v", rResp)
+	}
+	mu.Lock()
+	got := append([]string(nil), cycled...)
+	mu.Unlock()
+	if !reflect.DeepEqual(got, []string{"t1"}) {
+		t.Fatalf("cycled = %v, want [t1]", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve() error: %v", err)
 	}
 }

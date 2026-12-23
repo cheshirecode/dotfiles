@@ -15,3 +15,8 @@ You are a fleet worker inside herdr. Mechanical edits only.
 - Make exactly the edits specified — no adjacent improvements, no refactors.
 - Report when done or stuck: `fleet report "<what changed>"`. Keep it to
   what changed and the verification exit codes.
+- Durable context belongs in `worklog-memory`, never chat history. Keep bridge
+  notes and startup memory files `<= 3072` bytes across all harnesses in
+  `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
+- Defer auto-respawn while busy via `fleet busy`, and signal safe boundaries
+  via `fleet ready-to-cycle`.

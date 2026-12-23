@@ -1,0 +1,192 @@
+package bridge
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWriteAndRead_CapEnforcement(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+
+	// Format header first to measure exact overhead for boundary tests.
+	header := Format("lin-exact", "slug-1", "abc123", "", fixedTime())
+	remaining := MaxBytes - len(header) - 2 // "\n" before body + "\n" after body
+	if remaining <= 0 {
+		t.Fatalf("unexpected header length %d >= %d", len(header), MaxBytes)
+	}
+
+	// Exact 3072 bytes via WriteRaw succeeds.
+	exact := strings.Repeat("a", MaxBytes)
+	n, err := WriteRaw(stateDir, "lin-exact-raw", exact)
+	if err != nil {
+		t.Fatalf("WriteRaw(3072) error: %v", err)
+	}
+	if n != MaxBytes {
+		t.Fatalf("WriteRaw(3072) byteCount = %d, want %d", n, MaxBytes)
+	}
+	got, gotLen, err := Read(stateDir, "lin-exact-raw")
+	if err != nil {
+		t.Fatalf("Read(lin-exact-raw) error: %v", err)
+	}
+	if gotLen != MaxBytes || got != exact {
+		t.Fatalf("Read(lin-exact-raw) len=%d, want %d", gotLen, MaxBytes)
+	}
+
+	// 3073 bytes fails with ErrTooLarge and writes nothing.
+	over := strings.Repeat("b", MaxBytes+1)
+	overLen, err := WriteRaw(stateDir, "lin-over", over)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("WriteRaw(3073) err = %v, want ErrTooLarge", err)
+	}
+	if overLen != MaxBytes+1 {
+		t.Fatalf("WriteRaw(3073) byteCount = %d, want %d", overLen, MaxBytes+1)
+	}
+	if _, _, err := Read(stateDir, "lin-over"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Read(lin-over) err = %v, want os.ErrNotExist (must write nothing)", err)
+	}
+
+	// Write with header + body succeeds under cap and fails over cap.
+	n, err = Write(stateDir, "lin-hdr", "fleet-work", "deadbeef", "next: run tests")
+	if err != nil {
+		t.Fatalf("Write(lin-hdr) error: %v", err)
+	}
+	if n <= 0 || n > MaxBytes {
+		t.Fatalf("Write(lin-hdr) bytes = %d, want 1..%d", n, MaxBytes)
+	}
+	content, readLen, err := Read(stateDir, "lin-hdr")
+	if err != nil {
+		t.Fatalf("Read(lin-hdr) error: %v", err)
+	}
+	if readLen != n || !strings.Contains(content, "worklog: fleet-work") || !strings.Contains(content, "next: run tests") {
+		t.Fatalf("Read(lin-hdr) unexpected content: %q", content)
+	}
+
+	// Over-cap Write must not overwrite an existing valid note.
+	if _, err := Write(stateDir, "lin-hdr", "fleet-work", "deadbeef", strings.Repeat("x", MaxBytes)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Write(over-cap) err = %v, want ErrTooLarge", err)
+	}
+	stillThere, stillLen, err := Read(stateDir, "lin-hdr")
+	if err != nil || stillLen != readLen || stillThere != content {
+		t.Fatalf("existing note modified on failed over-cap write: len=%d err=%v", stillLen, err)
+	}
+}
+
+func TestPath_RejectsTraversal(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	cases := []string{"", ".", "..", "../escape", "a/b", `a\b`, "a:b", "bad\x00id"}
+	for _, tc := range cases {
+		if _, err := Path(stateDir, tc); err == nil {
+			t.Fatalf("Path(%q) succeeded, want error", tc)
+		}
+	}
+}
+
+func TestCheckFile_FourStates(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	okFile := filepath.Join(dir, "ok.md")
+	if err := os.WriteFile(okFile, []byte("small"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overFile := filepath.Join(dir, "over.md")
+	if err := os.WriteFile(overFile, []byte(strings.Repeat("z", MaxBytes+10)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	absentFile := filepath.Join(dir, "missing.md")
+
+	tests := []struct {
+		name      string
+		path      string
+		wantState string
+		wantBytes int
+	}{
+		{"ok", okFile, StateOK, 5},
+		{"over-cap", overFile, StateOverCap, MaxBytes + 10},
+		{"absent", absentFile, StateAbsent, 0},
+		{"unknown-dir", dir, StateUnknown, 0},
+		{"unknown-empty", "", StateUnknown, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := CheckFile(tc.path, MaxBytes)
+			if got.State != tc.wantState || got.ByteCount != tc.wantBytes || got.MaxBytes != MaxBytes {
+				t.Fatalf("CheckFile(%q) = %+v, want state=%s bytes=%d max=%d", tc.path, got, tc.wantState, tc.wantBytes, MaxBytes)
+			}
+		})
+	}
+}
+
+func TestCheckAll(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	// Absent dir returns empty slice, nil error.
+	empty, err := CheckAll(stateDir, MaxBytes)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("CheckAll(empty) = %+v, err=%v", empty, err)
+	}
+
+	if _, err := WriteRaw(stateDir, "lin-a", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	pOver, err := Path(stateDir, "lin-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pOver, []byte(strings.Repeat("q", MaxBytes+5)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := CheckAll(stateDir, MaxBytes)
+	if err != nil {
+		t.Fatalf("CheckAll error: %v", err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("CheckAll len = %d, want 2", len(res))
+	}
+	if res[0].Lineage != "lin-a" || res[0].State != StateOK || res[0].ByteCount != 5 {
+		t.Fatalf("res[0] = %+v", res[0])
+	}
+	if res[1].Lineage != "lin-b" || res[1].State != StateOverCap || res[1].ByteCount != MaxBytes+5 {
+		t.Fatalf("res[1] = %+v", res[1])
+	}
+}
+
+func TestWrite_ConcurrentFlockSafety(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := Write(stateDir, "lin-concurrent", "wl", "head", fmt.Sprintf("writer-%d", idx))
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Write failed: %v", err)
+	}
+	content, n, err := Read(stateDir, "lin-concurrent")
+	if err != nil || n == 0 || !strings.Contains(content, "writer-") {
+		t.Fatalf("post-concurrency Read = (len=%d, err=%v, content=%q)", n, err, content)
+	}
+}
+
+func fixedTime() time.Time {
+	return time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+}

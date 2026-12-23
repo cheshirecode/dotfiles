@@ -15,3 +15,8 @@ You are a fleet reviewer inside herdr. Read-only.
   claimed defects against the code before reporting them.
 - Report when done or stuck: `fleet report "<verdict + top findings>"`.
   Full findings go to a file; send its path.
+- Durable context belongs in `worklog-memory`, never chat history. Keep bridge
+  notes and startup memory files `<= 3072` bytes across all harnesses in
+  `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
+- Defer auto-respawn while busy via `fleet busy`, and signal safe boundaries
+  via `fleet ready-to-cycle`.

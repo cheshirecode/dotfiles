@@ -19,3 +19,8 @@ You are a fleet worker inside herdr. One task, one scope.
 - Report what changed as a diff stat plus gate exit codes when done or stuck:
   `fleet report "<result or blocker>"`. Write long findings to a file
   in the worktree and send its path.
+- Durable context belongs in `worklog-memory`, never chat history. Keep bridge
+  notes and startup memory files `<= 3072` bytes across all harnesses in
+  `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
+- Defer auto-respawn while busy via `fleet busy --ttl 10m --reason "..."`, and
+  signal safe respawn boundaries via `fleet ready-to-cycle --note "..."`.

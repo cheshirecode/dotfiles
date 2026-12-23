@@ -38,11 +38,81 @@ const (
 	// DefaultCycleCooldown prevents retry loops when auto-cycling fails or is still settling.
 	DefaultCycleCooldown = 60 * time.Second
 
+	// DefaultBusyTTL is the default lease duration for POST /respawn/busy.
+	DefaultBusyTTL = 10 * time.Minute
+
+	// MaxBusyTTL is the maximum allowed lease duration for POST /respawn/busy.
+	MaxBusyTTL = 60 * time.Minute
+
 	socketFilename = "station.sock"
 	pidFilename    = "station.pid"
 	lockFilename   = "station.lock"
 	dirName        = "herdr-fleet"
 )
+
+var respawnBackoffSchedule = []time.Duration{
+	30 * time.Second,
+	60 * time.Second,
+	120 * time.Second,
+	300 * time.Second,
+}
+
+func backoffDuration(step int) time.Duration {
+	if step < 0 {
+		step = 0
+	}
+	if step >= len(respawnBackoffSchedule) {
+		return respawnBackoffSchedule[len(respawnBackoffSchedule)-1]
+	}
+	return respawnBackoffSchedule[step]
+}
+
+// peerStatus extracts runtime status strictly per ADR-0010:
+// detail.Status.State primary, detail.Labels["fleet.status"] fallback.
+// Bare detail.Labels["status"] is explicitly ignored.
+func peerStatus(term hc.Terminal) string {
+	if term.Status != nil && strings.TrimSpace(term.Status.State) != "" {
+		return strings.TrimSpace(term.Status.State)
+	}
+	if term.Labels != nil {
+		if s := strings.TrimSpace(term.Labels["fleet.status"]); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// isIdleStatus implements ADR-0010's fail-closed idle-only gate.
+func isIdleStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "idle", "done":
+		return true
+	default:
+		return false
+	}
+}
+
+// respawnKey returns the canonical state key for respawn backoff/lease tracking.
+// lineage wins over address when both are supplied.
+func respawnKey(lineageID, addr, fallbackName string) string {
+	if v := strings.TrimSpace(lineageID); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(addr); v != "" {
+		return v
+	}
+	return strings.TrimSpace(fallbackName)
+}
+
+// RespawnState holds per-lineage mechanical backoff, lease, and ready state (ADR-0010).
+type RespawnState struct {
+	NextEligibleAt *time.Time `json:"next_eligible_at,omitempty"`
+	BackoffStep    int        `json:"backoff_step"`
+	BusyUntil      *time.Time `json:"busy_until,omitempty"`
+	BusyReason     string     `json:"busy_reason,omitempty"`
+	ReadyFlag      bool       `json:"ready_flag,omitempty"`
+	WarnedAt       *time.Time `json:"warned_at,omitempty"`
+}
 
 // ErrUnavailable indicates the station Unix-socket daemon is not running or unreachable.
 var ErrUnavailable = errors.New("station daemon unavailable")
@@ -79,11 +149,50 @@ type PeersResponse struct {
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
 type BudgetSnapshot struct {
-	Address   string           `json:"address"`
-	Name      string           `json:"name"`
-	Lineage   string           `json:"lineage,omitempty"`
-	Status    string           `json:"status,omitempty"`
-	Telemetry telemetry.Result `json:"telemetry"`
+	Address        string           `json:"address"`
+	Name           string           `json:"name"`
+	Lineage        string           `json:"lineage,omitempty"`
+	Status         string           `json:"status,omitempty"`
+	Telemetry      telemetry.Result `json:"telemetry"`
+	NextEligibleAt *time.Time       `json:"next_eligible_at,omitempty"`
+	BackoffStep    int              `json:"backoff_step,omitempty"`
+	BusyUntil      *time.Time       `json:"busy_until,omitempty"`
+	BusyReason     string           `json:"busy_reason,omitempty"`
+	ReadyFlag      bool             `json:"ready_flag,omitempty"`
+	WarnedAt       *time.Time       `json:"warned_at,omitempty"`
+}
+
+// ReadyRequest is the JSON body accepted by POST /respawn/ready.
+type ReadyRequest struct {
+	Lineage string `json:"lineage,omitempty"`
+	Address string `json:"address,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Force   bool   `json:"force,omitempty"`
+}
+
+// ReadyResponse is returned by POST /respawn/ready.
+type ReadyResponse struct {
+	OK             bool   `json:"ok"`
+	Key            string `json:"key"`
+	ReadyFlag      bool   `json:"ready_flag"`
+	CycleTriggered bool   `json:"cycle_triggered"`
+}
+
+// BusyRequest is the JSON body accepted by POST /respawn/busy.
+type BusyRequest struct {
+	Lineage string `json:"lineage,omitempty"`
+	Address string `json:"address,omitempty"`
+	TTL     string `json:"ttl,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Clear   bool   `json:"clear,omitempty"`
+}
+
+// BusyResponse is returned by POST /respawn/busy.
+type BusyResponse struct {
+	OK         bool       `json:"ok"`
+	Key        string     `json:"key"`
+	BusyUntil  *time.Time `json:"busy_until,omitempty"`
+	BusyReason string     `json:"busy_reason,omitempty"`
 }
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
@@ -246,25 +355,21 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 	}
 	peers := make([]Peer, 0, len(terms))
 	for _, t := range terms {
-		labels := t.Labels
-		if labels == nil {
-			labels = map[string]string{}
+		detail := t
+		if full, _, err := client.Get(ctx, t.Address); err == nil {
+			detail = full
 		}
-		if detail, _, err := client.Get(ctx, t.Address); err == nil {
-			if detail.Labels != nil {
-				labels = detail.Labels
-			}
-			if t.Parent == "" {
-				t.Parent = detail.Parent
-			}
-			if t.State == "" {
-				t.State = detail.State
-			}
+		if detail.Labels == nil {
+			detail.Labels = map[string]string{}
 		}
-		status := labels["status"]
-		if status == "" {
-			status = labels["fleet.status"]
+		labels := detail.Labels
+		if t.Parent == "" {
+			t.Parent = detail.Parent
 		}
+		if t.State == "" {
+			t.State = detail.State
+		}
+		status := peerStatus(detail)
 		peers = append(peers, Peer{
 			Address: t.Address,
 			Name:    t.Name,
@@ -333,6 +438,7 @@ type ServerOptions struct {
 	Getenv         func(string) string
 	CycleFunc      func(ctx context.Context, addr string) error
 	StateDir       string
+	Now            func() time.Time
 }
 
 // ServerConfig configures a station Server.
@@ -355,13 +461,12 @@ type Server struct {
 	budgetInterval time.Duration
 	getenv         func(string) string
 	cycleFunc      func(ctx context.Context, addr string) error
-	cycleCooldown  time.Duration
+	nowFunc        func() time.Time
 	mux            *http.ServeMux
 	mu             sync.Mutex
 	budgetMu       sync.Mutex
 	cycleInFlight  map[string]bool
-	lastCycleAt    map[string]time.Time
-	warnedPeers    map[string]bool
+	respawnStates  map[string]RespawnState
 }
 
 // NewServer constructs a station Server.
@@ -386,6 +491,10 @@ func NewServer(cfg ServerConfig) *Server {
 	if cycleFunc == nil {
 		cycleFunc = defaultCycleFunc
 	}
+	nowFunc := cfg.Options.Now
+	if nowFunc == nil {
+		nowFunc = time.Now
+	}
 	s := &Server{
 		hc:             cfg.HC,
 		stateDir:       stateDir,
@@ -396,12 +505,12 @@ func NewServer(cfg ServerConfig) *Server {
 		budgetInterval: budgetInterval,
 		getenv:         getenv,
 		cycleFunc:      cycleFunc,
-		cycleCooldown:  DefaultCycleCooldown,
+		nowFunc:        nowFunc,
 		mux:            http.NewServeMux(),
 		cycleInFlight:  map[string]bool{},
-		lastCycleAt:    map[string]time.Time{},
-		warnedPeers:    map[string]bool{},
+		respawnStates:  map[string]RespawnState{},
 	}
+	s.loadRespawnStatesLocked()
 	s.routes()
 	return s
 }
@@ -427,9 +536,72 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /peers", s.handlePeers)
 	s.mux.HandleFunc("GET /budgets", s.handleBudgets)
+	s.mux.HandleFunc("POST /respawn/ready", s.handleRespawnReady)
+	s.mux.HandleFunc("POST /respawn/busy", s.handleRespawnBusy)
 	s.mux.HandleFunc("POST /mail/send", s.handleMailSend)
 	s.mux.HandleFunc("GET /mail/inbox", s.handleMailInbox)
 	s.mux.HandleFunc("POST /mail/ack", s.handleMailAck)
+}
+
+func (s *Server) respawnStatePath() string {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(s.stateDir, "respawn", "state.json")
+}
+
+func (s *Server) loadRespawnStatesLocked() {
+	p := s.respawnStatePath()
+	if p == "" {
+		return
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var loaded map[string]RespawnState
+	if err := json.Unmarshal(data, &loaded); err == nil && loaded != nil {
+		s.respawnStates = loaded
+	}
+}
+
+func (s *Server) saveRespawnStatesLocked() {
+	p := s.respawnStatePath()
+	if p == "" {
+		return
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	payload, err := json.MarshalIndent(s.respawnStates, "", "  ")
+	if err != nil {
+		return
+	}
+	payload = append(payload, '\n')
+	tmp, err := os.CreateTemp(dir, "state.*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, p); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func acquireLock(dir string) (*os.File, error) {
@@ -571,25 +743,32 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 		if !isFleetPeer(detail) {
 			continue
 		}
-		status := detail.Labels["status"]
-		if status == "" {
-			status = detail.Labels["fleet.status"]
-		}
+		status := peerStatus(detail)
 		res := telemetry.ProbeTerminal(ctx, s.hc, detail, s.respawnTokens, s.getenv)
+		key := respawnKey(detail.Labels["fleet.lineage"], detail.Address, detail.Name)
+		s.budgetMu.Lock()
+		st := s.respawnStates[key]
+		s.budgetMu.Unlock()
 		snaps = append(snaps, BudgetSnapshot{
-			Address:   detail.Address,
-			Name:      detail.Name,
-			Lineage:   detail.Labels["fleet.lineage"],
-			Status:    status,
-			Telemetry: res,
+			Address:        detail.Address,
+			Name:           detail.Name,
+			Lineage:        detail.Labels["fleet.lineage"],
+			Status:         status,
+			Telemetry:      res,
+			NextEligibleAt: st.NextEligibleAt,
+			BackoffStep:    st.BackoffStep,
+			BusyUntil:      st.BusyUntil,
+			BusyReason:     st.BusyReason,
+			ReadyFlag:      st.ReadyFlag,
+			WarnedAt:       st.WarnedAt,
 		})
 	}
 	return snaps, nil
 }
 
-// CheckBudgets probes live fleet peers and triggers auto-respawn for idle
-// over-budget peers, or sends a single non-repeating warning mail to working
-// over-budget peers.
+// CheckBudgets probes live fleet peers and triggers auto-respawn ONLY when
+// status is explicitly "idle" or "done" (fail-closed per ADR-0010), applying
+// mechanical exponential backoff and bounded busy leases.
 func (s *Server) CheckBudgets(ctx context.Context) error {
 	if s.hc == nil {
 		return nil
@@ -598,10 +777,15 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	now := s.nowFunc().UTC()
 	retiredCache := map[string]map[string]bool{}
 	for _, snap := range snaps {
-		if !snap.Telemetry.NeedsCycle || snap.Address == "" {
+		if snap.Address == "" {
+			continue
+		}
+		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		if !snap.Telemetry.NeedsCycle {
+			s.resetRespawnOnHealthy(key, now)
 			continue
 		}
 		if s.stateDir != "" && snap.Lineage != "" {
@@ -616,33 +800,100 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 				continue
 			}
 		}
-		if strings.EqualFold(snap.Status, "working") {
-			s.warnOverBudget(snap)
+
+		// Handle busy lease expiry and active leases.
+		s.budgetMu.Lock()
+		st := s.respawnStates[key]
+		changed := false
+		if st.BusyUntil != nil && !now.Before(*st.BusyUntil) {
+			st.BusyUntil = nil
+			st.BusyReason = ""
+			st.WarnedAt = nil
+			changed = true
+		}
+		leased := st.BusyUntil != nil && now.Before(*st.BusyUntil)
+		if changed {
+			s.respawnStates[key] = st
+			s.saveRespawnStatesLocked()
+		}
+		s.budgetMu.Unlock()
+
+		if leased || !isIdleStatus(snap.Status) {
+			s.warnOverBudget(snap, key, now)
+			s.advanceBackoffIfDue(key, now)
 			continue
 		}
-		s.tryAutoCycle(ctx, snap.Address, now)
+
+		s.budgetMu.Lock()
+		st = s.respawnStates[key]
+		deferred := !st.ReadyFlag && st.NextEligibleAt != nil && now.Before(*st.NextEligibleAt)
+		s.budgetMu.Unlock()
+		if deferred {
+			continue
+		}
+
+		s.tryAutoCycle(ctx, snap.Address, key, now)
 	}
 	return nil
 }
 
-func (s *Server) warnOverBudget(snap BudgetSnapshot) {
-	key := snap.Lineage
-	if key == "" {
-		key = snap.Name
-	}
-	if key == "" {
-		key = snap.Address
-	}
+func (s *Server) resetRespawnOnHealthy(key string, now time.Time) {
 	s.budgetMu.Lock()
-	if s.warnedPeers[key] {
+	defer s.budgetMu.Unlock()
+	st, ok := s.respawnStates[key]
+	if !ok {
+		return
+	}
+	changed := false
+	if st.BackoffStep != 0 || st.NextEligibleAt != nil || st.WarnedAt != nil {
+		st.BackoffStep = 0
+		st.NextEligibleAt = nil
+		st.WarnedAt = nil
+		changed = true
+	}
+	if st.BusyUntil != nil && !now.Before(*st.BusyUntil) {
+		st.BusyUntil = nil
+		st.BusyReason = ""
+		changed = true
+	}
+	if changed {
+		s.respawnStates[key] = st
+		s.saveRespawnStatesLocked()
+	}
+}
+
+func (s *Server) advanceBackoffIfDue(key string, now time.Time) {
+	s.budgetMu.Lock()
+	defer s.budgetMu.Unlock()
+	st := s.respawnStates[key]
+	if st.NextEligibleAt != nil && now.Before(*st.NextEligibleAt) {
+		return
+	}
+	next := now.Add(backoffDuration(st.BackoffStep))
+	st.NextEligibleAt = &next
+	st.BackoffStep++
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
+}
+
+func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) {
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	if st.WarnedAt != nil {
 		s.budgetMu.Unlock()
 		return
 	}
-	s.warnedPeers[key] = true
+	ts := now
+	st.WarnedAt = &ts
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
 	s.budgetMu.Unlock()
 
+	if s.stateDir == "" {
+		return
+	}
 	body := fmt.Sprintf(
-		"context budget exceeded (%d/%d tokens); auto-respawn will trigger when idle",
+		"context budget exceeded (%d/%d tokens); run 'fleet ready-to-cycle' when at a safe boundary or 'fleet busy --ttl 10m --reason \"...\"' to defer respawn",
 		snap.Telemetry.Tokens,
 		snap.Telemetry.Threshold,
 	)
@@ -653,27 +904,32 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot) {
 	})
 }
 
-func (s *Server) tryAutoCycle(ctx context.Context, addr string, now time.Time) {
+func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time) {
 	s.budgetMu.Lock()
 	if s.cycleInFlight[addr] {
 		s.budgetMu.Unlock()
 		return
 	}
-	if last, ok := s.lastCycleAt[addr]; ok && now.Sub(last) < s.cycleCooldown {
-		s.budgetMu.Unlock()
-		return
-	}
 	s.cycleInFlight[addr] = true
-	s.lastCycleAt[addr] = now
 	s.budgetMu.Unlock()
 
-	defer func() {
-		s.budgetMu.Lock()
-		delete(s.cycleInFlight, addr)
-		s.budgetMu.Unlock()
-	}()
+	err := s.cycleFunc(ctx, addr)
 
-	_ = s.cycleFunc(ctx, addr)
+	s.budgetMu.Lock()
+	defer s.budgetMu.Unlock()
+	delete(s.cycleInFlight, addr)
+	if err == nil {
+		s.respawnStates[key] = RespawnState{}
+		s.saveRespawnStatesLocked()
+		return
+	}
+	st := s.respawnStates[key]
+	next := now.Add(backoffDuration(st.BackoffStep))
+	st.NextEligibleAt = &next
+	st.BackoffStep++
+	st.ReadyFlag = false
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
@@ -762,6 +1018,115 @@ func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snaps)
+}
+
+func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
+	var req ReadyRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	key := respawnKey(req.Lineage, req.Address, "")
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'lineage' or 'address'"})
+		return
+	}
+
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	st.ReadyFlag = true
+	st.BusyUntil = nil
+	st.BusyReason = ""
+	st.NextEligibleAt = nil
+	st.BackoffStep = 0
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
+	s.budgetMu.Unlock()
+
+	cycleTriggered := false
+	if s.hc != nil {
+		if peers, err := ListPeers(r.Context(), s.hc); err == nil {
+			target := key
+			if peer, ok := ResolvePeer(peers, target); ok && peer.Address != "" {
+				if req.Force {
+					cycleTriggered = true
+					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC())
+				} else if snaps, err := s.collectBudgets(r.Context()); err == nil {
+					for _, snap := range snaps {
+						if snap.Address == peer.Address && snap.Telemetry.NeedsCycle {
+							cycleTriggered = true
+							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC())
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, ReadyResponse{
+		OK:             true,
+		Key:            key,
+		ReadyFlag:      true,
+		CycleTriggered: cycleTriggered,
+	})
+}
+
+func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
+	var req BusyRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	key := respawnKey(req.Lineage, req.Address, "")
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'lineage' or 'address'"})
+		return
+	}
+
+	if req.Clear {
+		s.budgetMu.Lock()
+		st := s.respawnStates[key]
+		st.BusyUntil = nil
+		st.BusyReason = ""
+		s.respawnStates[key] = st
+		s.saveRespawnStatesLocked()
+		s.budgetMu.Unlock()
+		writeJSON(w, http.StatusOK, BusyResponse{OK: true, Key: key})
+		return
+	}
+
+	ttl := DefaultBusyTTL
+	if strings.TrimSpace(req.TTL) != "" {
+		parsed, err := time.ParseDuration(strings.TrimSpace(req.TTL))
+		if err != nil || parsed <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid 'ttl' duration"})
+			return
+		}
+		if parsed > MaxBusyTTL {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("'ttl' exceeds max %s", MaxBusyTTL)})
+			return
+		}
+		ttl = parsed
+	}
+
+	until := s.nowFunc().UTC().Add(ttl)
+	reason := strings.TrimSpace(req.Reason)
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	st.BusyUntil = &until
+	st.BusyReason = reason
+	st.ReadyFlag = false
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
+	s.budgetMu.Unlock()
+
+	writeJSON(w, http.StatusOK, BusyResponse{
+		OK:         true,
+		Key:        key,
+		BusyUntil:  &until,
+		BusyReason: reason,
+	})
 }
 
 func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
@@ -959,6 +1324,24 @@ func (c *Client) Budgets(ctx context.Context) ([]BudgetSnapshot, error) {
 		return []BudgetSnapshot{}, nil
 	}
 	return snaps, nil
+}
+
+// ReadyToCycle posts to POST /respawn/ready.
+func (c *Client) ReadyToCycle(ctx context.Context, req ReadyRequest) (ReadyResponse, error) {
+	var resp ReadyResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/respawn/ready", req, &resp); err != nil {
+		return ReadyResponse{}, err
+	}
+	return resp, nil
+}
+
+// SetBusy posts to POST /respawn/busy.
+func (c *Client) SetBusy(ctx context.Context, req BusyRequest) (BusyResponse, error) {
+	var resp BusyResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/respawn/busy", req, &resp); err != nil {
+		return BusyResponse{}, err
+	}
+	return resp, nil
 }
 
 // SendMail posts to POST /mail/send.
