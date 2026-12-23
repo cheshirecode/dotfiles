@@ -209,3 +209,45 @@ func TestFormatCommand_QuotesSpaces(t *testing.T) {
 		t.Fatalf("FormatCommand() = %q, want %q", got, want)
 	}
 }
+
+func TestDefaultSettleSeconds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		harness string
+		want    int
+	}{
+		{name: "opencode", harness: "opencode", want: 4},
+		{name: "oc alias", harness: "oc", want: 4},
+		{name: "agy", harness: "agy", want: 12},
+		{name: "claude default", harness: "claude", want: 8},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := DefaultSettleSeconds(tc.harness); got != tc.want {
+				t.Fatalf("DefaultSettleSeconds(%q) = %d, want %d", tc.harness, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolve_PrependsHarnessArgs(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("HARNESS_AGY_ARGS=--mode auto\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	env := Env{
+		Getenv:   func(k string) string { return map[string]string{"HERDR_FLEET_CONFIG": cfgPath}[k] },
+		LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+	}
+	got, err := Resolve(context.Background(), Options{Harness: "agy", Model: "m1", ExtraArgs: []string{"--extra"}}, env)
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	want := []string{"agy", "--model", "m1", "--mode", "auto", "--extra"}
+	if !reflect.DeepEqual(got.Cmd, want) {
+		t.Fatalf("got %v, want %v", got.Cmd, want)
+	}
+}

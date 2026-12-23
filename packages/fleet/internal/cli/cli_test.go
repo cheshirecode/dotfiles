@@ -51,7 +51,7 @@ func (m *mockHC) Run(_ context.Context, _ string, args ...string) ([]byte, []byt
 		return []byte(`{"address":"t9","state":"live","first_message":{"sent":true}}`), nil, 0, nil
 	case "run":
 		return []byte(m.runJSON), nil, 0, nil
-	case "send", "interrupt", "kill", "rm", "read":
+	case "send", "interrupt", "kill", "rm", "read", "wait":
 		return []byte("screen ok\n"), nil, 0, nil
 	default:
 		return nil, []byte("unhandled " + args[0]), 64, nil
@@ -223,6 +223,42 @@ func TestNew_AtomicLabelsBriefAliasAndFallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate-send guard skips fallback when task is already on screen", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t9"] = `{"address":"t9","state":"live","first_message":{"sent":false}}`
+		deps, out, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg, "HERDR_FLEET_SETTLE": "0"}, map[string]bool{"hc": true})
+		// mock read returns "screen ok\n"; match that fingerprint on screen.
+		rc := Run(context.Background(), []string{"new", "--json", "--", "screen ok"}, deps)
+		if rc != 0 || !strings.Contains(out.String(), `"task_sent":"delivered-unreported"`) {
+			t.Fatalf("got rc=%d out=%s", rc, out.String())
+		}
+		if got := mock.countCmd("send"); got != 0 {
+			t.Fatalf("expected 0 fallback sends when fingerprint present, got %d", got)
+		}
+	})
+
+	t.Run("worklog-context and --lineage wire labels and brief", func(t *testing.T) {
+		t.Parallel()
+		ctxPath := filepath.Join(dir, "wl.json")
+		if err := os.WriteFile(ctxPath, []byte(`{"slug":"demo","summary":"Fix hydration","next_action":"Run tests"}`), 0o600); err != nil {
+			t.Fatalf("write wl.json: %v", err)
+		}
+		mock := newMockHC()
+		deps, out, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
+		rc := Run(context.Background(), []string{"new", "--lineage", "lin-42", "--worklog-context", ctxPath, "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("got rc=%d stderr=%s", rc, stderr.String())
+		}
+		if !strings.Contains(out.String(), `"lineage":"lin-42"`) {
+			t.Fatalf("missing lineage in json: %s", out.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if !strings.Contains(runArgs, "--label fleet.lineage=lin-42") || !strings.Contains(runArgs, "Fix hydration") {
+			t.Fatalf("unexpected run args: %s", runArgs)
+		}
+	})
+
 	t.Run("early exit returns exit 4", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
@@ -323,6 +359,70 @@ func TestListReportStopCloseAndSetup(t *testing.T) {
 		out.Reset()
 		if rc := Run(context.Background(), []string{"setup"}, deps); rc != 0 || out.Len() != 0 {
 			t.Fatalf("second setup should be idempotent, rc=%d out=%q", rc, out.String())
+		}
+	})
+}
+
+func TestAwaitTreeAndTelemetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("await forwards hc wait args", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		deps, _, _ := testDeps(mock, map[string]string{}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"await", "--children", "any", "--timeout", "5"}, deps); rc != 0 {
+			t.Fatalf("await rc=%d", rc)
+		}
+		waitArgs := mock.findCall("wait")
+		if len(waitArgs) != 5 || waitArgs[1] != "--children" || waitArgs[2] != "any" {
+			t.Fatalf("unexpected wait args: %v", waitArgs)
+		}
+	})
+
+	t.Run("await --pr invokes gh pr checks --watch", func(t *testing.T) {
+		t.Parallel()
+		var gotBin string
+		var gotArgs []string
+		deps, _, _ := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		deps.ExecCmd = func(_ context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			gotBin = name
+			gotArgs = args
+			return []byte("all green\n"), nil, 0, nil
+		}
+		if rc := Run(context.Background(), []string{"await", "--pr", "42", "--repo", "o/r"}, deps); rc != 0 {
+			t.Fatalf("await --pr rc=%d", rc)
+		}
+		if gotBin != "gh" || strings.Join(gotArgs, " ") != "pr checks 42 --watch --repo o/r" {
+			t.Fatalf("got %s %v", gotBin, gotArgs)
+		}
+	})
+
+	t.Run("tree renders parent child hierarchy", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.lsJSON = `{"terminals":[{"address":"t1","name":"fl0-orchestrator-1","state":"live"},{"address":"t2","name":"fl1-coder-1","state":"live"}]}`
+		mock.getByID["t1"] = `{"address":"t1","labels":{"fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"root-lin","fleet.harness":"opencode"}}`
+		mock.getByID["t2"] = `{"address":"t2","parent":"t1","labels":{"fleet.gen":"2","fleet.lane":"fleet-coder","fleet.lineage":"root-lin","fleet.harness":"agy"}}`
+		deps, out, _ := testDeps(mock, map[string]string{}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"tree"}, deps); rc != 0 {
+			t.Fatalf("tree rc=%d", rc)
+		}
+		lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "fl0-orchestrator-1") || !strings.HasPrefix(lines[1], "  fl1-coder-1") {
+			t.Fatalf("unexpected tree output:\n%s", out.String())
+		}
+	})
+
+	t.Run("telemetry returns unknown for agy", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t2"] = `{"address":"t2","labels":{"fleet.harness":"agy"}}`
+		deps, out, _ := testDeps(mock, map[string]string{}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"telemetry", "t2", "--json"}, deps); rc != 0 {
+			t.Fatalf("telemetry rc=%d", rc)
+		}
+		if !strings.Contains(out.String(), `"state":"unknown"`) || !strings.Contains(out.String(), `"has_tokens":false`) {
+			t.Fatalf("unexpected telemetry json: %s", out.String())
 		}
 	})
 }

@@ -15,6 +15,9 @@ import (
 // DefaultHarnessOrder is the built-in auto-detection order for agent harnesses.
 var DefaultHarnessOrder = []string{"claude", "opencode", "codex", "gemini", "agy"}
 
+// DefaultRespawnTokens is the default context-token ceiling before cycling a session.
+const DefaultRespawnTokens = 150000
+
 // Config holds parsed fleet configuration entries.
 type Config struct {
 	values map[string]string
@@ -201,6 +204,59 @@ func (c *Config) MaxTabs() int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 0 {
 		return 0
+	}
+	return n
+}
+
+// HarnessKey normalizes a harness name or alias (e.g. "oc" -> "OPENCODE").
+func HarnessKey(harness string) string {
+	h := strings.TrimSpace(harness)
+	if h == "oc" {
+		h = "opencode"
+	}
+	h = strings.ReplaceAll(h, "-", "_")
+	return strings.ToUpper(h)
+}
+
+// HarnessSettle returns HARNESS_<KEY>_SETTLE and whether a valid non-negative value was set.
+func (c *Config) HarnessSettle(harness string) (int, bool) {
+	key := HarnessKey(harness)
+	if key == "" {
+		return 0, false
+	}
+	raw := c.Get("HARNESS_" + key + "_SETTLE")
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// HarnessArgs returns HARNESS_<KEY>_ARGS split on whitespace.
+func (c *Config) HarnessArgs(harness string) []string {
+	key := HarnessKey(harness)
+	if key == "" {
+		return []string{}
+	}
+	raw := c.Get("HARNESS_" + key + "_ARGS")
+	if raw == "" {
+		return []string{}
+	}
+	return strings.Fields(raw)
+}
+
+// RespawnTokens returns RESPAWN_TOKENS or DefaultRespawnTokens when unset/invalid.
+func (c *Config) RespawnTokens() int {
+	raw := c.Get("RESPAWN_TOKENS")
+	if raw == "" {
+		return DefaultRespawnTokens
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return DefaultRespawnTokens
 	}
 	return n
 }

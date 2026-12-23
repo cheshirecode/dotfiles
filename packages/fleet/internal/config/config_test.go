@@ -118,4 +118,39 @@ func TestLoad_CRLFCommentsQuotesAndMissing(t *testing.T) {
 	if got := cfg.MaxTabs(); got != 4 {
 		t.Errorf("MaxTabs() = %d, want 4", got)
 	}
+	if got := cfg.RespawnTokens(); got != DefaultRespawnTokens {
+		t.Errorf("RespawnTokens() = %d, want %d", got, DefaultRespawnTokens)
+	}
+}
+
+func TestHarnessProfilesAndRespawnTokens(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config")
+	body := "RESPAWN_TOKENS=120000\n" +
+		"HARNESS_OPENCODE_SETTLE=5\n" +
+		"HARNESS_AGY_SETTLE=14\n" +
+		"HARNESS_AGY_ARGS=--mode auto --effort medium\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if got := cfg.RespawnTokens(); got != 120000 {
+		t.Errorf("RespawnTokens() = %d, want 120000", got)
+	}
+	if n, ok := cfg.HarnessSettle("oc"); !ok || n != 5 {
+		t.Errorf("HarnessSettle(oc) = (%d, %v), want (5, true)", n, ok)
+	}
+	if n, ok := cfg.HarnessSettle("agy"); !ok || n != 14 {
+		t.Errorf("HarnessSettle(agy) = (%d, %v), want (14, true)", n, ok)
+	}
+	if _, ok := cfg.HarnessSettle("claude"); ok {
+		t.Errorf("expected HarnessSettle(claude) unset")
+	}
+	wantArgs := []string{"--mode", "auto", "--effort", "medium"}
+	if got := cfg.HarnessArgs("agy"); !reflect.DeepEqual(got, wantArgs) {
+		t.Errorf("HarnessArgs(agy) = %v, want %v", got, wantArgs)
+	}
 }

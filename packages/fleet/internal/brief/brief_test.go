@@ -56,3 +56,30 @@ func TestLoad_RejectsEmptyAndMissing(t *testing.T) {
 		t.Fatal("expected error for missing brief")
 	}
 }
+
+func TestFromWorklogJSON(t *testing.T) {
+	t.Parallel()
+	payload := `{
+		"slug": "fleet-phase2",
+		"summary": "Add await and tree commands",
+		"next_action": "Implement telemetry probe",
+		"open_items": ["Add unit tests", "Verify live oc+agy"],
+		"constraints": ["Never commit from worker"]
+	}`
+	b, err := FromWorklogJSON([]byte(payload))
+	if err != nil {
+		t.Fatalf("FromWorklogJSON() error: %v", err)
+	}
+	if !strings.Contains(b.Sections["Goal"], "fleet-phase2") {
+		t.Errorf("Goal missing slug: %q", b.Sections["Goal"])
+	}
+	if !strings.Contains(b.Sections["Done when"], "Add unit tests") {
+		t.Errorf("Done when missing open item: %q", b.Sections["Done when"])
+	}
+	if !strings.Contains(b.Sections["Limits"], "Never commit from worker") {
+		t.Errorf("Limits missing constraint: %q", b.Sections["Limits"])
+	}
+	if _, err := FromWorklogJSON([]byte(`{}`)); err == nil {
+		t.Fatal("expected error for empty worklog context payload")
+	}
+}

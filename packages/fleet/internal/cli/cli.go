@@ -2,13 +2,16 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -18,13 +21,13 @@ import (
 	"github.com/cheshirecode/fleet/internal/brief"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/telemetry"
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
 
 const (
 	defaultLane   = "fleet-coder"
 	defaultGenCap = 2
-	defaultSettle = 8
 	namePrefix    = "fl"
 	reportLine    = `Report when done or stuck: fleet report "<result or blocker>". Write long findings to a file and send its path.`
 )
@@ -54,6 +57,23 @@ type Deps struct {
 	Sleep    func(time.Duration)
 	AgentEnv agent.Env
 	Worktree func(ctx context.Context, cwd, treeRoot, name string) (string, error)
+	ExecCmd  func(ctx context.Context, name string, args ...string) (stdout, stderr []byte, exitCode int, err error)
+}
+
+func defaultExecCmd(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.Bytes(), stderr.Bytes(), 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return stdout.Bytes(), stderr.Bytes(), exitErr.ExitCode(), nil
+	}
+	return stdout.Bytes(), stderr.Bytes(), -1, fmt.Errorf("exec %s: %w", name, err)
 }
 
 func (d *Deps) fillDefaults() {
@@ -80,6 +100,9 @@ func (d *Deps) fillDefaults() {
 	}
 	if d.Worktree == nil {
 		d.Worktree = worktree.Create
+	}
+	if d.ExecCmd == nil {
+		d.ExecCmd = defaultExecCmd
 	}
 	if d.AgentEnv.Client == nil {
 		d.AgentEnv.Client = d.Client
@@ -121,6 +144,12 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdRead(ctx, args[1:], deps)
 	case "send":
 		return cmdSend(ctx, args[1:], deps)
+	case "await":
+		return cmdAwait(ctx, args[1:], deps)
+	case "tree":
+		return cmdTree(ctx, args[1:], deps)
+	case "telemetry":
+		return cmdTelemetry(ctx, args[1:], deps)
 	case "stop":
 		return cmdStop(ctx, args[1:], deps)
 	case "close":
@@ -147,6 +176,10 @@ func printUsage(w io.Writer) {
   get NAME                       Print one session's full JSON record
   read NAME [--lines N]          Print session screen/history
   send NAME MSG...               Send instructions to a running session
+  await [hc-wait args | --pr N | --run ID [--repo O/R]]
+                                 Wait without LLM polling (hc wait or gh checks)
+  tree [--all] [--json]          Show fleet parent/child lineage hierarchy
+  telemetry NAME [--json]        Read per-harness context/idle telemetry
   stop NAME                      Interrupt a session's current turn
   close NAME                     Kill and remove a session
   report MSG...                  Child-side: send result/blocker to parent session
@@ -159,6 +192,8 @@ new options:
   --harness CMD         Override harness command (label fleet.harness)
   --model ID            Override model id (label fleet.model)
   --brief FILE          Read structured brief (Goal / Done when / Report to / Limits)
+  --worklog-context F   Hydrate brief from a worklog-context/v1 JSON file
+  --lineage ID          Stable lineage id (default: session name)
   --name NAME           Default: fl<gen>-<short-role>-<seq> (custom must match fl<digit>*)
   --cwd DIR             Working directory
   --on MACHINE          Run on another machine via hc
@@ -357,22 +392,24 @@ func linkFile(src, dst string, dryRun bool, out io.Writer) error {
 }
 
 type newOptions struct {
-	lane      string
-	harness   string
-	model     string
-	briefPath string
-	name      string
-	cwd       string
-	on        string
-	parent    string
-	worktree  bool
-	outlive   bool
-	labels    []string
-	genCap    int
-	maxTabs   int
-	hasMax    bool
-	jsonOut   bool
-	taskWords []string
+	lane            string
+	harness         string
+	model           string
+	briefPath       string
+	worklogCtxPath  string
+	lineage         string
+	name            string
+	cwd             string
+	on              string
+	parent          string
+	worktree        bool
+	outlive         bool
+	labels          []string
+	genCap          int
+	maxTabs         int
+	hasMax          bool
+	jsonOut         bool
+	taskWords       []string
 }
 
 func parseNewArgs(args []string) (newOptions, error) {
@@ -412,6 +449,18 @@ func parseNewArgs(args []string) (newOptions, error) {
 				return opts, err
 			}
 			opts.briefPath, i = v, next
+		case "--worklog-context":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.worklogCtxPath, i = v, next
+		case "--lineage":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.lineage, i = v, next
 		case "--name":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -484,6 +533,10 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	taskBody := strings.TrimSpace(strings.Join(opts.taskWords, " "))
+	if opts.briefPath != "" && opts.worklogCtxPath != "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: new: pass either --brief or --worklog-context, not both")
+		return 2
+	}
 	if opts.briefPath != "" {
 		b, err := brief.Load(opts.briefPath)
 		if err != nil {
@@ -492,8 +545,21 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		}
 		taskBody = b.Format(taskBody)
 	}
+	if opts.worklogCtxPath != "" {
+		rawCtx, err := os.ReadFile(opts.worklogCtxPath)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: read worklog context %s: %v\n", opts.worklogCtxPath, err)
+			return 2
+		}
+		b, err := brief.FromWorklogJSON(rawCtx)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
+			return 2
+		}
+		taskBody = b.Format(taskBody)
+	}
 	if taskBody == "" {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: new: empty task (provide --brief FILE or TASK after --)")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: new: empty task (provide --brief FILE, --worklog-context FILE, or TASK after --)")
 		return 2
 	}
 
@@ -577,11 +643,16 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	harness := agent.NormalizeHarness(opts.harness)
+	lineage := opts.lineage
+	if lineage == "" {
+		lineage = name
+	}
 	nextGen := gen + 1
 	labels := []string{
 		"fleet=1",
 		fmt.Sprintf("fleet.gen=%d", nextGen),
 		"fleet.lane=" + lane,
+		"fleet.lineage=" + lineage,
 	}
 	if harness != "" {
 		labels = append(labels, "fleet.harness="+harness)
@@ -614,7 +685,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 
-	sent, ok := settleAndDeliver(ctx, term.Address, taskFull, deps)
+	sent, ok := settleAndDeliver(ctx, term.Address, harness, cfg, taskBody, taskFull, deps)
 	if !ok {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: %s exited before readiness — check the lane command in the template\n", name)
 		return 4
@@ -625,6 +696,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 			Address  string `json:"address"`
 			Name     string `json:"name"`
 			Lane     string `json:"lane"`
+			Lineage  string `json:"lineage"`
 			Gen      int    `json:"gen"`
 			Harness  string `json:"harness"`
 			Model    string `json:"model"`
@@ -634,6 +706,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 			Address:  term.Address,
 			Name:     name,
 			Lane:     lane,
+			Lineage:  lineage,
 			Gen:      nextGen,
 			Harness:  harness,
 			Model:    opts.model,
@@ -653,13 +726,42 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
-func settleAndDeliver(ctx context.Context, addr, taskFull string, deps Deps) (string, bool) {
-	settle := defaultSettle
-	if raw := deps.Getenv("HERDR_FLEET_SETTLE"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
-			settle = n
+func resolveSettleSeconds(harness string, cfg *config.Config, getenv func(string) string) int {
+	key := config.HarnessKey(harness)
+	if key != "" {
+		if raw := getenv("HERDR_FLEET_SETTLE_" + key); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+				return n
+			}
 		}
 	}
+	if n, ok := cfg.HarnessSettle(harness); ok {
+		return n
+	}
+	if raw := getenv("HERDR_FLEET_SETTLE"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return agent.DefaultSettleSeconds(harness)
+}
+
+func taskFingerprint(taskBody string) string {
+	for _, line := range strings.Split(taskBody, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 60 {
+			return trimmed[:60]
+		}
+		return trimmed
+	}
+	return ""
+}
+
+func settleAndDeliver(ctx context.Context, addr, harness string, cfg *config.Config, taskBody, taskFull string, deps Deps) (string, bool) {
+	settle := resolveSettleSeconds(harness, cfg, deps.Getenv)
 
 	for i := 0; i < settle; i++ {
 		deps.Sleep(time.Second)
@@ -672,6 +774,14 @@ func settleAndDeliver(ctx context.Context, addr, taskFull string, deps Deps) (st
 		}
 		if term.State != "live" {
 			return "", false
+		}
+	}
+
+	// Duplicate-send guard: slow-reporting TUIs (e.g. agy) may already have
+	// rendered the launch task even while first_message.sent is still false.
+	if fp := taskFingerprint(taskBody); fp != "" {
+		if screen, err := deps.Client.Read(ctx, addr, 40); err == nil && strings.Contains(screen, fp) {
+			return "delivered-unreported", true
 		}
 	}
 
@@ -806,6 +916,229 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+func cmdAwait(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: usage: fleet await [hc-wait args | --pr N | --run ID [--repo OWNER/REPO]]")
+		return 2
+	}
+	var prNum, runID, repo string
+	isGH := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--pr":
+			v, next, err := needValue(args, i, "--pr")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+				return 2
+			}
+			prNum, i, isGH = v, next, true
+		case "--run":
+			v, next, err := needValue(args, i, "--run")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+				return 2
+			}
+			runID, i, isGH = v, next, true
+		case "--repo":
+			v, next, err := needValue(args, i, "--repo")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+				return 2
+			}
+			repo, i = v, next
+		}
+	}
+
+	if isGH {
+		if prNum != "" && runID != "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: pass either --pr or --run, not both")
+			return 2
+		}
+		var ghArgs []string
+		if prNum != "" {
+			ghArgs = []string{"pr", "checks", prNum, "--watch"}
+		} else {
+			ghArgs = []string{"run", "watch", runID}
+		}
+		if repo != "" {
+			ghArgs = append(ghArgs, "--repo", repo)
+		}
+		stdout, stderr, code, err := deps.ExecCmd(ctx, "gh", ghArgs...)
+		if len(stdout) > 0 {
+			_, _ = deps.Stdout.Write(stdout)
+		}
+		if len(stderr) > 0 {
+			_, _ = deps.Stderr.Write(stderr)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+			return 1
+		}
+		return code
+	}
+
+	out, err := deps.Client.Wait(ctx, args...)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+		return 1
+	}
+	_, _ = io.WriteString(deps.Stdout, out)
+	return 0
+}
+
+type treeNode struct {
+	Address string `json:"address"`
+	Name    string `json:"name"`
+	Parent  string `json:"parent,omitempty"`
+	Lineage string `json:"lineage,omitempty"`
+	Gen     string `json:"gen,omitempty"`
+	Lane    string `json:"lane,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	State   string `json:"state"`
+}
+
+func cmdTree(ctx context.Context, args []string, deps Deps) int {
+	includeAll := false
+	jsonOut := false
+	for _, arg := range args {
+		switch arg {
+		case "--all":
+			includeAll = true
+		case "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: tree: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	terms, err := deps.Client.List(ctx, includeAll)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: tree: %v\n", err)
+		return 1
+	}
+
+	nodes := []treeNode{}
+	byAddr := map[string]treeNode{}
+	children := map[string][]treeNode{}
+	for _, t := range terms {
+		if !isFleetName(t.Name) {
+			continue
+		}
+		n := treeNode{
+			Address: t.Address,
+			Name:    t.Name,
+			State:   t.State,
+		}
+		if detail, _, err := deps.Client.Get(ctx, t.Address); err == nil {
+			n.Parent = detail.Parent
+			n.Lineage = detail.Labels["fleet.lineage"]
+			n.Gen = detail.Labels["fleet.gen"]
+			n.Lane = detail.Labels["fleet.lane"]
+			n.Harness = detail.Labels["fleet.harness"]
+		}
+		nodes = append(nodes, n)
+		byAddr[n.Address] = n
+	}
+
+	sort.Slice(nodes, func(i, j int) bool {
+		return nodes[i].Name < nodes[j].Name
+	})
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(nodes)
+		return 0
+	}
+
+	roots := []treeNode{}
+	for _, n := range nodes {
+		if n.Parent != "" {
+			if _, ok := byAddr[n.Parent]; ok {
+				children[n.Parent] = append(children[n.Parent], n)
+				continue
+			}
+		}
+		roots = append(roots, n)
+	}
+
+	var printNode func(n treeNode, depth int)
+	printNode = func(n treeNode, depth int) {
+		indent := strings.Repeat("  ", depth)
+		_, _ = fmt.Fprintf(
+			deps.Stdout,
+			"%s%s (%s) lineage=%s gen=%s lane=%s harness=%s state=%s\n",
+			indent,
+			dashOr(n.Name),
+			dashOr(n.Address),
+			dashOr(n.Lineage),
+			dashOr(n.Gen),
+			dashOr(n.Lane),
+			dashOr(n.Harness),
+			dashOr(n.State),
+		)
+		for _, child := range children[n.Address] {
+			printNode(child, depth+1)
+		}
+	}
+	for _, r := range roots {
+		printNode(r, 0)
+	}
+	return 0
+}
+
+func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
+	if len(args) < 1 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: telemetry: usage: fleet telemetry NAME [--json]")
+		return 2
+	}
+	target := args[0]
+	jsonOut := false
+	for _, arg := range args[1:] {
+		if arg == "--json" {
+			jsonOut = true
+			continue
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: telemetry: unknown option %s\n", arg)
+		return 2
+	}
+
+	cfg, err := config.Load(config.ConfigFile(deps.Getenv))
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: telemetry: %v\n", err)
+		return 1
+	}
+	term, _, err := deps.Client.Get(ctx, target)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: telemetry: %v\n", err)
+		return 1
+	}
+	harness := term.Labels["fleet.harness"]
+	res := telemetry.Probe(ctx, deps.Client, term.Address, harness, cfg.RespawnTokens())
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(res)
+		return 0
+	}
+	tok := "unknown"
+	if res.HasTokens {
+		tok = strconv.Itoa(res.Tokens)
+	}
+	_, _ = fmt.Fprintf(
+		deps.Stdout,
+		"%s harness=%s state=%s tokens=%s threshold=%d needs_cycle=%t source=%s\n",
+		target,
+		dashOr(res.Harness),
+		res.State,
+		tok,
+		res.Threshold,
+		res.NeedsCycle,
+		res.Source,
+	)
 	return 0
 }
 

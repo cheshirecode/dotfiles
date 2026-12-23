@@ -156,11 +156,16 @@ func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 
 	harness = NormalizeHarness(harness)
 
+	harnessArgs := cfg.HarnessArgs(harness)
+	mergedArgs := make([]string, 0, len(harnessArgs)+len(opts.ExtraArgs))
+	mergedArgs = append(mergedArgs, harnessArgs...)
+	mergedArgs = append(mergedArgs, opts.ExtraArgs...)
+
 	return Resolved{
 		Harness: harness,
 		Model:   model,
 		Lane:    lane,
-		Cmd:     BuildCommand(harness, model, opts.ExtraArgs),
+		Cmd:     BuildCommand(harness, model, mergedArgs),
 	}, nil
 }
 
@@ -170,6 +175,18 @@ func NormalizeHarness(harness string) string {
 		return "opencode"
 	}
 	return harness
+}
+
+// DefaultSettleSeconds returns the built-in startup settle window for harness.
+func DefaultSettleSeconds(harness string) int {
+	switch NormalizeHarness(harness) {
+	case "opencode":
+		return 4
+	case "agy":
+		return 12
+	default:
+		return 8
+	}
 }
 
 // BuildCommand builds the interactive argv for the selected harness.
