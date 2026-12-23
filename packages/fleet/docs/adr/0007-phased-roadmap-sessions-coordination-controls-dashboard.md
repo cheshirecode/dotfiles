@@ -25,7 +25,8 @@ Deliver `fleet` in four explicit phases, each gated by unit/contract tests and l
 - `fleet await`: thin wrapper over `hc wait` and `gh pr checks --watch` / `gh run watch` — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md) *(implemented)*
 - `fleet telemetry <name> [--json]`: pluggable per-harness probe (`opencode` footer tokens; `agy` `state: unknown`) *(implemented)*
 - `--worklog-context <file>`: deterministic brief hydration from `worklog-context/v1` JSON *(implemented)*
-- `fleet mail send|ls|read` and `fleet task add|ls|claim|done`: deferred until live multi-tab audits prove need
+- `fleet mail send|inbox|ack`, `fleet station serve|start|stop|status`, and scoped `fleet who` / `fleet discover`: designed in [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md) *(next deliverable)*
+- `fleet task add|ls|claim|done`: deferred (Worklog owns durable tasks)
 
 ### Phase 3 — Resilience & Controls *(planned)*
 - `fleet cycle --tab` (renamed from `fleet keep` to avoid colliding with `hc keep`): deterministic respawn around `RESPAWN_TOKENS=150000` to skip LLM compaction, seeded from Worklog/external state — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)

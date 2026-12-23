@@ -12,6 +12,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0006](0006-go-implementation-and-package-boundary.md) | Go implementation and standalone-ready package boundary | Accepted |
 | [0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) | Phased roadmap aligned with `apps/fleet` | Accepted |
 | [0008](0008-script-first-context-budget-and-stateless-respawn.md) | Script-first execution, ~150k context ceiling, and stateless respawn | Accepted |
+| [0009](0009-dumb-station-mail-and-scoped-hierarchy.md) | Dumb station mail daemon and scoped coordinator hierarchy | Accepted |
 
 ## Format
 
