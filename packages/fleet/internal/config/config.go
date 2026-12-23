@@ -301,3 +301,27 @@ func (c *Config) RespawnCheckInterval() time.Duration {
 	}
 	return DefaultRespawnCheckInterval
 }
+
+// HarnessMemoryFiles returns configured HARNESS_MEMORY_FILES split on ':'.
+// Entries are trimmed, empty entries are skipped, and a leading "~/" is
+// expanded using HOME when set.
+func (c *Config) HarnessMemoryFiles() []string {
+	raw := c.Get("HARNESS_MEMORY_FILES")
+	if raw == "" {
+		return []string{}
+	}
+	home := os.Getenv("HOME")
+	parts := strings.Split(raw, ":")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "~/") && home != "" {
+			p = filepath.Join(home, p[2:])
+		}
+		out = append(out, p)
+	}
+	return out
+}

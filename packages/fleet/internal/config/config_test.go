@@ -254,3 +254,28 @@ func TestAutoRespawnAndInterval(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessMemoryFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	path := filepath.Join(t.TempDir(), "config")
+	body := "HARNESS_MEMORY_FILES= ~/a.md : : /abs/b.md :   \n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	want := []string{filepath.Join(home, "a.md"), "/abs/b.md"}
+	if got := cfg.HarnessMemoryFiles(); !reflect.DeepEqual(got, want) {
+		t.Errorf("HarnessMemoryFiles() = %v, want %v", got, want)
+	}
+
+	empty := NewEmpty()
+	if got := empty.HarnessMemoryFiles(); len(got) != 0 {
+		t.Errorf("empty HarnessMemoryFiles() = %v, want empty", got)
+	}
+}

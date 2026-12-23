@@ -261,3 +261,231 @@ func TestRun_UncheckedOutBaseAndDirtyCheckedOutBase(t *testing.T) {
 	}
 	assertNoLeftoverWorktrees(t, repo)
 }
+
+func TestRun_BaseCheckedOutInLinkedWorktree(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "feat-linked", "linked.txt", "linked\n")
+	// Detach primary repo so main can be checked out in a linked worktree.
+	gitMust(t, repo, "checkout", "--detach", "HEAD")
+
+	linkedWT := filepath.Join(t.TempDir(), "linked-main")
+	gitMust(t, repo, "worktree", "add", linkedWT, "main")
+	t.Cleanup(func() {
+		_, _, _, _ = runGit(context.Background(), repo, "worktree", "remove", "--force", linkedWT)
+	})
+
+	// (a) Clean linked worktree advances its working tree and index via --ff-only.
+	if _, err := Enqueue(ctx, repo, stateDir, "feat-linked", "main"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "test -f linked.txt",
+	})
+	if err != nil {
+		t.Fatalf("Run (clean linked worktree) error: %v", err)
+	}
+	if len(res.Merged) != 1 || res.Merged[0] != "feat-linked" || res.NewHead == "" {
+		t.Fatalf("unexpected RunResult: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(linkedWT, "linked.txt")); err != nil {
+		t.Fatalf("expected linked.txt in linked worktree after --ff-only: %v", err)
+	}
+	if status := gitMust(t, linkedWT, "status", "--porcelain"); status != "" {
+		t.Fatalf("linked worktree index/tree not clean after --ff-only: %q", status)
+	}
+	if head := gitMust(t, linkedWT, "rev-parse", "HEAD"); head != res.NewHead {
+		t.Fatalf("linked worktree HEAD=%s, want %s", head, res.NewHead)
+	}
+
+	// (b) Dirty linked worktree refuses with ErrDirtyBase without mutating refs.
+	gitMust(t, repo, "branch", "feat-linked-dirty", "main")
+	dirtySrc := filepath.Join(t.TempDir(), "dirty-wt")
+	gitMust(t, repo, "worktree", "add", dirtySrc, "feat-linked-dirty")
+	if err := os.WriteFile(filepath.Join(dirtySrc, "dirty-branch.txt"), []byte("change\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, dirtySrc, "add", "dirty-branch.txt")
+	gitMust(t, dirtySrc, "commit", "-m", "feat-linked-dirty")
+	gitMust(t, repo, "worktree", "remove", "--force", dirtySrc)
+
+	if _, err := Enqueue(ctx, repo, stateDir, "feat-linked-dirty", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkedWT, "uncommitted.txt"), []byte("wip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeSHA := gitMust(t, repo, "rev-parse", "main")
+	_, err = Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "true",
+	})
+	if !errors.Is(err, ErrDirtyBase) {
+		t.Fatalf("expected ErrDirtyBase for dirty linked worktree, got %v", err)
+	}
+	if afterSHA := gitMust(t, repo, "rev-parse", "main"); afterSHA != beforeSHA {
+		t.Fatalf("dirty linked base mutated main: before=%s after=%s", beforeSHA, afterSHA)
+	}
+}
+
+func TestRun_SingleItemCheckFailure(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "solo-fail", "solo.txt", "boom\n")
+	if _, err := Enqueue(ctx, repo, stateDir, "solo-fail", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "echo gate-failed && exit 1",
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(res.Merged) != 0 {
+		t.Fatalf("expected 0 merged, got %+v", res.Merged)
+	}
+	if len(res.Isolated) != 1 || res.Isolated[0].Branch != "solo-fail" || res.Isolated[0].Status != StatusFailed {
+		t.Fatalf("expected solo-fail isolated as failed, got %+v", res.Isolated)
+	}
+	assertNoLeftoverWorktrees(t, repo)
+}
+
+func TestRun_InteractionPeel(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "inter-a", "a.txt", "alpha\n")
+	makeBranch(t, repo, "inter-b", "b.txt", "beta\n")
+
+	if _, err := Enqueue(ctx, repo, stateDir, "inter-a", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enqueue(ctx, repo, stateDir, "inter-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each branch passes alone; together they fail.
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "! (test -f a.txt && test -f b.txt)",
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(res.Merged) != 1 || res.Merged[0] != "inter-a" {
+		t.Fatalf("expected [inter-a] merged, got %+v", res.Merged)
+	}
+	if len(res.Isolated) != 1 || res.Isolated[0].Branch != "inter-b" || res.Isolated[0].Status != StatusFailed {
+		t.Fatalf("expected [inter-b] isolated as failed, got %+v", res.Isolated)
+	}
+	assertNoLeftoverWorktrees(t, repo)
+}
+
+func TestRun_DryRun(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "dry-a", "a.txt", "alpha\n")
+	makeBranch(t, repo, "dry-b", "b.txt", "beta\n")
+	beforeSHA := gitMust(t, repo, "rev-parse", "main")
+
+	if _, err := Enqueue(ctx, repo, stateDir, "dry-a", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enqueue(ctx, repo, stateDir, "dry-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "exit 99",
+		DryRun:   true,
+	})
+	if err != nil {
+		t.Fatalf("Run (dry-run) error: %v", err)
+	}
+	if !res.DryRun || res.GateRuns != 0 || len(res.Merged) != 2 || len(res.Isolated) != 0 {
+		t.Fatalf("unexpected dry-run result: %+v", res)
+	}
+	if afterSHA := gitMust(t, repo, "rev-parse", "main"); afterSHA != beforeSHA {
+		t.Fatalf("dry-run mutated main: before=%s after=%s", beforeSHA, afterSHA)
+	}
+	items, err := List(stateDir, repo)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected queue untouched with 2 items, got %+v err=%v", items, err)
+	}
+	for _, it := range items {
+		if it.Status != StatusQueued {
+			t.Fatalf("expected item %s to remain queued, got %s", it.Branch, it.Status)
+		}
+	}
+	assertNoLeftoverWorktrees(t, repo)
+}
+
+func TestRun_MergeTreeFatalError(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("find git: %v", err)
+	}
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "feat-fatal", "f.txt", "fatal\n")
+	if _, err := Enqueue(ctx, repo, stateDir, "feat-fatal", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap git so only `merge-tree --write-tree` exits 128.
+	binDir := t.TempDir()
+	wrapper := filepath.Join(binDir, "git")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"merge-tree\" ] && [ \"$2\" = \"--write-tree\" ]; then\n" +
+		"  echo \"fatal: simulated merge-tree failure\" >&2\n" +
+		"  exit 128\n" +
+		"fi\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "true",
+	})
+	if err == nil {
+		t.Fatalf("expected fatal error on merge-tree exit 128, got nil (res=%+v)", res)
+	}
+	if !strings.Contains(err.Error(), "128") {
+		t.Fatalf("expected error to mention exit code 128, got: %v", err)
+	}
+	if len(res.Isolated) != 0 {
+		t.Fatalf("fatal merge-tree error must not be laundered into isolated conflict: %+v", res.Isolated)
+	}
+}

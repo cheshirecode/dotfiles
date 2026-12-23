@@ -35,9 +35,6 @@ const (
 	// DefaultBudgetInterval is how often the station checks peer context budgets.
 	DefaultBudgetInterval = 15 * time.Second
 
-	// DefaultCycleCooldown prevents retry loops when auto-cycling fails or is still settling.
-	DefaultCycleCooldown = 60 * time.Second
-
 	// DefaultBusyTTL is the default lease duration for POST /respawn/busy.
 	DefaultBusyTTL = 10 * time.Minute
 

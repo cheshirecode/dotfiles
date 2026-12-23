@@ -37,3 +37,7 @@ LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
 # LANE_CODER_HARNESS=agy
 # LANE_CODER_MODEL=flash
 # MAX_TABS=6
+
+# Optional colon-separated harness startup memory files checked by fleet doctor
+# against the 3072-byte cap (leading ~/ expands via HOME).
+# HARNESS_MEMORY_FILES=~/.claude/CLAUDE.md:~/.config/opencode/AGENTS.md

@@ -393,12 +393,29 @@ func arePairwiseDisjoint(fileSets [][]string) bool {
 	return true
 }
 
-func checkedOutBranch(ctx context.Context, repoDir string) string {
-	out, _, code, err := runGit(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil || code != 0 {
-		return ""
+func findCheckedOutWorktree(ctx context.Context, repoDir, branch string) (string, bool, error) {
+	out, stderr, code, err := runGit(ctx, repoDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", false, err
 	}
-	return strings.TrimSpace(out)
+	if code != 0 {
+		return "", false, fmt.Errorf("merge: git worktree list --porcelain: %s", strings.TrimSpace(stderr))
+	}
+	wantRef := "refs/heads/" + branch
+	curPath := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			curPath = ""
+			continue
+		}
+		if strings.HasPrefix(line, "worktree ") {
+			curPath = strings.TrimPrefix(line, "worktree ")
+		} else if line == "branch "+wantRef && curPath != "" {
+			return curPath, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func isWorktreeClean(ctx context.Context, repoDir string) (bool, error) {
@@ -476,7 +493,7 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			if err != nil {
 				return err
 			}
-			if code != 0 {
+			if code == 1 {
 				detail := strings.TrimSpace(out + "\n" + stderr)
 				iso := IsolatedItem{
 					ID:     it.ID,
@@ -487,6 +504,9 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 				res.Isolated = append(res.Isolated, iso)
 				isolatedByID[it.ID] = iso
 				continue
+			}
+			if code != 0 {
+				return fmt.Errorf("merge: git merge-tree --write-tree %s %s exited %d: %s", accumCommit, it.Branch, code, strings.TrimSpace(out+"\n"+stderr))
 			}
 			lines := strings.Split(strings.TrimSpace(out), "\n")
 			if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
@@ -523,16 +543,18 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			return persistQueueUpdates(jsonPath, items, map[string]bool{}, isolatedByID)
 		}
 
-		// Check whether <base> is checked out in repoDir; if so, require clean working tree BEFORE running gates.
-		coBranch := checkedOutBranch(ctx, opts.RepoDir)
-		isCheckedOut := coBranch == base
+		// Check whether <base> is checked out in any worktree; if so, require clean working tree BEFORE running gates.
+		coWorktree, isCheckedOut, err := findCheckedOutWorktree(ctx, opts.RepoDir, base)
+		if err != nil {
+			return err
+		}
 		if isCheckedOut {
-			cleanWT, err := isWorktreeClean(ctx, opts.RepoDir)
+			cleanWT, err := isWorktreeClean(ctx, coWorktree)
 			if err != nil {
 				return err
 			}
 			if !cleanWT {
-				return fmt.Errorf("merge: %w (%s)", ErrDirtyBase, base)
+				return fmt.Errorf("merge: %w (%s in %s)", ErrDirtyBase, base, coWorktree)
 			}
 		}
 
@@ -546,14 +568,14 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		if len(landed) > 0 {
 			// Stage 4: atomic fast-forward.
 			if isCheckedOut {
-				cleanWT, err := isWorktreeClean(ctx, opts.RepoDir)
+				cleanWT, err := isWorktreeClean(ctx, coWorktree)
 				if err != nil {
 					return err
 				}
 				if !cleanWT {
-					return fmt.Errorf("merge: %w (%s)", ErrDirtyBase, base)
+					return fmt.Errorf("merge: %w (%s in %s)", ErrDirtyBase, base, coWorktree)
 				}
-				if _, stderr, code, err := runGit(ctx, opts.RepoDir, "merge", "--ff-only", integrationSHA); err != nil {
+				if _, stderr, code, err := runGit(ctx, coWorktree, "merge", "--ff-only", integrationSHA); err != nil {
 					return err
 				} else if code != 0 {
 					return fmt.Errorf("merge: git merge --ff-only %s failed: %s", integrationSHA, strings.TrimSpace(stderr))

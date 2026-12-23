@@ -354,12 +354,46 @@ func cmdDoctor(ctx context.Context, deps Deps) int {
 		}
 	}
 
+	memFiles := cfg.HarnessMemoryFiles()
+	memSummary := ""
+	if len(memFiles) > 0 {
+		okCount, absentCount, overCount, unknownCount := 0, 0, 0, 0
+		for _, mp := range memFiles {
+			mr := bridge.CheckFile(mp, bridge.MaxBytes)
+			switch mr.State {
+			case bridge.StateOK:
+				okCount++
+			case bridge.StateAbsent:
+				absentCount++
+			case bridge.StateOverCap:
+				overCount++
+				_, _ = fmt.Fprintf(deps.Stdout, "memory over-cap: %s (%d/%d bytes)\n", mr.Path, mr.ByteCount, mr.MaxBytes)
+			default:
+				unknownCount++
+				_, _ = fmt.Fprintf(deps.Stdout, "memory unknown: %s (%s)\n", mr.Path, mr.Detail)
+			}
+		}
+		if overCount > 0 || unknownCount > 0 {
+			rc = 1
+		}
+		parts := []string{}
+		if okCount > 0 {
+			parts = append(parts, fmt.Sprintf("ok (%d)", okCount))
+		}
+		if absentCount > 0 {
+			parts = append(parts, fmt.Sprintf("absent (%d)", absentCount))
+		}
+		if len(parts) > 0 {
+			memSummary = "; memory: " + strings.Join(parts, ", ")
+		}
+	}
+
 	if rc == 0 {
 		ver := status.Version
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s)\n", ver, strings.Join(found, " "), bridgeStatus)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary)
 	}
 	return rc
 }
@@ -1336,8 +1370,13 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 	}
 	stateDir := config.StateDir(deps.Getenv)
 	if stateDir != "" && lineageID != "" {
-		if note, n, err := bridge.Read(stateDir, lineageID); err == nil && n > 0 && n <= bridge.MaxBytes {
-			parts = append(parts, "## Bridge note\n"+strings.TrimSpace(note))
+		note, n, err := bridge.Read(stateDir, lineageID)
+		if err == nil && n > 0 {
+			if n <= bridge.MaxBytes {
+				parts = append(parts, "## Bridge note\n"+strings.TrimSpace(note))
+			} else {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: bridge note for %s exceeds %d bytes (%d/%d); omitted - trim and persist durable context in worklog-memory\n", lineageID, bridge.MaxBytes, n, bridge.MaxBytes)
+			}
 		}
 	}
 	if len(liveChildren) > 0 {

@@ -1473,3 +1473,104 @@ func TestMergeCLI_ExitCodes(t *testing.T) {
 		t.Fatalf("dirty base merge run rc=%d, want 1 (out=%q err=%q)", rc, out.String(), stderr.String())
 	}
 }
+
+func TestCmdCycle_OverCapBridgeNoteWarnsLoudly(t *testing.T) {
+	t.Parallel()
+	stateBase := t.TempDir()
+	lineageID := "lin-overcap-warn"
+	p, err := bridge.Path(filepath.Join(stateBase, "herdr-fleet"), lineageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	overCapLen := bridge.MaxBytes + 42
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", overCapLen)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := newMockHC()
+	deps, _, stderr := testDeps(mock, map[string]string{"XDG_STATE_HOME": stateBase}, map[string]bool{})
+	brief := buildCycleBrief(context.Background(), lineageID, "", "", nil, 0, deps)
+
+	if strings.Contains(brief, "## Bridge note") {
+		t.Fatalf("over-cap bridge note must be omitted from cycle brief, got %q", brief)
+	}
+	errOut := stderr.String()
+	for _, want := range []string{lineageID, "exceeds 3072 bytes", "omitted", "worklog-memory"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr missing %q: %q", want, errOut)
+		}
+	}
+}
+
+func TestCmdDoctor_HarnessMemoryFilesOverCap(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	okFile := filepath.Join(tmp, "ok.md")
+	absentFile := filepath.Join(tmp, "absent.md")
+	overFile := filepath.Join(tmp, "over.md")
+	dirPath := filepath.Join(tmp, "dir.md")
+
+	if err := os.WriteFile(okFile, []byte("short memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overFile, []byte(strings.Repeat("m", bridge.MaxBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCfg := func(name, memFiles string) string {
+		cfgPath := filepath.Join(tmp, name)
+		body := "HARNESS_MEMORY_FILES=" + memFiles + "\n"
+		if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	// 1. ok + absent -> exit 0, reports both states
+	cfgOK := writeCfg("ok.cfg", okFile+":"+absentFile)
+	envOK := map[string]string{
+		"XDG_STATE_HOME":     filepath.Join(tmp, "state-ok"),
+		"HERDR_FLEET_CONFIG": cfgOK,
+	}
+	deps, out, _ := testDeps(newMockHC(), envOK, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor ok+absent rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "memory: ok (1), absent (1)") {
+		t.Fatalf("expected memory ok/absent summary, got %s", out.String())
+	}
+
+	// 2. over-cap -> exit 1, reports memory over-cap
+	cfgOver := writeCfg("over.cfg", okFile+":"+overFile)
+	envOver := map[string]string{
+		"XDG_STATE_HOME":     filepath.Join(tmp, "state-over"),
+		"HERDR_FLEET_CONFIG": cfgOver,
+	}
+	deps, out, _ = testDeps(newMockHC(), envOver, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor over-cap memory rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "memory over-cap:") {
+		t.Fatalf("expected memory over-cap message, got %s", out.String())
+	}
+
+	// 3. unknown (directory) -> exit 1, reports memory unknown
+	cfgUnk := writeCfg("unk.cfg", dirPath)
+	envUnk := map[string]string{
+		"XDG_STATE_HOME":     filepath.Join(tmp, "state-unk"),
+		"HERDR_FLEET_CONFIG": cfgUnk,
+	}
+	deps, out, _ = testDeps(newMockHC(), envUnk, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor unknown memory rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "memory unknown:") {
+		t.Fatalf("expected memory unknown message, got %s", out.String())
+	}
+}
