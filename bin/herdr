@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# herdr: one command to set up and open the herdr fleet from WSL2, Linux
+# or a shell next to Windows.
+#
+#   bin/herdr          ensure core + fleet templates + service, then open
+#                      the herdr app for this platform
+#   bin/herdr doctor   the same setup checks without launching anything
+#
+# Overrides for tests and unusual machines:
+#   OC_HERDR_INSTALLER   installer URL or script (default: the official one)
+#   OC_PROC_VERSION      /proc/version path (WSL detection)
+#   OC_WIN_APPS_DIR      Windows Programs root to probe for the app
+#   OC_WIN_LAUNCH_DIR    test hook: write a launch marker instead of
+#                        starting the app
+
+set -uo pipefail
+
+PROG="herdr"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALLER="${OC_HERDR_INSTALLER:-https://releases.herdr.dev/core/install.sh}"
+PROC_VERSION="${OC_PROC_VERSION:-/proc/version}"
+WIN_APPS_DIR="${OC_WIN_APPS_DIR:-}"
+DOWNLOAD_URL="https://herdr.dev/download/"
+note() { printf '%s: %s\n' "$PROG" "$*"; }
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
+
+MODE="open"
+case "${1:-}" in
+  "") ;;
+  doctor) MODE="doctor" ;;
+  -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+  *) die "unknown argument '$1' (try: bin/herdr [doctor])" ;;
+esac
+
+# --- 1. herdr-core: install when absent. ---
+had_hc=0
+if command -v hc >/dev/null 2>&1 || [ -x "$HOME/.local/bin/hc" ]; then
+  had_hc=1
+else
+  note "herdr-core not found — installing"
+  case "$INSTALLER" in
+    http*) curl -fsSL "$INSTALLER" | sh || die "core install failed ($INSTALLER)" ;;
+    *) bash "$INSTALLER" || die "core install failed ($INSTALLER)" ;;
+  esac
+  hash -r 2>/dev/null || true
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+
+# --- 2. Fleet templates + the oc-opencode launcher (idempotent). ---
+if [[ -x "$REPO_ROOT/bin/install-herdr.sh" ]]; then
+  "$REPO_ROOT/bin/install-herdr.sh" || die "fleet template install failed"
+fi
+
+# --- 3. Service up. ---
+if command -v hc >/dev/null 2>&1; then
+  if ! hc server status >/dev/null 2>&1; then
+    hc server start >/dev/null 2>&1 || die "could not start the herdr-core service"
+  fi
+  note "core service: up ($(hc server status 2>/dev/null | grep -o '"version":"[^"]*"' | head -1))"
+elif [[ $had_hc -eq 0 ]]; then
+  note "core installed — open a new shell so PATH picks it up, then re-run for the service check"
+fi
+
+# --- 4. Fleet ground check (advisory: report, never block the open). ---
+if [[ -x "$REPO_ROOT/bin/oc-herdr" ]]; then
+  "$REPO_ROOT/bin/oc-herdr" doctor 2>&1 | sed 's/^/  /' || true
+fi
+
+[[ "$MODE" == "doctor" ]] && { note "doctor complete"; exit 0; }
+
+# --- 5. Open the app for this platform. ---
+launch_windows() {
+  local exe="$1"
+  if [[ -n "${OC_WIN_LAUNCH_DIR:-}" ]]; then
+    mkdir -p "$OC_WIN_LAUNCH_DIR"
+    : > "$OC_WIN_LAUNCH_DIR/launched"
+    note "app launched (marker written)"
+    return 0
+  fi
+  if command -v cmd.exe >/dev/null 2>&1; then
+    cmd.exe /c start "" "$(wslpath -w "$exe" 2>/dev/null || echo "$exe")" >/dev/null 2>&1 \
+      && note "app launched" || note "app found but launch failed — start it from Windows"
+  else
+    note "app found at $exe — start it from Windows"
+  fi
+}
+
+find_windows_app() {
+  local dirs=()
+  if [[ -n "$WIN_APPS_DIR" ]]; then
+    dirs=("$WIN_APPS_DIR")
+  else
+    for u in /mnt/c/Users/*/AppData/Local/Programs /mnt/c/Program\ Files*; do
+      [[ -d "$u" ]] && dirs+=("$u")
+    done
+  fi
+  local d hit
+  for d in "${dirs[@]}"; do
+    hit="$(find "$d" -maxdepth 2 -iname "*herdr*" -name "*.exe" 2>/dev/null | head -1)"
+    [[ -n "$hit" ]] && { printf '%s' "$hit"; return 0; }
+  done
+  return 1
+}
+
+if grep -qi microsoft "$PROC_VERSION" 2>/dev/null; then
+  note "WSL2 detected — the fleet runs here"
+  if exe="$(find_windows_app)"; then
+    launch_windows "$exe"
+  else
+    note "the herdr desktop app is not on the Windows side yet"
+    note "install it from $DOWNLOAD_URL — then 'hc machine add' wires this WSL to it over SSH"
+  fi
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+  if open -a "Herdr" 2>/dev/null; then
+    note "app launched"
+  else
+    note "install the app from $DOWNLOAD_URL"
+  fi
+else
+  if command -v herdr-app >/dev/null 2>&1 || command -v herdr >/dev/null 2>&1; then
+    note "app present — launching"
+    (herdr-app >/dev/null 2>&1 || herdr >/dev/null 2>&1) & disown
+  else
+    note "install the desktop app from $DOWNLOAD_URL (the fleet in this shell is already up)"
+  fi
+fi
+
+note "ready — fleet docs: oc-herdr --help; agents read skills/oc-herdr"
