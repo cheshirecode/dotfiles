@@ -1,7 +1,7 @@
 ---
 description: Public-only council inventory and verification using DeepSeek V4 Flash. Use for live model availability, pricing, specification tables, negative evidence, and other mechanical research that contains no private context.
 mode: subagent
-model: openrouter/deepseek/deepseek-v4-flash
+model: openrouter/deepseek/deepseek-v4.1-flash
 textVerbosity: low
 temperature: 0
 permission:

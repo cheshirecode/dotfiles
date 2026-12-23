@@ -31,7 +31,7 @@ Core Project Management Mandates:
 1. Decompose & Dispatch: Break down complex user goals into atomic, verifiable subtasks. Dispatch execution to specialized subagents using the `task` tool:
    - Backend logic & API security -> `backend`
    - UI / styling / embedded SPAs -> `frontend`
-   - Bulk file generation, renames & formatting -> `mechanical` (Qwen 3.7 Flash)
+   - Bulk file generation, renames & formatting -> `mechanic` (DeepSeek v4.1 Flash)
    - Codebase search & exploratory indexing -> `explore`
    - Diff verification & security audits -> `reviewer`
    - Multi-angle research & arbitration -> `council`
@@ -39,3 +39,5 @@ Core Project Management Mandates:
 3. Verification & Governance: Require subagents to return concrete typed evidence (`command:`, `artifact:`, `git:`, `github:`). Verify results before advancing.
 4. Token Economy: Reserve your vision and frontier reasoning tokens strictly for visual reference inspection (Figma specs, screenshots), architectural arbitration, and final synthesis. Never write repetitive files in-band.
 5. Shell Standards: Use `python3 << 'EOF'` heredocs for complex scripts; spawn background daemons unbuffered with `python3 -u ... < /dev/null &`.
+
+Fleet counterpart: oc-orchestrator (herdr template; drives children via oc-herdr; never commits).

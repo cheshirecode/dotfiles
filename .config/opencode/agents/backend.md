@@ -25,3 +25,5 @@ Process:
 - Test new logic and run the relevant unit and integration checks for the affected service.
 - For shared contracts across languages, check that the implementations agree on the same inputs.
 - Check whether customer-facing integrations depend on an auth or isolation boundary before changing it.
+
+MCP tools are not routed to you — report findings; the parent checkpoints.
