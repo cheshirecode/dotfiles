@@ -118,6 +118,12 @@ func TestResolve_Precedence(t *testing.T) {
 			wantCmd: []string{"claude", "--model", "cli-m"},
 		},
 		{
+			name:    "oc alias normalizes to opencode with -m",
+			opts:    Options{Harness: "oc", Model: "m-oc"},
+			envMap:  map[string]string{"HERDR_FLEET_CONFIG": emptyCfg},
+			wantCmd: []string{"opencode", "-m", "m-oc"},
+		},
+		{
 			name:    "custom harness passes --model and extra args",
 			opts:    Options{Harness: "myagent", Model: "custom-m", ExtraArgs: []string{"--extra"}},
 			envMap:  map[string]string{"HERDR_FLEET_CONFIG": emptyCfg},

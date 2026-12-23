@@ -576,14 +576,15 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		cwd = wtPath
 	}
 
+	harness := agent.NormalizeHarness(opts.harness)
 	nextGen := gen + 1
 	labels := []string{
 		"fleet=1",
 		fmt.Sprintf("fleet.gen=%d", nextGen),
 		"fleet.lane=" + lane,
 	}
-	if opts.harness != "" {
-		labels = append(labels, "fleet.harness="+opts.harness)
+	if harness != "" {
+		labels = append(labels, "fleet.harness="+harness)
 	}
 	if opts.model != "" {
 		labels = append(labels, "fleet.model="+opts.model)
@@ -634,7 +635,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 			Name:     name,
 			Lane:     lane,
 			Gen:      nextGen,
-			Harness:  opts.harness,
+			Harness:  harness,
 			Model:    opts.model,
 			Worktree: wtPath,
 			TaskSent: sent,

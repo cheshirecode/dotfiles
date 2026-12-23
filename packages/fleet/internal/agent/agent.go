@@ -154,6 +154,8 @@ func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 		return Resolved{}, fmt.Errorf("no harness found on PATH (searched: %s)", strings.Join(order, " "))
 	}
 
+	harness = NormalizeHarness(harness)
+
 	return Resolved{
 		Harness: harness,
 		Model:   model,
@@ -162,8 +164,17 @@ func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 	}, nil
 }
 
+// NormalizeHarness maps short harness aliases to their canonical binary name.
+func NormalizeHarness(harness string) string {
+	if harness == "oc" {
+		return "opencode"
+	}
+	return harness
+}
+
 // BuildCommand builds the interactive argv for the selected harness.
 func BuildCommand(harness, model string, extraArgs []string) []string {
+	harness = NormalizeHarness(harness)
 	cmd := make([]string, 0, len(extraArgs)+4)
 	cmd = append(cmd, harness)
 	switch harness {
