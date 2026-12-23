@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Link fleet-* templates into herdr-core's template directory and link
-# herdr-agent and herdr-fleet onto PATH.
+# Build packages/fleet, link fleet-* templates into herdr-core's template
+# directory, remove superseded bash herdr-fleet/herdr-agent symlinks if ours,
+# and link MCP/launcher wrappers onto PATH.
 
 set -euo pipefail
 
@@ -19,7 +20,8 @@ EOF
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE_DIR="$REPO_ROOT/templates/herdr-core"
+FLEET_DIR="$REPO_ROOT/packages/fleet"
+SOURCE_DIR="$FLEET_DIR/templates"
 TEMPLATE_DIR="${HERDR_TEMPLATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates}"
 BIN_DIR="${HERDR_BIN_DIR:-$HOME/.local/bin}"
 
@@ -72,6 +74,18 @@ link_bin() {
   fi
 }
 
+remove_old_symlink() {
+  local old="$1" dst="$2"
+  if [[ -L "$dst" && "$(readlink "$dst")" == "$old" ]]; then
+    if [[ $DRY_RUN -eq 1 ]]; then
+      echo "  [dry-run] remove superseded symlink $dst"
+    else
+      rm -f "$dst"
+      echo "  removed superseded symlink: $dst"
+    fi
+  fi
+}
+
 if [[ $DRY_RUN -eq 0 ]]; then
   mkdir -p "$TEMPLATE_DIR"
 fi
@@ -80,7 +94,24 @@ for src in "$SOURCE_DIR"/fleet-*.md; do
   link_template "$src" "$TEMPLATE_DIR/$(basename "$src")"
 done
 
-for bin_name in herdr-agent herdr-fleet oc-opencode paper-mcp worklog-mcp gdrive-mcp; do
+# Build and install the Go fleet CLI.
+if command -v go >/dev/null 2>&1; then
+  if [[ $DRY_RUN -eq 1 ]]; then
+    echo "  [dry-run] go build -o $BIN_DIR/fleet ./cmd/fleet (in $FLEET_DIR)"
+  else
+    mkdir -p "$BIN_DIR"
+    ( cd "$FLEET_DIR" && go build -o "$BIN_DIR/fleet" ./cmd/fleet )
+    echo "  built binary: $BIN_DIR/fleet"
+  fi
+else
+  echo "  warning: go not found on PATH — skipped building $BIN_DIR/fleet" >&2
+fi
+
+# Clean up superseded bash symlinks if they still point into this repo.
+remove_old_symlink "$REPO_ROOT/bin/herdr-fleet" "$BIN_DIR/herdr-fleet"
+remove_old_symlink "$REPO_ROOT/bin/herdr-agent" "$BIN_DIR/herdr-agent"
+
+for bin_name in oc-opencode paper-mcp worklog-mcp gdrive-mcp; do
   [[ -f "$REPO_ROOT/bin/$bin_name" ]] || continue
   link_bin "$REPO_ROOT/bin/$bin_name" "$BIN_DIR/$bin_name"
 done

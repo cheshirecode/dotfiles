@@ -2335,6 +2335,23 @@ VERCHECK
   else
     fail "worklog-memory-mcp version drift - $vers"
   fi
+
+  # packages/fleet: Go CLI (stdlib-only). Skip cleanly when go is absent.
+  if command -v go >/dev/null 2>&1; then
+    local fleet_test_out fleet_vet_out
+    if fleet_test_out="$(cd packages/fleet && go test -race ./... 2>&1)"; then
+      ok "packages/fleet go test -race"
+    else
+      fail_with_output "packages/fleet go test -race" "$fleet_test_out"
+    fi
+    if fleet_vet_out="$(cd packages/fleet && go vet ./... 2>&1)"; then
+      ok "packages/fleet go vet"
+    else
+      fail_with_output "packages/fleet go vet" "$fleet_vet_out"
+    fi
+  else
+    say SKIP "packages/fleet (go not installed)"
+  fi
 }
 
 case "${1:-all}" in
