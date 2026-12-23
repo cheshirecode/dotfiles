@@ -1,0 +1,206 @@
+// Package config resolves XDG directories and parses fleet KEY=VALUE configs safely.
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// DefaultHarnessOrder is the built-in auto-detection order for agent harnesses.
+var DefaultHarnessOrder = []string{"claude", "opencode", "codex", "gemini", "agy"}
+
+// Config holds parsed fleet configuration entries.
+type Config struct {
+	values map[string]string
+}
+
+// NewEmpty returns an empty Config.
+func NewEmpty() *Config {
+	return &Config{values: map[string]string{}}
+}
+
+// ConfigDir returns the XDG configuration directory for fleet.
+func ConfigDir(getenv func(string) string) string {
+	if base := getenv("XDG_CONFIG_HOME"); base != "" {
+		return filepath.Join(base, "herdr-fleet")
+	}
+	return filepath.Join(getenv("HOME"), ".config", "herdr-fleet")
+}
+
+// ConfigFile returns the active config file path, honoring HERDR_FLEET_CONFIG.
+func ConfigFile(getenv func(string) string) string {
+	if explicit := getenv("HERDR_FLEET_CONFIG"); explicit != "" {
+		return explicit
+	}
+	return filepath.Join(ConfigDir(getenv), "config")
+}
+
+// StateDir returns the XDG state directory for fleet.
+func StateDir(getenv func(string) string) string {
+	if base := getenv("XDG_STATE_HOME"); base != "" {
+		return filepath.Join(base, "herdr-fleet")
+	}
+	return filepath.Join(getenv("HOME"), ".local", "state", "herdr-fleet")
+}
+
+// TemplateDir returns herdr-core's template directory.
+func TemplateDir(getenv func(string) string) string {
+	if explicit := getenv("HERDR_TEMPLATE_DIR"); explicit != "" {
+		return explicit
+	}
+	if base := getenv("XDG_CONFIG_HOME"); base != "" {
+		return filepath.Join(base, "herdr-core", "templates")
+	}
+	return filepath.Join(getenv("HOME"), ".config", "herdr-core", "templates")
+}
+
+// Load reads and parses path without executing shell code.
+// A missing file returns an empty Config with a nil error.
+func Load(path string) (*Config, error) {
+	if path == "" {
+		return NewEmpty(), nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return NewEmpty(), nil
+		}
+		return nil, fmt.Errorf("open config %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	cfg := NewEmpty()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		key, val, ok := parseLine(scanner.Text())
+		if !ok {
+			continue
+		}
+		cfg.values[key] = val
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func parseLine(raw string) (string, string, bool) {
+	line := strings.TrimRight(raw, "\r")
+	line = strings.TrimLeft(line, " \t")
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", "", false
+	}
+	eq := strings.IndexByte(line, '=')
+	if eq <= 0 {
+		return "", "", false
+	}
+	key := strings.TrimSpace(line[:eq])
+	if key == "" {
+		return "", "", false
+	}
+	val := stripUnquotedComment(strings.TrimLeft(line[eq+1:], " \t"))
+	val = strings.TrimRight(val, " \t")
+	if len(val) >= 2 {
+		first, last := val[0], val[len(val)-1]
+		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			val = val[1 : len(val)-1]
+		}
+	}
+	return key, val, true
+}
+
+func stripUnquotedComment(val string) string {
+	var inQuote byte
+	var b strings.Builder
+	for i := 0; i < len(val); i++ {
+		ch := val[i]
+		if inQuote != 0 {
+			b.WriteByte(ch)
+			if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '#' {
+			break
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+// Get returns the raw value for key.
+func (c *Config) Get(key string) string {
+	if c == nil || c.values == nil {
+		return ""
+	}
+	return c.values[key]
+}
+
+// DefaultHarness returns DEFAULT_HARNESS from config.
+func (c *Config) DefaultHarness() string {
+	return c.Get("DEFAULT_HARNESS")
+}
+
+// DefaultModel returns DEFAULT_MODEL from config.
+func (c *Config) DefaultModel() string {
+	return c.Get("DEFAULT_MODEL")
+}
+
+// HarnessOrder returns the configured HARNESS_ORDER split on whitespace.
+func (c *Config) HarnessOrder() []string {
+	raw := c.Get("HARNESS_ORDER")
+	if raw == "" {
+		return []string{}
+	}
+	return strings.Fields(raw)
+}
+
+// LaneKey normalizes a lane or role name (e.g. "fleet-reviewer" -> "REVIEWER").
+func LaneKey(lane string) string {
+	short := strings.TrimPrefix(lane, "fleet-")
+	short = strings.ReplaceAll(short, "-", "_")
+	return strings.ToUpper(short)
+}
+
+// LaneHarness returns LANE_<KEY>_HARNESS from config.
+func (c *Config) LaneHarness(lane string) string {
+	key := LaneKey(lane)
+	if key == "" {
+		return ""
+	}
+	return c.Get("LANE_" + key + "_HARNESS")
+}
+
+// LaneModel returns LANE_<KEY>_MODEL from config.
+func (c *Config) LaneModel(lane string) string {
+	key := LaneKey(lane)
+	if key == "" {
+		return ""
+	}
+	return c.Get("LANE_" + key + "_MODEL")
+}
+
+// MaxTabs returns MAX_TABS as a positive integer, or 0 when unset/invalid.
+func (c *Config) MaxTabs() int {
+	raw := c.Get("MAX_TABS")
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}

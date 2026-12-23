@@ -1,0 +1,121 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestXDGPaths(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		env      map[string]string
+		wantCfg  string
+		wantFile string
+		wantSt   string
+		wantTpl  string
+	}{
+		{
+			name:     "defaults under HOME",
+			env:      map[string]string{"HOME": "/u"},
+			wantCfg:  "/u/.config/herdr-fleet",
+			wantFile: "/u/.config/herdr-fleet/config",
+			wantSt:   "/u/.local/state/herdr-fleet",
+			wantTpl:  "/u/.config/herdr-core/templates",
+		},
+		{
+			name: "honors XDG overrides",
+			env: map[string]string{
+				"HOME":            "/u",
+				"XDG_CONFIG_HOME": "/xc",
+				"XDG_STATE_HOME":  "/xs",
+			},
+			wantCfg:  "/xc/herdr-fleet",
+			wantFile: "/xc/herdr-fleet/config",
+			wantSt:   "/xs/herdr-fleet",
+			wantTpl:  "/xc/herdr-core/templates",
+		},
+		{
+			name: "explicit env vars win",
+			env: map[string]string{
+				"HOME":               "/u",
+				"XDG_CONFIG_HOME":    "/xc",
+				"HERDR_FLEET_CONFIG": "/custom/fleet.cfg",
+				"HERDR_TEMPLATE_DIR": "/custom/tpl",
+			},
+			wantCfg:  "/xc/herdr-fleet",
+			wantFile: "/custom/fleet.cfg",
+			wantSt:   "/u/.local/state/herdr-fleet",
+			wantTpl:  "/custom/tpl",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			getenv := func(k string) string { return tc.env[k] }
+			if got := ConfigDir(getenv); got != tc.wantCfg {
+				t.Errorf("ConfigDir() = %q, want %q", got, tc.wantCfg)
+			}
+			if got := ConfigFile(getenv); got != tc.wantFile {
+				t.Errorf("ConfigFile() = %q, want %q", got, tc.wantFile)
+			}
+			if got := StateDir(getenv); got != tc.wantSt {
+				t.Errorf("StateDir() = %q, want %q", got, tc.wantSt)
+			}
+			if got := TemplateDir(getenv); got != tc.wantTpl {
+				t.Errorf("TemplateDir() = %q, want %q", got, tc.wantTpl)
+			}
+		})
+	}
+}
+
+func TestLoad_CRLFCommentsQuotesAndMissing(t *testing.T) {
+	t.Parallel()
+
+	missing, err := Load(filepath.Join(t.TempDir(), "absent"))
+	if err != nil {
+		t.Fatalf("missing config returned error: %v", err)
+	}
+	if missing.DefaultHarness() != "" {
+		t.Fatalf("expected empty default harness, got %q", missing.DefaultHarness())
+	}
+
+	path := filepath.Join(t.TempDir(), "config")
+	body := "# leading comment\r\n" +
+		"DEFAULT_HARNESS = \"claude\" # inline comment\r\n" +
+		"DEFAULT_MODEL='model # keep'\r\n" +
+		"LANE_REVIEWER_HARNESS=gemini\r\n" +
+		"LANE_REVIEWER_MODEL=gemini-2.5-pro\r\n" +
+		"HARNESS_ORDER=gemini claude codex\r\n" +
+		"MAX_TABS=4\r\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if got := cfg.DefaultHarness(); got != "claude" {
+		t.Errorf("DefaultHarness() = %q, want claude", got)
+	}
+	if got := cfg.DefaultModel(); got != "model # keep" {
+		t.Errorf("DefaultModel() = %q, want 'model # keep'", got)
+	}
+	if got := cfg.LaneHarness("fleet-reviewer"); got != "gemini" {
+		t.Errorf("LaneHarness(fleet-reviewer) = %q, want gemini", got)
+	}
+	if got := cfg.LaneModel("reviewer"); got != "gemini-2.5-pro" {
+		t.Errorf("LaneModel(reviewer) = %q, want gemini-2.5-pro", got)
+	}
+	wantOrder := []string{"gemini", "claude", "codex"}
+	if got := cfg.HarnessOrder(); !reflect.DeepEqual(got, wantOrder) {
+		t.Errorf("HarnessOrder() = %v, want %v", got, wantOrder)
+	}
+	if got := cfg.MaxTabs(); got != 4 {
+		t.Errorf("MaxTabs() = %d, want 4", got)
+	}
+}

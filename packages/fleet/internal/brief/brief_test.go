@@ -1,0 +1,58 @@
+package brief
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadAndFormat(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "brief.md")
+	content := "# Goal\r\nShip the parser\r\n\r\n## Done when\r\nAll tests pass\r\n\r\n## Report to\r\nparent t0\r\n\r\n## Limits\r\nNo commits\r\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write brief: %v", err)
+	}
+
+	b, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if b.Sections["Goal"] != "Ship the parser" {
+		t.Errorf("Goal = %q", b.Sections["Goal"])
+	}
+	if b.Sections["Done when"] != "All tests pass" {
+		t.Errorf("Done when = %q", b.Sections["Done when"])
+	}
+	if b.Sections["Report to"] != "parent t0" {
+		t.Errorf("Report to = %q", b.Sections["Report to"])
+	}
+	if b.Sections["Limits"] != "No commits" {
+		t.Errorf("Limits = %q", b.Sections["Limits"])
+	}
+	if strings.Contains(b.Raw, "\r") {
+		t.Errorf("raw brief kept CR characters")
+	}
+
+	formatted := b.Format("extra note")
+	if !strings.HasSuffix(formatted, "\n\nextra note") {
+		t.Errorf("Format() = %q", formatted)
+	}
+}
+
+func TestLoad_RejectsEmptyAndMissing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.md")
+	if err := os.WriteFile(empty, []byte("  \r\n\t "), 0o600); err != nil {
+		t.Fatalf("write empty: %v", err)
+	}
+	if _, err := Load(empty); err == nil {
+		t.Fatal("expected error for empty brief")
+	}
+	if _, err := Load(filepath.Join(dir, "missing.md")); err == nil {
+		t.Fatal("expected error for missing brief")
+	}
+}

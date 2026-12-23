@@ -1,0 +1,335 @@
+// Package agent resolves harness/model selection, adapters, and direnv wrapping.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/cheshirecode/fleet/internal/config"
+	"github.com/cheshirecode/fleet/internal/hc"
+)
+
+// Options captures CLI flags passed to `fleet agent-exec`.
+type Options struct {
+	Harness   string
+	Model     string
+	Lane      string
+	PrintCmd  bool
+	ExtraArgs []string
+}
+
+// Resolved holds the resolved harness, model, lane, and full command argv.
+type Resolved struct {
+	Harness string
+	Model   string
+	Lane    string
+	Cmd     []string
+}
+
+// Env supplies host interactions so resolution is fully unit-testable.
+type Env struct {
+	Getenv   func(string) string
+	Getwd    func() (string, error)
+	LookPath func(string) (string, error)
+	Stat     func(string) (os.FileInfo, error)
+	Client   *hc.Client
+	Stderr   io.Writer
+	// RunCmd runs helper commands like `git` or `direnv status`.
+	RunCmd func(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
+	// Exec replaces the current process. Defaults to syscall.Exec.
+	Exec func(argv0 string, argv []string, envv []string) error
+}
+
+func (e *Env) fillDefaults() {
+	if e.Getenv == nil {
+		e.Getenv = os.Getenv
+	}
+	if e.Getwd == nil {
+		e.Getwd = os.Getwd
+	}
+	if e.LookPath == nil {
+		e.LookPath = exec.LookPath
+	}
+	if e.Stat == nil {
+		e.Stat = os.Stat
+	}
+	if e.Client == nil {
+		e.Client = hc.New(nil)
+	}
+	if e.Stderr == nil {
+		e.Stderr = os.Stderr
+	}
+	if e.RunCmd == nil {
+		e.RunCmd = defaultRunCmd
+	}
+	if e.Exec == nil {
+		e.Exec = syscall.Exec
+	}
+}
+
+func defaultRunCmd(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if env != nil {
+		cmd.Env = env
+	}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), err
+	}
+	return stdout.String(), nil
+}
+
+// Resolve applies the 5-level precedence:
+//  1. CLI flags (--harness, --model, --lane)
+//  2. hc terminal labels on $HC_TERMINAL_ID (fleet.harness, fleet.model, fleet.lane)
+//  3. Config file (LANE_<UPPER_SHORT>_* > DEFAULT_* > HARNESS_ORDER)
+//  4. Environment (HERDR_HARNESS, HERDR_MODEL, HERDR_HARNESS_ORDER)
+//  5. First executable on PATH from HARNESS_ORDER
+func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
+	env.fillDefaults()
+
+	var lblHarness, lblModel, lblLane string
+	if termID := env.Getenv("HC_TERMINAL_ID"); termID != "" {
+		if _, err := env.LookPath("hc"); err == nil {
+			if term, _, err := env.Client.Get(ctx, termID); err == nil {
+				lblHarness = term.Labels["fleet.harness"]
+				lblModel = term.Labels["fleet.model"]
+				lblLane = term.Labels["fleet.lane"]
+			}
+		}
+	}
+
+	lane := firstNonEmpty(opts.Lane, lblLane)
+	cfgPath := config.ConfigFile(env.Getenv)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("load config: %w", err)
+	}
+
+	harness := firstNonEmpty(
+		opts.Harness,
+		lblHarness,
+		cfg.LaneHarness(lane),
+		cfg.DefaultHarness(),
+		env.Getenv("HERDR_HARNESS"),
+	)
+	model := firstNonEmpty(
+		opts.Model,
+		lblModel,
+		cfg.LaneModel(lane),
+		cfg.DefaultModel(),
+		env.Getenv("HERDR_MODEL"),
+	)
+
+	order := cfg.HarnessOrder()
+	if len(order) == 0 {
+		if envOrder := strings.Fields(env.Getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
+			order = envOrder
+		} else {
+			order = config.DefaultHarnessOrder
+		}
+	}
+
+	if harness == "" {
+		for _, candidate := range order {
+			if _, err := env.LookPath(candidate); err == nil {
+				harness = candidate
+				break
+			}
+		}
+	}
+	if harness == "" {
+		return Resolved{}, fmt.Errorf("no harness found on PATH (searched: %s)", strings.Join(order, " "))
+	}
+
+	return Resolved{
+		Harness: harness,
+		Model:   model,
+		Lane:    lane,
+		Cmd:     BuildCommand(harness, model, opts.ExtraArgs),
+	}, nil
+}
+
+// BuildCommand builds the interactive argv for the selected harness.
+func BuildCommand(harness, model string, extraArgs []string) []string {
+	cmd := make([]string, 0, len(extraArgs)+4)
+	cmd = append(cmd, harness)
+	switch harness {
+	case "claude", "agy":
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	case "opencode", "gemini":
+		if model != "" {
+			cmd = append(cmd, "-m", model)
+		}
+	case "codex":
+		cmd = append(cmd, "--no-daemon")
+		if model != "" {
+			cmd = append(cmd, "-m", model)
+		}
+	default:
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	}
+	cmd = append(cmd, extraArgs...)
+	return cmd
+}
+
+// FormatCommand formats argv for human-readable `--print-cmd` output.
+func FormatCommand(argv []string) string {
+	parts := make([]string, 0, len(argv))
+	for _, tok := range argv {
+		parts = append(parts, quoteToken(tok))
+	}
+	return strings.Join(parts, " ")
+}
+
+func quoteToken(tok string) string {
+	if tok == "" {
+		return "''"
+	}
+	needsQuote := false
+	for i := 0; i < len(tok); i++ {
+		ch := tok[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			continue
+		}
+		switch ch {
+		case '-', '_', '.', '/', ':', '@', '+', '=':
+			continue
+		default:
+			needsQuote = true
+		}
+	}
+	if !needsQuote {
+		return tok
+	}
+	return "'" + strings.ReplaceAll(tok, "'", `'\''`) + "'"
+}
+
+// FindEnvrcDir locates the nearest applicable .envrc directory for harness.
+func FindEnvrcDir(ctx context.Context, harness string, env Env) string {
+	env.fillDefaults()
+
+	cwd, err := env.Getwd()
+	if err == nil && cwd != "" {
+		if fileExists(env.Stat, filepath.Join(cwd, ".envrc")) {
+			return cwd
+		}
+		if top, err := env.RunCmd(ctx, cwd, nil, "git", "rev-parse", "--show-toplevel"); err == nil {
+			top = strings.TrimSpace(top)
+			if top != "" && fileExists(env.Stat, filepath.Join(top, ".envrc")) {
+				return top
+			}
+		}
+	}
+
+	if harness == "opencode" {
+		if explicit := env.Getenv("HERDR_DOTFILES_DIR"); explicit != "" {
+			if fileExists(env.Stat, filepath.Join(explicit, ".envrc")) {
+				return explicit
+			}
+		}
+		home := env.Getenv("HOME")
+		if home != "" {
+			candidates := []string{
+				filepath.Join(home, "projects", "dotfiles"),
+				filepath.Join(home, "Documents", "oss", "dotfiles"),
+				filepath.Join(home, "dotfiles"),
+			}
+			for _, dir := range candidates {
+				if fileExists(env.Stat, filepath.Join(dir, ".envrc")) {
+					return dir
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// WrapDirenv wraps argv with `direnv exec <dir>` only when the directory's .envrc
+// is explicitly allowed ("Found RC allowed 0"). Otherwise it warns on stderr and
+// returns argv unchanged.
+func WrapDirenv(ctx context.Context, harness string, argv []string, env Env) []string {
+	env.fillDefaults()
+
+	if env.Getenv("HERDR_NO_DIRENV") == "1" {
+		return argv
+	}
+	if _, err := env.LookPath("direnv"); err != nil {
+		return argv
+	}
+	envrcDir := FindEnvrcDir(ctx, harness, env)
+	if envrcDir == "" {
+		return argv
+	}
+
+	cleanEnv := scrubDirenvEnv(os.Environ())
+	status, _ := env.RunCmd(ctx, envrcDir, cleanEnv, "direnv", "status")
+	if strings.Contains(status, "Found RC allowed 0") {
+		wrapped := make([]string, 0, len(argv)+3)
+		wrapped = append(wrapped, "direnv", "exec", envrcDir)
+		wrapped = append(wrapped, argv...)
+		return wrapped
+	}
+
+	_, _ = fmt.Fprintf(env.Stderr, "fleet agent-exec: .envrc in %s not allowed by direnv; launching without direnv\n", envrcDir)
+	return argv
+}
+
+// Exec resolves the final command (including optional direnv wrapping) and
+// replaces the current process.
+func Exec(ctx context.Context, resolved Resolved, env Env) error {
+	env.fillDefaults()
+	argv := WrapDirenv(ctx, resolved.Harness, resolved.Cmd, env)
+	if len(argv) == 0 {
+		return errors.New("empty command")
+	}
+	argv0, err := env.LookPath(argv[0])
+	if err != nil {
+		return fmt.Errorf("locate %s: %w", argv[0], err)
+	}
+	return env.Exec(argv0, argv, os.Environ())
+}
+
+func scrubDirenvEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, "DIRENV_DIFF=") ||
+			strings.HasPrefix(entry, "DIRENV_DIR=") ||
+			strings.HasPrefix(entry, "DIRENV_WATCHES=") ||
+			strings.HasPrefix(entry, "DIRENV_FILE=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func fileExists(stat func(string) (os.FileInfo, error), path string) bool {
+	info, err := stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

@@ -1,0 +1,205 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/cheshirecode/fleet/internal/hc"
+)
+
+type stubRunner struct {
+	stdout string
+}
+
+func (s stubRunner) Run(_ context.Context, _ string, _ ...string) ([]byte, []byte, int, error) {
+	return []byte(s.stdout), nil, 0, nil
+}
+
+func TestResolve_Precedence(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	emptyCfg := filepath.Join(dir, "empty.cfg")
+	if err := os.WriteFile(emptyCfg, nil, 0o600); err != nil {
+		t.Fatalf("write empty cfg: %v", err)
+	}
+	fullCfg := filepath.Join(dir, "full.cfg")
+	cfgText := "DEFAULT_HARNESS=opencode\r\n" +
+		"DEFAULT_MODEL=cfg-default\r\n" +
+		"LANE_REVIEWER_HARNESS=gemini\r\n" +
+		"LANE_REVIEWER_MODEL=cfg-reviewer\r\n"
+	if err := os.WriteFile(fullCfg, []byte(cfgText), 0o600); err != nil {
+		t.Fatalf("write full cfg: %v", err)
+	}
+	orderCfg := filepath.Join(dir, "order.cfg")
+	if err := os.WriteFile(orderCfg, []byte("HARNESS_ORDER=gemini claude\n"), 0o600); err != nil {
+		t.Fatalf("write order cfg: %v", err)
+	}
+
+	avail := map[string]bool{"codex": true, "claude": true, "gemini": true, "hc": true}
+	lookPath := func(name string) (string, error) {
+		if avail[name] {
+			return "/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+	labelClient := hc.New(stubRunner{
+		stdout: `{"address":"t8","labels":{"fleet.harness":"agy","fleet.model":"lbl-m","fleet.lane":"fleet-reviewer"}}`,
+	})
+
+	tests := []struct {
+		name    string
+		opts    Options
+		envMap  map[string]string
+		client  *hc.Client
+		wantCmd []string
+	}{
+		{
+			name:    "auto-detect uses default order",
+			envMap:  map[string]string{"HERDR_FLEET_CONFIG": emptyCfg},
+			wantCmd: []string{"claude"},
+		},
+		{
+			name:    "auto-detect respects config HARNESS_ORDER",
+			envMap:  map[string]string{"HERDR_FLEET_CONFIG": orderCfg},
+			wantCmd: []string{"gemini"},
+		},
+		{
+			name: "env overrides auto-detect and adds codex --no-daemon",
+			envMap: map[string]string{
+				"HERDR_FLEET_CONFIG": emptyCfg,
+				"HERDR_HARNESS":      "codex",
+				"HERDR_MODEL":        "env-m",
+			},
+			wantCmd: []string{"codex", "--no-daemon", "-m", "env-m"},
+		},
+		{
+			name: "config default overrides env",
+			envMap: map[string]string{
+				"HERDR_FLEET_CONFIG": fullCfg,
+				"HERDR_HARNESS":      "codex",
+				"HERDR_MODEL":        "env-m",
+			},
+			wantCmd: []string{"opencode", "-m", "cfg-default"},
+		},
+		{
+			name: "config lane overrides config default",
+			opts: Options{Lane: "fleet-reviewer"},
+			envMap: map[string]string{
+				"HERDR_FLEET_CONFIG": fullCfg,
+				"HERDR_HARNESS":      "codex",
+				"HERDR_MODEL":        "env-m",
+			},
+			wantCmd: []string{"gemini", "-m", "cfg-reviewer"},
+		},
+		{
+			name: "terminal labels override config lane",
+			envMap: map[string]string{
+				"HERDR_FLEET_CONFIG": fullCfg,
+				"HC_TERMINAL_ID":     "t8",
+			},
+			client:  labelClient,
+			wantCmd: []string{"agy", "--model", "lbl-m"},
+		},
+		{
+			name: "CLI flags override terminal labels",
+			opts: Options{Harness: "claude", Model: "cli-m"},
+			envMap: map[string]string{
+				"HERDR_FLEET_CONFIG": fullCfg,
+				"HC_TERMINAL_ID":     "t8",
+			},
+			client:  labelClient,
+			wantCmd: []string{"claude", "--model", "cli-m"},
+		},
+		{
+			name:    "custom harness passes --model and extra args",
+			opts:    Options{Harness: "myagent", Model: "custom-m", ExtraArgs: []string{"--extra"}},
+			envMap:  map[string]string{"HERDR_FLEET_CONFIG": emptyCfg},
+			wantCmd: []string{"myagent", "--model", "custom-m", "--extra"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := Env{
+				Getenv:   func(k string) string { return tc.envMap[k] },
+				LookPath: lookPath,
+				Client:   tc.client,
+			}
+			got, err := Resolve(context.Background(), tc.opts, env)
+			if err != nil {
+				t.Fatalf("Resolve() error: %v", err)
+			}
+			if !reflect.DeepEqual(got.Cmd, tc.wantCmd) {
+				t.Fatalf("got cmd %v, want %v", got.Cmd, tc.wantCmd)
+			}
+		})
+	}
+}
+
+func TestWrapDirenv(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	envrc := filepath.Join(dir, ".envrc")
+	if err := os.WriteFile(envrc, []byte("export FOO=bar\n"), 0o600); err != nil {
+		t.Fatalf("write .envrc: %v", err)
+	}
+
+	baseEnv := func(statusOut string, stderr *bytes.Buffer) Env {
+		return Env{
+			Getenv:   func(string) string { return "" },
+			Getwd:    func() (string, error) { return dir, nil },
+			LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+			Stat:     os.Stat,
+			Stderr:   stderr,
+			RunCmd: func(_ context.Context, _ string, _ []string, name string, _ ...string) (string, error) {
+				if name == "direnv" {
+					return statusOut, nil
+				}
+				return "", errors.New("unexpected")
+			},
+		}
+	}
+
+	t.Run("allowed envrc wraps command", func(t *testing.T) {
+		t.Parallel()
+		var stderr bytes.Buffer
+		got := WrapDirenv(context.Background(), "claude", []string{"claude"}, baseEnv("Found RC allowed 0\n", &stderr))
+		want := []string{"direnv", "exec", dir, "claude"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected stderr: %s", stderr.String())
+		}
+	})
+
+	t.Run("unapproved envrc warns and falls back", func(t *testing.T) {
+		t.Parallel()
+		var stderr bytes.Buffer
+		got := WrapDirenv(context.Background(), "claude", []string{"claude"}, baseEnv("Found RC allowed 1\n", &stderr))
+		want := []string{"claude"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !strings.Contains(stderr.String(), "not allowed by direnv") {
+			t.Fatalf("expected warning in stderr, got %q", stderr.String())
+		}
+	})
+}
+
+func TestFormatCommand_QuotesSpaces(t *testing.T) {
+	t.Parallel()
+	got := FormatCommand([]string{"/dir with spaces/stub-agent", "--model", "m-1"})
+	want := "'/dir with spaces/stub-agent' --model m-1"
+	if got != want {
+		t.Fatalf("FormatCommand() = %q, want %q", got, want)
+	}
+}
