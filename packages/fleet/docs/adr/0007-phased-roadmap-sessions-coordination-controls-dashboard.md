@@ -19,18 +19,19 @@ Deliver `fleet` in four explicit phases, each gated by unit/contract tests and l
 - Structured `--brief` parser recognizing `Goal`, `Done when`, `Report to`, and `Limits` headings while preserving full brief text
 - Stateless storage (`hc` labels only); zero external Go dependencies
 
-### Phase 2 — Coordination *(planned)*
-- Durable state under `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/`
-- `fleet tree`: stable lineage identity across replacement tabs
-- `fleet mail send|ls|read`: inter-session notes and turn-finish notices
-- `fleet task add|ls|claim|done` and `fleet new --task <name>`: shared task board
-- `fleet await`: non-burning waits on turn finish, report arrival, or GitHub CI checks (via `gh`) — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
+### Phase 2 — Coordination *(partially implemented per council 2026-12-23)*
+- Durable state under `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/` *(deferred until contention audit)*
+- `fleet tree` + atomic `fleet.lineage` label: parent/child hierarchy across sessions *(implemented)*
+- `fleet await`: thin wrapper over `hc wait` and `gh pr checks --watch` / `gh run watch` — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md) *(implemented)*
+- `fleet telemetry <name> [--json]`: pluggable per-harness probe (`opencode` footer tokens; `agy` `state: unknown`) *(implemented)*
+- `--worklog-context <file>`: deterministic brief hydration from `worklog-context/v1` JSON *(implemented)*
+- `fleet mail send|ls|read` and `fleet task add|ls|claim|done`: deferred until live multi-tab audits prove need
 
 ### Phase 3 — Resilience & Controls *(planned)*
-- `fleet keep --tab`: deterministic respawn around `RESPAWN_TOKENS=150000` to skip LLM compaction, seeded from Worklog/external state — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
+- `fleet cycle --tab` (renamed from `fleet keep` to avoid colliding with `hc keep`): deterministic respawn around `RESPAWN_TOKENS=150000` to skip LLM compaction, seeded from Worklog/external state — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
 - `fleet rules`, `fleet steer`: standing rules enforced via agent hooks
 - `fleet docs find <words>`: repository check lookup
-- `fleet supervise`, `fleet relay`: background service restoration and GitHub review/CI notices (deterministic scripts first; optional local/lightweight router per [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md))
+- `fleet supervise`, `fleet relay`: background service restoration and GitHub review/CI notices (deterministic `LANE_*` routing first; `ROUTER_CMD` deferred per council 2026-12-23)
 
 ### Phase 4 — Dashboard, Distribution & Extraction *(planned)*
 - `fleet serve --tab --open`: web dashboard (stdlib `net/http` + SSE)

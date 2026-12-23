@@ -15,8 +15,10 @@ sessions through `herdr-core` (`hc`), regardless of CLI harness (`claude`,
 | --- | --- |
 | Check ground | `fleet doctor` |
 | Link templates | `fleet setup [--dry-run]` |
-| Launch a session | `fleet new [--role NAME] [--harness CMD] [--model ID] [--brief FILE] [--worktree] [--on MACHINE] [--max-tabs N] -- TASK...` |
-| List sessions | `fleet ls [--all] [--json]` |
+| Launch a session | `fleet new [--role NAME] [--harness CMD] [--model ID] [--brief FILE | --worklog-context FILE] [--lineage ID] [--worktree] [--on MACHINE] [--max-tabs N] -- TASK...` |
+| List / hierarchy | `fleet ls [--all] [--json]` / `fleet tree [--all] [--json]` |
+| Wait without polling | `fleet await [--children all|any | --pr N | --run ID [--repo O/R]]` |
+| Context telemetry | `fleet telemetry NAME [--json]` |
 | Inspect one | `fleet get NAME` |
 | Read output | `fleet read NAME [--lines N]` |
 | Steer a session | `fleet send NAME "additional instruction"` |
@@ -38,6 +40,8 @@ Role templates: `fleet-coder` (default), `fleet-mechanic`, `fleet-reviewer`,
 2. Herdr terminal labels (`fleet.harness`, `fleet.model`, `fleet.lane`)
 3. Config file `${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config}`:
    - `LANE_<UPPER_SHORT_LANE>_HARNESS` / `LANE_<UPPER_SHORT_LANE>_MODEL`
+   - `HARNESS_<KEY>_SETTLE` / `HARNESS_<KEY>_ARGS` (per-harness startup settle seconds and extra flags; defaults: `opencode` 4s, `agy` 12s)
+   - `RESPAWN_TOKENS` (default `150000`, reported by `fleet telemetry`)
    - `DEFAULT_HARNESS` / `DEFAULT_MODEL`
    - `HARNESS_ORDER` (default: `claude opencode codex gemini agy`)
    - `MAX_TABS` (optional concurrent `fl*` session cap)
@@ -47,7 +51,7 @@ Role templates: `fleet-coder` (default), `fleet-mechanic`, `fleet-reviewer`,
 ## Rules
 
 - Pass a structured `--brief FILE` (`Goal`, `Done when`, `Report to`, `Limits`) or exact task text after `--`.
-- Status-silent TUIs withhold the launch task (`first_message.sent: false`); `fleet new` waits up to `HERDR_FLEET_SETTLE` seconds (default `8`) and delivers once via `hc send` if still live and unsent. Never blind-resend.
+- Status-silent TUIs withhold the launch task (`first_message.sent: false`); `fleet new` waits the per-harness settle window (`HERDR_FLEET_SETTLE_<KEY>` > `HARNESS_<KEY>_SETTLE` > `HERDR_FLEET_SETTLE` > default), checks screen fingerprint to avoid duplicate sends, and delivers once via `hc send` only if still missing. Never blind-resend.
 - Children never commit or push. Verify results yourself, port changes, and commit by concern.
 - `fleet new` refuses at `--gen-cap` (default `2`, exit `3`) and `--max-tabs` (exit `3`).
 - Children die with their parent unless launched with `--outlive`.

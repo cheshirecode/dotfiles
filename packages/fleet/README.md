@@ -18,6 +18,9 @@ fleet new --role coder --harness claude --brief path/to/brief.md --worktree
 
 # Inspect and steer
 fleet ls
+fleet tree
+fleet telemetry fl0-coder-1 --json
+fleet await --children any
 fleet read fl0-coder-1 --lines 100
 fleet send fl0-coder-1 "run the unit tests and report"
 fleet stop fl0-coder-1
@@ -41,6 +44,7 @@ packages/fleet/
 │   ├── cli/           # Subcommand routing, formatting, exit codes
 │   ├── config/        # XDG paths and CRLF-safe KEY=VALUE config parser
 │   ├── hc/            # Typed wrapper over `hc` JSON API
+│   ├── telemetry/     # Per-harness context/idle probe (opencode footer, agy unknown)
 │   └── worktree/      # Git worktree isolation
 └── go.mod             # Zero external dependencies (stdlib-only Phase 1)
 ```
