@@ -11,7 +11,8 @@ DEST="$TMP/home"
 mkdir -p "$DEST"
 
 # Stale: target is gone AND lay under a dotfiles checkout. Must be pruned.
-ln -s "$TMP/old/projects/dotfiles/.zshenv" "$DEST/.zshenv"
+# Use a fixture-only name so the installer's top-level linking pass leaves it alone.
+ln -s "$TMP/old/projects/dotfiles/.retired-dotfiles-fixture" "$DEST/.retired-dotfiles-fixture"
 ln -s "$TMP/old/projects/dotfiles/.gitignore" "$DEST/.gitignore"
 # Not ours: dangling, but nothing to do with a dotfiles checkout. Must survive.
 ln -s "$TMP/elsewhere/.someone-elses-rc" "$DEST/.someone-elses-rc"
@@ -22,7 +23,7 @@ out="$(cd "$REPO" && env HOME="$DEST" CODER_SYMLINK_DIR="$DEST" \
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
-for stale in .zshenv .gitignore; do
+for stale in .retired-dotfiles-fixture .gitignore; do
   if [ -L "$DEST/$stale" ]; then
     note "$stale is still a dangling link into a deleted dotfiles checkout"
   fi
