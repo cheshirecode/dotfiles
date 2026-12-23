@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# herdr-agent: model- and harness-agnostic launcher for herdr-core fleet lanes.
+#
+# Invoked by fleet-* templates (`command: herdr-agent`) or directly.
+# Resolves harness, model, and lane using precedence:
+#   1. CLI flags (--harness, --model, --lane)
+#   2. herdr terminal labels (fleet.harness, fleet.model, fleet.lane)
+#   3. Config file (${HERDR_FLEET_CONFIG:-$HOME/.config/herdr-fleet/config})
+#      LANE_<UPPER_SHORT_LANE>_HARNESS / LANE_<UPPER_SHORT_LANE>_MODEL
+#      DEFAULT_HARNESS / DEFAULT_MODEL / HARNESS_ORDER
+#   4. Environment (HERDR_HARNESS, HERDR_MODEL, HERDR_HARNESS_ORDER)
+#   5. First executable on PATH from HARNESS_ORDER
+
+set -euo pipefail
+
+PROG="herdr-agent"
+DEFAULT_HARNESS_ORDER="claude opencode codex gemini agy"
+CONFIG_FILE="${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-fleet/config}"
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
+
+usage() {
+  cat <<'EOF'
+usage: herdr-agent [--harness CMD] [--model ID] [--lane NAME] [--print-cmd] [--] [ARGS...]
+
+Resolve the target agent harness and model, reload direnv when applicable, and
+exec the harness interactively.
+
+Options:
+  --harness CMD   Override harness command (claude, opencode, codex, gemini, agy, or custom)
+  --model ID      Override model identifier
+  --lane NAME     Lane name used for per-lane config lookup (e.g. fleet-reviewer or reviewer)
+  --print-cmd     Print the resolved command line and exit 0 without executing
+  -h, --help      Show this help
+EOF
+}
+
+cli_harness=""
+cli_model=""
+cli_lane=""
+print_cmd=0
+extra_args=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --harness)
+      [[ $# -ge 2 ]] || die "--harness requires a value"
+      cli_harness="$2"; shift 2 ;;
+    --harness=*)
+      cli_harness="${1#*=}"; shift ;;
+    --model)
+      [[ $# -ge 2 ]] || die "--model requires a value"
+      cli_model="$2"; shift 2 ;;
+    --model=*)
+      cli_model="${1#*=}"; shift ;;
+    --lane)
+      [[ $# -ge 2 ]] || die "--lane requires a value"
+      cli_lane="$2"; shift 2 ;;
+    --lane=*)
+      cli_lane="${1#*=}"; shift ;;
+    --print-cmd)
+      print_cmd=1; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    --)
+      shift
+      extra_args=("$@")
+      break ;;
+    *)
+      extra_args=("$@")
+      break ;;
+  esac
+done
+
+# 2. Herdr terminal labels (single hc get call when inside a herdr terminal).
+lbl_harness=""
+lbl_model=""
+lbl_lane=""
+if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v hc >/dev/null 2>&1; then
+  if term_json="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)" && [[ -n "$term_json" ]]; then
+    IFS=$'\t' read -r lbl_harness lbl_model lbl_lane < <(
+      printf '%s' "$term_json" | python3 -c '
+import json, sys
+try:
+    labels = (json.load(sys.stdin) or {}).get("labels") or {}
+except Exception:
+    labels = {}
+def clean(v):
+    return str(v).replace("\t", " ").replace("\n", " ") if v is not None else ""
+h = clean(labels.get("fleet.harness"))
+m = clean(labels.get("fleet.model"))
+l = clean(labels.get("fleet.lane"))
+print(f"{h}\t{m}\t{l}")
+' 2>/dev/null || printf '\t\t\n'
+    ) || true
+  fi
+fi
+
+# Lane resolution: CLI > label.
+lane="${cli_lane:-$lbl_lane}"
+short_lane="${lane#fleet-}"
+lane_key=""
+if [[ -n "$short_lane" ]]; then
+  lane_key="$(printf '%s' "$short_lane" | tr '[:lower:]-' '[:upper:]_')"
+fi
+
+# 3. Config file parser (safe line-by-line KEY=VALUE, never sourced).
+cfg_lookup() {
+  local want="$1"
+  [[ -f "$CONFIG_FILE" ]] || return 0
+  local line key val in_q ch i out
+  local found=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # Strip trailing CR if present.
+    line="${line%$'\r'}"
+    # Skip leading whitespace.
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    # Trim trailing whitespace from key.
+    key="${key%"${key##*[![:space:]]}"}"
+    # Trim leading whitespace from val.
+    val="${val#"${val%%[![:space:]]*}"}"
+    # Strip unquoted inline comments.
+    in_q=""
+    out=""
+    for (( i=0; i<${#val}; i++ )); do
+      ch="${val:i:1}"
+      if [[ -n "$in_q" ]]; then
+        out+="$ch"
+        [[ "$ch" == "$in_q" ]] && in_q=""
+      else
+        if [[ "$ch" == '"' || "$ch" == "'" ]]; then
+          in_q="$ch"
+          out+="$ch"
+        elif [[ "$ch" == '#' ]]; then
+          break
+        else
+          out+="$ch"
+        fi
+      fi
+    done
+    val="$out"
+    # Trim trailing whitespace from val.
+    val="${val%"${val##*[![:space:]]}"}"
+    # Strip one pair of matching surrounding quotes.
+    if [[ ${#val} -ge 2 ]]; then
+      if [[ "${val:0:1}" == '"' && "${val:${#val}-1:1}" == '"' ]] || \
+         [[ "${val:0:1}" == "'" && "${val:${#val}-1:1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+    if [[ "$key" == "$want" ]]; then
+      found="$val"
+    fi
+  done < "$CONFIG_FILE"
+  printf '%s' "$found"
+}
+
+cfg_lane_harness=""
+cfg_lane_model=""
+if [[ -n "$lane_key" ]]; then
+  cfg_lane_harness="$(cfg_lookup "LANE_${lane_key}_HARNESS")"
+  cfg_lane_model="$(cfg_lookup "LANE_${lane_key}_MODEL")"
+fi
+cfg_default_harness="$(cfg_lookup "DEFAULT_HARNESS")"
+cfg_default_model="$(cfg_lookup "DEFAULT_MODEL")"
+cfg_harness_order="$(cfg_lookup "HARNESS_ORDER")"
+
+# Resolution: CLI > label > config lane > config default > env > auto-detect.
+harness="${cli_harness:-${lbl_harness:-${cfg_lane_harness:-${cfg_default_harness:-${HERDR_HARNESS:-}}}}}"
+model="${cli_model:-${lbl_model:-${cfg_lane_model:-${cfg_default_model:-${HERDR_MODEL:-}}}}}"
+harness_order="${cfg_harness_order:-${HERDR_HARNESS_ORDER:-$DEFAULT_HARNESS_ORDER}}"
+
+if [[ -z "$harness" ]]; then
+  for candidate in $harness_order; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      harness="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$harness" ]]; then
+  die "no harness found on PATH (searched: $harness_order)"
+fi
+
+# Harness command adapters (interactive only, never one-shot print mode).
+cmd=("$harness")
+case "$harness" in
+  claude)
+    [[ -n "$model" ]] && cmd+=(--model "$model")
+    ;;
+  opencode)
+    [[ -n "$model" ]] && cmd+=(-m "$model")
+    ;;
+  codex)
+    cmd+=(--no-daemon)
+    [[ -n "$model" ]] && cmd+=(-m "$model")
+    ;;
+  gemini)
+    [[ -n "$model" ]] && cmd+=(-m "$model")
+    ;;
+  agy)
+    [[ -n "$model" ]] && cmd+=(--model "$model")
+    ;;
+  *)
+    [[ -n "$model" ]] && cmd+=(--model "$model")
+    ;;
+esac
+if [[ ${#extra_args[@]} -gt 0 ]]; then
+  cmd+=("${extra_args[@]}")
+fi
+
+if [[ $print_cmd -eq 1 ]]; then
+  printed=""
+  for tok in "${cmd[@]}"; do
+    printf -v quoted '%q' "$tok"
+    printed+="${printed:+ }$quoted"
+  done
+  printf '%s\n' "$printed"
+  exit 0
+fi
+
+# Direnv reload for shells/children that do not inherit direnv hooks.
+if [[ "${HERDR_NO_DIRENV:-0}" != "1" ]] && command -v direnv >/dev/null 2>&1; then
+  envrc_dir=""
+  if [[ -f "$PWD/.envrc" ]]; then
+    envrc_dir="$PWD"
+  elif git_top="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)" && [[ -f "$git_top/.envrc" ]]; then
+    envrc_dir="$git_top"
+  elif [[ "$harness" == "opencode" ]]; then
+    if [[ -n "${HERDR_DOTFILES_DIR:-}" && -f "${HERDR_DOTFILES_DIR}/.envrc" ]]; then
+      envrc_dir="$HERDR_DOTFILES_DIR"
+    else
+      for d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles" "$HOME/dotfiles"; do
+        if [[ -f "$d/.envrc" ]]; then envrc_dir="$d"; break; fi
+      done
+    fi
+  fi
+  if [[ -n "$envrc_dir" ]]; then
+    direnv_status="$(cd "$envrc_dir" && env -u DIRENV_DIFF -u DIRENV_DIR -u DIRENV_WATCHES -u DIRENV_FILE direnv status 2>/dev/null || true)"
+    if [[ "$direnv_status" == *"Found RC allowed 0"* ]]; then
+      exec direnv exec "$envrc_dir" "${cmd[@]}"
+    fi
+    printf '%s: .envrc in %s not allowed by direnv; launching without direnv\n' "$PROG" "$envrc_dir" >&2
+  fi
+fi
+
+exec "${cmd[@]}"

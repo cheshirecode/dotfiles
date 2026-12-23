@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# herdr-fleet: model- and harness-agnostic fleet controller over herdr-core.
+#
+# Stateless wrapper around `hc`. Fleet state lives in herdr-core labels
+# (fleet, fleet.gen, fleet.lane, fleet.harness, fleet.model, fleet.worktree)
+# and terminal names (fl<gen>-<short-lane>-<seq>).
+#
+# Generation guard: every child is labeled fleet.gen = parent's gen + 1.
+# spawn refuses when the calling terminal's fleet.gen has reached --gen-cap
+# (default 2), preventing unbounded recursive spawning.
+
+set -euo pipefail
+
+PROG="herdr-fleet"
+NAME_PREFIX="fl"
+DEFAULT_LANE="fleet-coder"
+DEFAULT_GEN_CAP=2
+DEFAULT_HARNESS_ORDER="claude opencode codex gemini agy"
+CONFIG_FILE="${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-fleet/config}"
+TREE_ROOT="${HERDR_FLEET_TREES:-$HOME/.worktrees}"
+REQUIRED_TEMPLATES=(fleet-coder fleet-mechanic fleet-reviewer fleet-orchestrator)
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not on PATH"; }
+
+usage() {
+  cat <<'EOF'
+usage: herdr-fleet <command> [options]
+
+  doctor                       hc, core server, herdr-agent, fleet-* templates, harnesses
+  spawn [opts] -- TASK...      start a lane child (template via herdr-agent)
+  send NAME MSG...             steer a running child
+  wait [NAME|--children all|any] [--timeout S]
+  read NAME [--lines N]        print screen/history
+  ls [--all] [--json]          this fleet's children (fl* names, fleet.* labels)
+  get NAME                     one child's full record
+  kill NAME                    end a child (its children end with it)
+  rm NAME                      forget a finished child
+  report MSG...                child-side: report to the parent terminal
+  gen                          print this terminal's fleet.gen (0 = top)
+
+spawn options:
+  --lane NAME     herdr template (default fleet-coder; short names coder,
+                  mechanic, reviewer, orchestrator resolve to fleet-<name>)
+  --harness CMD   override harness command (label fleet.harness)
+  --model ID      override model id (label fleet.model)
+  --name NAME     default: fl<gen>-<short-lane>-<seq> (custom must start with fl<digit>)
+  --cwd DIR       working directory
+  --on MACHINE    run on another machine (hc machine ls)
+  --parent ID     bind the child to this terminal
+  --worktree      git worktree under $HERDR_FLEET_TREES/<repo>/<name> as cwd
+  --outlive       keep running when the parent session ends
+  --label K=V     extra hc labels (repeatable)
+  --gen-cap N     refuse spawning at this depth (default 2)
+  --json          print the spawn record
+EOF
+}
+
+# Safe single-key lookup from config file (never sourced).
+cfg_lookup() {
+  local want="$1"
+  [[ -f "$CONFIG_FILE" ]] || return 0
+  local line key val in_q ch i out
+  local found=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    in_q=""
+    out=""
+    for (( i=0; i<${#val}; i++ )); do
+      ch="${val:i:1}"
+      if [[ -n "$in_q" ]]; then
+        out+="$ch"
+        [[ "$ch" == "$in_q" ]] && in_q=""
+      else
+        if [[ "$ch" == '"' || "$ch" == "'" ]]; then
+          in_q="$ch"
+          out+="$ch"
+        elif [[ "$ch" == '#' ]]; then
+          break
+        else
+          out+="$ch"
+        fi
+      fi
+    done
+    val="$out"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ${#val} -ge 2 ]]; then
+      if [[ "${val:0:1}" == '"' && "${val:${#val}-1:1}" == '"' ]] || \
+         [[ "${val:0:1}" == "'" && "${val:${#val}-1:1}" == "'" ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+    if [[ "$key" == "$want" ]]; then
+      found="$val"
+    fi
+  done < "$CONFIG_FILE"
+  printf '%s' "$found"
+}
+
+terminal_json() {
+  local id="$1"
+  hc get "$id" --json 2>/dev/null || printf '{}'
+}
+
+own_gen() {
+  local id="${HC_TERMINAL_ID:-}"
+  [[ -n "$id" ]] || { printf '0'; return; }
+  local val
+  val="$(terminal_json "$id" | python3 -c '
+import json, sys
+try:
+    v = (json.load(sys.stdin) or {}).get("labels", {}).get("fleet.gen", "0")
+    print(v if v not in (None, "") else "0")
+except Exception:
+    print("0")
+' 2>/dev/null || printf '0')"
+  printf '%s' "${val:-0}"
+}
+
+installed_templates() {
+  hc templates --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(" ".join(t["name"] for t in (json.load(sys.stdin) or {}).get("templates", [])))
+except Exception:
+    pass
+' 2>/dev/null || true
+}
+
+next_name() {
+  local gen="$1" short_lane="$2" n=1
+  local live
+  live="$(hc ls --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(" ".join(t.get("name","") for t in (json.load(sys.stdin) or {}).get("terminals", [])))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  while printf '%s' "$live" | tr ' ' '\n' | grep -qx "${NAME_PREFIX}${gen}-${short_lane}-${n}"; do
+    n=$((n + 1))
+  done
+  printf '%s%s-%s-%s' "$NAME_PREFIX" "$gen" "$short_lane" "$n"
+}
+
+make_worktree() {
+  local name="$1" repo repo_name dest
+  repo="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)" || die "--worktree: not inside a git repo"
+  repo_name="$(basename "$repo")"
+  dest="$TREE_ROOT/$repo_name/$name"
+  mkdir -p "$(dirname "$dest")"
+  git -C "$repo" worktree add --quiet -b "fleet/$name" "$dest" HEAD >/dev/null
+  printf '%s' "$dest"
+}
+
+cmd_report() {
+  [[ $# -ge 1 ]] || die "report: usage: report MSG..."
+  [[ -n "${HC_TERMINAL_ID:-}" ]] || die "report: HC_TERMINAL_ID unset — am I running inside a herdr terminal?"
+  local parent
+  parent="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print((json.load(sys.stdin) or {}).get("parent") or "")
+except Exception:
+    pass
+' 2>/dev/null)" || parent=""
+  if [[ -z "$parent" ]]; then
+    printf '%s\n' "report: no parent terminal to receive it — write findings to a file instead" >&2
+    exit 3
+  fi
+  hc send "$parent" "$*"
+}
+
+cmd_gen() { own_gen; }
+
+cmd_doctor() {
+  local rc=0
+  if ! command -v hc >/dev/null 2>&1; then
+    echo "hc: missing (not on PATH)"
+    return 1
+  fi
+  if ! command -v herdr-agent >/dev/null 2>&1; then
+    echo "launcher: herdr-agent not on PATH (run bin/install-herdr.sh)"
+    rc=1
+  fi
+  if ! hc server status >/dev/null 2>&1; then
+    echo "core: DOWN (hc server start)"
+    rc=1
+  fi
+
+  local installed missing="" t
+  installed="$(installed_templates)"
+  for t in "${REQUIRED_TEMPLATES[@]}"; do
+    printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "$t" || missing="$missing $t"
+  done
+  if [[ -n "$missing" ]]; then
+    echo "templates missing:$missing (run bin/install-herdr.sh)"
+    rc=1
+  fi
+
+  local cfg_order cfg_default search_list candidate
+  cfg_order="$(cfg_lookup "HARNESS_ORDER")"
+  cfg_default="$(cfg_lookup "DEFAULT_HARNESS")"
+  search_list="${cfg_order:-${HERDR_HARNESS_ORDER:-$DEFAULT_HARNESS_ORDER}}"
+  local -a candidates=()
+  local -a found_harnesses=()
+  local seen=""
+  for candidate in $search_list ${cfg_default:+"$cfg_default"} ${HERDR_HARNESS:+"$HERDR_HARNESS"}; do
+    [[ -n "$candidate" ]] || continue
+    case " $seen " in
+      *" $candidate "*) continue ;;
+    esac
+    seen="$seen $candidate"
+    candidates+=("$candidate")
+    if command -v "$candidate" >/dev/null 2>&1; then
+      found_harnesses+=("$candidate")
+    fi
+  done
+  if [[ ${#found_harnesses[@]} -eq 0 ]]; then
+    echo "harnesses: none found on PATH (searched: ${candidates[*]})"
+    rc=1
+  fi
+
+  if [[ $rc -eq 0 ]]; then
+    local core_ver
+    core_ver="$(hc server status 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print((json.load(sys.stdin) or {}).get("version", "?"))
+except Exception:
+    print("?")
+' 2>/dev/null || echo '?')"
+    echo "herdr-fleet: ok (core $core_ver; harnesses: ${found_harnesses[*]})"
+  fi
+  return "$rc"
+}
+
+cmd_spawn() {
+  local lane="$DEFAULT_LANE"
+  local harness="" model="" name="" cwd="" on="" parent=""
+  local worktree=0 outlive=0 gen_cap="$DEFAULT_GEN_CAP" json=0
+  local -a labels=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --lane)
+        [[ $# -ge 2 ]] || die "spawn: --lane requires a value"
+        lane="$2"; shift 2 ;;
+      --harness)
+        [[ $# -ge 2 ]] || die "spawn: --harness requires a value"
+        harness="$2"; shift 2 ;;
+      --model)
+        [[ $# -ge 2 ]] || die "spawn: --model requires a value"
+        model="$2"; shift 2 ;;
+      --name)
+        [[ $# -ge 2 ]] || die "spawn: --name requires a value"
+        name="$2"; shift 2 ;;
+      --cwd)
+        [[ $# -ge 2 ]] || die "spawn: --cwd requires a value"
+        cwd="$2"; shift 2 ;;
+      --on)
+        [[ $# -ge 2 ]] || die "spawn: --on requires a value"
+        on="$2"; shift 2 ;;
+      --parent)
+        [[ $# -ge 2 ]] || die "spawn: --parent requires a value"
+        parent="$2"; shift 2 ;;
+      --worktree) worktree=1; shift ;;
+      --outlive) outlive=1; shift ;;
+      --label)
+        [[ $# -ge 2 ]] || die "spawn: --label requires K=V"
+        labels+=("$2"); shift 2 ;;
+      --gen-cap)
+        [[ $# -ge 2 ]] || die "spawn: --gen-cap requires a number"
+        gen_cap="$2"; shift 2 ;;
+      --json) json=1; shift ;;
+      --) shift; break ;;
+      *) die "spawn: unknown option $1 (put the task after --)" ;;
+    esac
+  done
+  [[ $# -gt 0 ]] || die "spawn: empty task (usage: spawn [opts] -- TASK...)"
+
+  local gen
+  gen="$(own_gen)"
+  if (( gen >= gen_cap )); then
+    printf 'spawn: refused: generation %s reached cap %s — children of children stop here\n' "$gen" "$gen_cap" >&2
+    exit 3
+  fi
+
+  need hc
+  local installed
+  installed="$(installed_templates)"
+  if ! printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "$lane"; then
+    case "$lane" in
+      coder|mechanic|reviewer|orchestrator)
+        if printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "fleet-$lane"; then
+          lane="fleet-$lane"
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$installed" | tr ' ' '\n' | grep -qx "$lane" \
+    || die "spawn: template '$lane' not installed (hc templates; bin/install-herdr.sh)"
+
+  local short_lane="${lane#fleet-}"
+  [[ -n "$name" ]] || name="$(next_name "$gen" "$short_lane")"
+  [[ "$name" =~ ^${NAME_PREFIX}[0-9] ]] \
+    || die "spawn: custom names must start with ${NAME_PREFIX}<gen digit> (e.g. ${NAME_PREFIX}${gen}-my-task) so 'herdr-fleet ls' can see them"
+
+  local wt=""
+  if [[ $worktree -eq 1 ]]; then
+    wt="$(make_worktree "$name")"
+    cwd="$wt"
+  fi
+
+  local next_gen=$((gen + 1))
+  local task_full="$*"$'\n\n'"Report when done or stuck: herdr-fleet report \"<result or blocker>\". Write long findings to a file and send its path."
+  local -a argv=(
+    run --bg --json --name "$name"
+    --label "fleet=1"
+    --label "fleet.gen=$next_gen"
+    --label "fleet.lane=$lane"
+  )
+  [[ -n "$harness" ]] && argv+=(--label "fleet.harness=$harness")
+  [[ -n "$model" ]] && argv+=(--label "fleet.model=$model")
+  [[ -n "$wt" ]] && argv+=(--label "fleet.worktree=$wt")
+  local extra
+  for extra in "${labels[@]+"${labels[@]}"}"; do
+    argv+=(--label "$extra")
+  done
+  [[ -n "$cwd" ]] && argv+=(--cwd "$cwd")
+  [[ -n "$on" ]] && argv+=(--on "$on")
+  [[ -n "$parent" ]] && argv+=(--parent "$parent")
+  [[ $outlive -eq 1 ]] && argv+=(--outlive-parent)
+  argv+=("$lane" "$task_full")
+
+  local rec address
+  rec="$(hc "${argv[@]}")"
+  address="$(printf '%s' "$rec" | python3 -c '
+import json, sys
+print((json.load(sys.stdin) or {}).get("address", ""))
+')"
+  [[ -n "$address" ]] || die "spawn: hc run returned no terminal address"
+
+  # Status-silent TUIs never emit OSC 7501 status, so hc withholds the launch
+  # task (first_message.sent stays false). Wait briefly for readiness, then
+  # deliver once ourselves if still live and unsent. Never blind-resend.
+  local settle="${HERDR_FLEET_SETTLE:-8}" waited=0 sent="0"
+  while (( waited < settle )); do
+    sleep 1
+    waited=$((waited + 1))
+    sent="$(hc get "$address" --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin) or {}
+    fm = d.get("first_message") or {}
+    if fm.get("sent"):
+        print("1")
+    elif d.get("state") != "live":
+        print("exit")
+    else:
+        print("0")
+except Exception:
+    print("0")
+' 2>/dev/null || printf '0')" || sent="0"
+    [[ "$sent" != "0" ]] && break
+  done
+  if [[ "$sent" == "exit" ]]; then
+    printf 'spawn: %s exited before readiness — check the lane command in the template\n' "$name" >&2
+    exit 4
+  fi
+  if [[ "$sent" != "1" ]]; then
+    hc send "$address" "$task_full" >/dev/null 2>&1 || true
+    sent="fallback"
+  else
+    sent="auto"
+  fi
+
+  if [[ $json -eq 1 ]]; then
+    FLEET_ADDR="$address" FLEET_NAME="$name" FLEET_LANE="$lane" \
+      FLEET_GEN="$next_gen" FLEET_HARNESS="$harness" FLEET_MODEL="$model" \
+      FLEET_WT="$wt" FLEET_SENT="$sent" python3 -c '
+import json, os
+print(json.dumps({
+    "address": os.environ["FLEET_ADDR"],
+    "name": os.environ["FLEET_NAME"],
+    "lane": os.environ["FLEET_LANE"],
+    "gen": int(os.environ["FLEET_GEN"]),
+    "harness": os.environ["FLEET_HARNESS"],
+    "model": os.environ["FLEET_MODEL"],
+    "worktree": os.environ["FLEET_WT"],
+    "task_sent": os.environ["FLEET_SENT"],
+}))
+'
+  else
+    printf 'spawned %s (%s, gen %s, lane %s)%s\n' "$name" "$address" "$next_gen" "$lane" "${wt:+ worktree $wt}"
+  fi
+}
+
+cmd_send() {
+  local name="$1"; shift
+  hc send "$name" "$*"
+}
+
+cmd_wait() {
+  hc wait "$@"
+}
+
+cmd_read() {
+  local name="$1"; shift
+  hc read "$name" "$@"
+}
+
+cmd_ls() {
+  local all=0 json=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all) all=1; shift ;;
+      --json) json=1; shift ;;
+      *) die "ls: unknown option $1" ;;
+    esac
+  done
+  local -a ls_args=(ls --json)
+  [[ $all -eq 1 ]] && ls_args+=(--all)
+  local out
+  out="$(hc "${ls_args[@]}")"
+  FLEET_JSON_FLAG="$json" FLEET_JSON="$out" FLEET_PREFIX="$NAME_PREFIX" python3 - <<'PY'
+import json, os, subprocess
+
+doc = json.loads(os.environ["FLEET_JSON"] or "{}")
+prefix = os.environ["FLEET_PREFIX"]
+fleet = [
+    t for t in doc.get("terminals", [])
+    if t.get("name", "").startswith(prefix)
+    and t["name"][len(prefix):len(prefix) + 1].isdigit()
+]
+
+def labels_of(t):
+    try:
+        rec = json.loads(subprocess.run(
+            ["hc", "get", t["address"], "--json"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout or "{}")
+        return rec.get("labels") or {}
+    except Exception:
+        return {}
+
+if os.environ.get("FLEET_JSON_FLAG") == "1":
+    for t in fleet:
+        t["fleet_labels"] = labels_of(t)
+    print(json.dumps(fleet, indent=2))
+else:
+    for t in fleet:
+        l = labels_of(t)
+        print(
+            f"{t.get('name','?'):24} {t.get('address','?'):6} "
+            f"gen {str(l.get('fleet.gen','?')):2} "
+            f"{str(l.get('fleet.lane','?')):18} "
+            f"{str(l.get('fleet.harness','') or '-'):10} "
+            f"{str(l.get('fleet.model','') or '-'):22} "
+            f"{t.get('state','?'):9} {l.get('fleet.worktree','')}"
+        )
+PY
+}
+
+cmd_get() { hc get "$1" --json; }
+cmd_kill() { hc kill "$1"; }
+cmd_rm() { hc rm "$1"; }
+
+case "${1:-}" in
+  "")        usage; exit 0 ;;
+  -h|--help) usage; exit 0 ;;
+  doctor)    shift; cmd_doctor "$@" ;;
+  spawn)     shift; cmd_spawn "$@" ;;
+  send)      shift; [[ $# -ge 2 ]] || die "send: usage: send NAME MSG..."; name="$1"; shift; cmd_send "$name" "$@" ;;
+  wait)      shift; cmd_wait "$@" ;;
+  read)      shift; [[ $# -ge 1 ]] || die "read: usage: read NAME [--lines N]"; name="$1"; shift; cmd_read "$name" "$@" ;;
+  ls)        shift; cmd_ls "$@" ;;
+  get)       shift; [[ $# -eq 1 ]] || die "get: usage: get NAME"; cmd_get "$1" ;;
+  kill)      shift; [[ $# -eq 1 ]] || die "kill: usage: kill NAME"; cmd_kill "$1" ;;
+  rm)        shift; [[ $# -eq 1 ]] || die "rm: usage: rm NAME"; cmd_rm "$1" ;;
+  report)    shift; cmd_report "$@" ;;
+  gen)       cmd_gen ;;
+  *)         die "unknown command '$1' (herdr-fleet --help)" ;;
+esac
