@@ -27,6 +27,8 @@ sessions through `herdr-core` (`hc`), regardless of CLI harness (`claude`,
 | Report (child-side) | `fleet report "result or blocker"` |
 | Current depth | `fleet gen` |
 | Preview resolution | `fleet agent-exec [--lane NAME] --print-cmd` |
+| Respawn ready / busy | `fleet ready-to-cycle [--note TEXT] [--worklog-slug SLUG]` / `fleet busy [--ttl 10m] [--reason TEXT] [--clear]` |
+| Bridge note (<= 3 KB) | `fleet bridge write\|read\|check [options]` |
 
 Role templates: `fleet-coder` (default), `fleet-mechanic`, `fleet-reviewer`,
 `fleet-orchestrator`. Short aliases (`coder`, `mechanic`, `reviewer`,
@@ -56,3 +58,5 @@ Role templates: `fleet-coder` (default), `fleet-mechanic`, `fleet-reviewer`,
 - `fleet new` refuses at `--gen-cap` (default `2`, exit `3`) and `--max-tabs` (exit `3`).
 - Children die with their parent unless launched with `--outlive`.
 - Children report back via `fleet report "result or blocker"` (exit `3` if parentless).
+- Durable context goes to `worklog-memory`, never chat history. Bridge notes and harness startup memory files are hard-capped at `<= 3072` bytes across every harness in `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
+- Busy sessions defer auto-respawn via `fleet busy` (bounded lease, default `10m`, max `60m`) and signal safe boundaries via `fleet ready-to-cycle` (pairs with `fleet bridge write` when `--note`/`--worklog-slug` is supplied).

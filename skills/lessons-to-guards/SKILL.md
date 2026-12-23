@@ -115,5 +115,7 @@ right = { file = "manifest/skills.yaml", line_regex = "- name: (.+)$" }
 | `cargo build` cited as green while the crate's test target had never compiled anywhere (raw-string closer shipped as a silent 18-error desync) | dotfiles | diagnostic-from-wrong-vantage; guard = packages cargo-test lane glob-wired into tests/run.sh |
 | eight identical dispatches of MCP-vault work to Task lanes that see the MCP server but not its tools | dotfiles | diagnostic-from-wrong-vantage (assumed state) |
 | `SKILL_COMMANDS` registry missed new skills twice (leak scan blind at add time) | dotfiles | drift-keyed |
+| station `collectBudgets` read `Labels["status"]` instead of `Status.State` while fixtures mirrored the wrong field, auto-cycling working reviewer `t1c -> t1k` | dotfiles | diagnostic-from-wrong-vantage / duplicated source of truth; guard = fail-closed idle-only gate + real `Status` JSON fixtures |
+| `hc ls` returned `status` as a JSON string while `hc get` returned a JSON object | dotfiles | silent flattening / schema drift; guard = `TestStatus_UnmarshalJSON` covering both shapes + live `/budgets` check |
 
 The pre-squash table carried more rows (fingerprint flattening, case-card counts, symlink residue, exit-code laundering across three repos); the classes above are the ones with live guards in this tree.
