@@ -24,13 +24,13 @@ Deliver `fleet` in four explicit phases, each gated by unit/contract tests and l
 - `fleet tree`: stable lineage identity across replacement tabs
 - `fleet mail send|ls|read`: inter-session notes and turn-finish notices
 - `fleet task add|ls|claim|done` and `fleet new --task <name>`: shared task board
-- `fleet await`: non-burning waits on turn finish, report arrival, or GitHub CI checks (via `gh`)
+- `fleet await`: non-burning waits on turn finish, report arrival, or GitHub CI checks (via `gh`) — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
 
 ### Phase 3 — Resilience & Controls *(planned)*
-- `fleet keep --tab`: automatic context-limit handoff to replacement idle sessions
+- `fleet keep --tab`: deterministic respawn around `RESPAWN_TOKENS=150000` to skip LLM compaction, seeded from Worklog/external state — see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
 - `fleet rules`, `fleet steer`: standing rules enforced via agent hooks
 - `fleet docs find <words>`: repository check lookup
-- `fleet supervise`, `fleet relay`: background service restoration and GitHub review/CI notices
+- `fleet supervise`, `fleet relay`: background service restoration and GitHub review/CI notices (deterministic scripts first; optional local/lightweight router per [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md))
 
 ### Phase 4 — Dashboard, Distribution & Extraction *(planned)*
 - `fleet serve --tab --open`: web dashboard (stdlib `net/http` + SSE)

@@ -11,6 +11,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0005](0005-cross-platform-wsl2-and-xdg-isolation.md) | Cross-platform, WSL2, and XDG isolation | Accepted |
 | [0006](0006-go-implementation-and-package-boundary.md) | Go implementation and standalone-ready package boundary | Accepted |
 | [0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) | Phased roadmap aligned with `apps/fleet` | Accepted |
+| [0008](0008-script-first-context-budget-and-stateless-respawn.md) | Script-first execution, ~150k context ceiling, and stateless respawn | Accepted |
 
 ## Format
 
