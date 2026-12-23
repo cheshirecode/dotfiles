@@ -16,6 +16,8 @@ Two scaling problems appear as a fleet grows beyond one coordinator and two work
   1. **Message dispatch & durable mailboxes**: accepts messages on a local Unix socket (`${XDG_RUNTIME_DIR:-/tmp}/herdr-fleet/station.sock`, kept under Linux's 107-byte socket path limit per `ADR-0005`), appends them atomically to per-lineage JSONL mailboxes (`${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/mail/<lineage>.jsonl`), and watches `hc events` to push a lightweight delivery notice when the recipient is idle/ready.
   2. **Discovery directory**: indexes live `hc` terminals (`address`, `name`, `parent`, `fleet.lineage`, `fleet.gen`, `fleet.lane`, `fleet.harness`, `herdr.space`, `status`) so any session can look up another without shelling out N+1 times or polluting its context.
 
+> Extended by `ADR-0010`: the zero-LLM station also owns a third mechanical responsibility -- fail-closed respawn backoff and ready/busy lease signaling (still zero LLM, no planning, no routing).
+
 ### 2. Async WhatsApp/Signal-style mail (`fleet mail send|inbox|ack`)
 - `fleet mail send <to> "<msg>"` (addressed by `fleet.lineage`, terminal name, or address) writes to the recipient's durable mailbox and returns **immediately** (non-blocking; no `fleet await` required).
 - Messages survive recipient crashes, restarts, and ~150k `fleet cycle` respawns because mailboxes are keyed by stable `fleet.lineage` rather than ephemeral terminal addresses (`t1c`, `t1f`).
