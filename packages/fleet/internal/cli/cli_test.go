@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 )
 
 type mockHC struct {
+	mu        sync.Mutex
 	calls     [][]string
 	templates string
 	lsJSON    string
@@ -42,6 +44,8 @@ func newMockHC() *mockHC {
 }
 
 func (m *mockHC) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.calls = append(m.calls, append([]string{}, args...))
 	if len(args) == 0 {
 		return nil, []byte("no args"), 2, nil
@@ -1371,5 +1375,101 @@ func TestReadyToCycleAndBusyCLI_UnavailableAndOverCap(t *testing.T) {
 	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
 	if rc := Run(context.Background(), []string{"busy", "--ttl", "90m"}, deps); rc != 2 {
 		t.Fatalf("busy ttl>60m rc=%d, want 2 (err=%q)", rc, stderr.String())
+	}
+}
+
+func TestMergeCLI_ExitCodes(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	stateBase := t.TempDir()
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	gitRun("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "base.txt")
+	gitRun("commit", "-m", "init")
+
+	envMap := map[string]string{"XDG_STATE_HOME": stateBase}
+	newDeps := func() (Deps, *bytes.Buffer, *bytes.Buffer) {
+		d, out, errBuf := testDeps(newMockHC(), envMap, map[string]bool{})
+		d.Getwd = func() (string, error) { return repo, nil }
+		return d, out, errBuf
+	}
+
+	// Empty queue run exits 0.
+	deps, out, stderr := newDeps()
+	if rc := Run(context.Background(), []string{"merge", "run", "--json"}, deps); rc != 0 {
+		t.Fatalf("empty merge run rc=%d, want 0 (out=%q err=%q)", rc, out.String(), stderr.String())
+	}
+
+	// Clean branch enqueue + run exits 0.
+	gitRun("checkout", "-b", "feat-ok", "main")
+	if err := os.WriteFile(filepath.Join(repo, "ok.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "ok.txt")
+	gitRun("commit", "-m", "ok")
+	gitRun("checkout", "main")
+
+	deps, out, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "enqueue", "feat-ok", "--json"}, deps); rc != 0 {
+		t.Fatalf("merge enqueue rc=%d, err=%q", rc, stderr.String())
+	}
+	deps, out, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "run", "--check", "test -f ok.txt", "--json"}, deps); rc != 0 {
+		t.Fatalf("clean merge run rc=%d, want 0 (out=%q err=%q)", rc, out.String(), stderr.String())
+	}
+
+	// Failing check isolates branch and exits 3.
+	gitRun("checkout", "-b", "feat-bad", "main")
+	if err := os.WriteFile(filepath.Join(repo, "bad.txt"), []byte("bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "bad.txt")
+	gitRun("commit", "-m", "bad")
+	gitRun("checkout", "main")
+
+	deps, _, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "enqueue", "feat-bad"}, deps); rc != 0 {
+		t.Fatalf("enqueue bad rc=%d, err=%q", rc, stderr.String())
+	}
+	deps, out, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "run", "--check", "test ! -f bad.txt", "--json"}, deps); rc != 3 {
+		t.Fatalf("isolated merge run rc=%d, want 3 (out=%q err=%q)", rc, out.String(), stderr.String())
+	}
+
+	// Dirty checked-out base refuses with exit 1.
+	gitRun("checkout", "-b", "feat-dirty", "main")
+	if err := os.WriteFile(filepath.Join(repo, "d.txt"), []byte("d\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "d.txt")
+	gitRun("commit", "-m", "dirty branch")
+	gitRun("checkout", "main")
+	if err := os.WriteFile(filepath.Join(repo, "wip.txt"), []byte("wip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deps, _, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "enqueue", "feat-dirty"}, deps); rc != 0 {
+		t.Fatalf("enqueue dirty rc=%d, err=%q", rc, stderr.String())
+	}
+	deps, out, stderr = newDeps()
+	if rc := Run(context.Background(), []string{"merge", "run", "--check", "true"}, deps); rc != 1 {
+		t.Fatalf("dirty base merge run rc=%d, want 1 (out=%q err=%q)", rc, out.String(), stderr.String())
 	}
 }

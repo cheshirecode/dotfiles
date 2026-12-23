@@ -26,6 +26,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/merge"
 	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 	"github.com/cheshirecode/fleet/internal/worktree"
@@ -190,6 +191,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdBusy(ctx, args[1:], deps)
 	case "bridge":
 		return cmdBridge(ctx, args[1:], deps)
+	case "merge":
+		return cmdMerge(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -236,6 +239,12 @@ func printUsage(w io.Writer) {
   bridge read [--lineage ID]     Read a lineage bridge note
   bridge check [--lineage ID | --all | --path FILE] [--max-bytes 3072] [--json]
                                  Report four-state byte budget (ok/over-cap/absent/unknown)
+  merge enqueue <branch|worktree> [--base main] [--json]
+                                 Add a branch/worktree to the batch merge queue
+  merge list [--json]            List queued/isolated merge queue items
+  merge run [--base main] [--check CMD] [--dry-run] [--json]
+                                 Run zero-LLM optimistic batch merge pipeline
+  merge drop <id> [--json]       Remove an item from the merge queue
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -3034,4 +3043,221 @@ func cmdBridgeCheck(ctx context.Context, args []string, deps Deps) int {
 	}
 	_ = tw.Flush()
 	return rc
+}
+
+func cmdMerge(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet merge enqueue|list|run|drop [options]")
+		return 0
+	}
+	switch args[0] {
+	case "enqueue":
+		return cmdMergeEnqueue(ctx, args[1:], deps)
+	case "list":
+		return cmdMergeList(args[1:], deps)
+	case "run":
+		return cmdMergeRun(ctx, args[1:], deps)
+	case "drop":
+		return cmdMergeDrop(args[1:], deps)
+	default:
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge: unknown subcommand %q (expected enqueue|list|run|drop)\n", args[0])
+		return 2
+	}
+}
+
+func cmdMergeEnqueue(ctx context.Context, args []string, deps Deps) int {
+	base := merge.DefaultBase
+	jsonOut := false
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--base":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
+				return 2
+			}
+			base, i = v, next
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+		case arg == "--json":
+			jsonOut = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) != 1 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: merge enqueue: expected <branch-or-worktree>")
+		return 2
+	}
+	repoDir, err := deps.Getwd()
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: getwd: %v\n", err)
+		return 1
+	}
+	item, err := merge.Enqueue(ctx, repoDir, config.StateDir(deps.Getenv), pos[0], base)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(item)
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "enqueued %s branch=%s base=%s files=%d\n", item.ID, item.Branch, item.Base, len(item.Files))
+	return 0
+}
+
+func cmdMergeList(args []string, deps Deps) int {
+	jsonOut := false
+	for _, arg := range args {
+		switch arg {
+		case "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge list: unknown option %s\n", arg)
+			return 2
+		}
+	}
+	repoDir, err := deps.Getwd()
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge list: getwd: %v\n", err)
+		return 1
+	}
+	items, err := merge.List(config.StateDir(deps.Getenv), repoDir)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge list: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(items)
+		return 0
+	}
+	if len(items) == 0 {
+		_, _ = fmt.Fprintln(deps.Stdout, "merge queue: empty")
+		return 0
+	}
+	tw := tabwriter.NewWriter(deps.Stdout, 0, 0, 2, ' ', 0)
+	for _, it := range items {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", it.ID, it.Status, it.Branch, len(it.Files), it.Base)
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
+	base := merge.DefaultBase
+	checkCmd := ""
+	dryRun := false
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--base":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
+				return 2
+			}
+			base, i = v, next
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+		case arg == "--check":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
+				return 2
+			}
+			checkCmd, i = v, next
+		case strings.HasPrefix(arg, "--check="):
+			checkCmd = strings.TrimPrefix(arg, "--check=")
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOut = true
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: unknown option %s\n", arg)
+			return 2
+		}
+	}
+	repoDir, err := deps.Getwd()
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: getwd: %v\n", err)
+		return 1
+	}
+	res, err := merge.Run(ctx, merge.RunOptions{
+		RepoDir:  repoDir,
+		StateDir: config.StateDir(deps.Getenv),
+		Base:     base,
+		CheckCmd: checkCmd,
+		DryRun:   dryRun,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
+		return 1
+	}
+
+	rc := 0
+	if len(res.Isolated) > 0 {
+		rc = 3
+	}
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return rc
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "merge run: base=%s dry_run=%v disjoint=%v gate_runs=%d merged=%d isolated=%d\n",
+		res.Base, res.DryRun, res.Disjoint, res.GateRuns, len(res.Merged), len(res.Isolated))
+	for _, iso := range res.Isolated {
+		_, _ = fmt.Fprintf(deps.Stdout, "  isolated: %s (%s) status=%s\n", iso.Branch, iso.ID, iso.Status)
+	}
+	return rc
+}
+
+func cmdMergeDrop(args []string, deps Deps) int {
+	jsonOut := false
+	pos := []string{}
+	for _, arg := range args {
+		switch {
+		case arg == "--json":
+			jsonOut = true
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge drop: unknown option %s\n", arg)
+			return 2
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) != 1 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: merge drop: expected <id>")
+		return 2
+	}
+	repoDir, err := deps.Getwd()
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge drop: getwd: %v\n", err)
+		return 1
+	}
+	if err := merge.Drop(config.StateDir(deps.Getenv), repoDir, pos[0]); err != nil {
+		if errors.Is(err, merge.ErrNotFound) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge drop: %v\n", err)
+			return 2
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge drop: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(map[string]any{"ok": true, "dropped": pos[0]})
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "dropped %s\n", pos[0])
+	return 0
 }
