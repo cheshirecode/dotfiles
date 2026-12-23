@@ -51,7 +51,7 @@ packages/fleet/
 
 ## Configuration & State
 
-- Config: `${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config` (override with `HERDR_FLEET_CONFIG`)
+- Config: `${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config` (override with `HERDR_FLEET_CONFIG`; start from [config.example](config.example))
 - Templates: `${HERDR_TEMPLATE_DIR:-${XDG_CONFIG_HOME:-~/.config}/herdr-core/templates}`
 - State (Phase 2+): `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/`
 
