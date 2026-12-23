@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/cheshirecode/fleet/internal/agent"
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/lineage"
+	"github.com/cheshirecode/fleet/internal/worktree"
 )
 
 type mockHC struct {
@@ -20,6 +23,7 @@ type mockHC struct {
 	templates string
 	lsJSON    string
 	getByID   map[string]string
+	readByID  map[string]string
 	runJSON   string
 }
 
@@ -28,6 +32,7 @@ func newMockHC() *mockHC {
 		templates: `{"templates":[{"name":"fleet-coder"},{"name":"fleet-mechanic"},{"name":"fleet-reviewer"},{"name":"fleet-orchestrator"}]}`,
 		lsJSON:    `{"terminals":[]}`,
 		getByID:   map[string]string{},
+		readByID:  map[string]string{},
 		runJSON:   `{"address":"t9","name":"x","state":"live"}`,
 	}
 }
@@ -51,7 +56,14 @@ func (m *mockHC) Run(_ context.Context, _ string, args ...string) ([]byte, []byt
 		return []byte(`{"address":"t9","state":"live","first_message":{"sent":true}}`), nil, 0, nil
 	case "run":
 		return []byte(m.runJSON), nil, 0, nil
-	case "send", "interrupt", "kill", "rm", "read", "wait":
+	case "read":
+		if len(args) > 1 {
+			if body, ok := m.readByID[args[1]]; ok {
+				return []byte(body), nil, 0, nil
+			}
+		}
+		return []byte("screen ok\n"), nil, 0, nil
+	case "send", "interrupt", "kill", "rm", "wait":
 		return []byte("screen ok\n"), nil, 0, nil
 	default:
 		return nil, []byte("unhandled " + args[0]), 64, nil
@@ -467,4 +479,275 @@ func TestAwaitTreeAndTelemetry(t *testing.T) {
 			t.Fatalf("unexpected telemetry json: %s", out.String())
 		}
 	})
+}
+
+func TestCycle_RefusalsAndDryRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	emptyCfg := filepath.Join(dir, "empty.cfg")
+
+	tests := []struct {
+		name           string
+		args           []string
+		setupMock      func(m *mockHC)
+		holdLock       string
+		wantRC         int
+		wantErrSubstr  string
+		wantOutSubstr  string
+		wantKillCount  int
+		wantRunCount   int
+		wantStateClean bool
+	}{
+		{
+			name: "refuses unknown telemetry (agy) without --force",
+			args: []string{"cycle", "fl0-coder-1"},
+			setupMock: func(m *mockHC) {
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-agy","fleet.harness":"agy"}}`
+			},
+			wantRC:         3,
+			wantErrSubstr:  "state=unknown",
+			wantKillCount:  0,
+			wantRunCount:   0,
+			wantStateClean: true,
+		},
+		{
+			name: "refuses below-threshold opencode without --force",
+			args: []string{"cycle", "fl0-coder-1"},
+			setupMock: func(m *mockHC) {
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-oc","fleet.harness":"opencode"}}`
+				m.readByID["t4"] = "18.0K (2%) · $0.00\n"
+			},
+			wantRC:         3,
+			wantErrSubstr:  "does not need cycle",
+			wantKillCount:  0,
+			wantRunCount:   0,
+			wantStateClean: true,
+		},
+		{
+			name: "dry-run --json prints plan without touching terminals or state",
+			args: []string{"cycle", "fl0-coder-1", "--dry-run", "--json"},
+			setupMock: func(m *mockHC) {
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-dry","fleet.harness":"opencode","fleet.model":"m1","herdr.space":"sp7"}}`
+				m.readByID["t4"] = "160.0K (16%) · $0.10\n"
+			},
+			wantRC:         0,
+			wantOutSubstr:  `"dry_run":true`,
+			wantKillCount:  0,
+			wantRunCount:   0,
+			wantStateClean: true,
+		},
+		{
+			name: "lock contention refuses with exit 3",
+			args: []string{"cycle", "fl0-coder-1", "--force"},
+			setupMock: func(m *mockHC) {
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-locked","fleet.harness":"agy"}}`
+			},
+			holdLock:      "lin-locked",
+			wantRC:        3,
+			wantErrSubstr: "already locked",
+			wantKillCount: 0,
+			wantRunCount:  0,
+		},
+		{
+			name: "duplicate live lineage refuses with exit 3",
+			args: []string{"cycle", "fl0-coder-1", "--force"},
+			setupMock: func(m *mockHC) {
+				m.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":"/repo","labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-dup","fleet.harness":"agy"}}`
+				m.lsJSON = `{"terminals":[{"address":"t4","name":"fl0-coder-1","state":"live"},{"address":"t5","name":"fl0-coder-2","state":"live"}]}`
+				m.getByID["t5"] = `{"address":"t5","name":"fl0-coder-2","labels":{"fleet.lineage":"lin-dup"}}`
+			},
+			wantRC:        3,
+			wantErrSubstr: "already carries lineage lin-dup",
+			wantKillCount: 0,
+			wantRunCount:  0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateBase := t.TempDir()
+			if tc.holdLock != "" {
+				unlock, err := lineage.Lock(filepath.Join(stateBase, "herdr-fleet"), tc.holdLock)
+				if err != nil {
+					t.Fatalf("pre-lock: %v", err)
+				}
+				defer unlock()
+			}
+			mock := newMockHC()
+			tc.setupMock(mock)
+			deps, out, stderr := testDeps(mock, map[string]string{
+				"HERDR_FLEET_CONFIG": emptyCfg,
+				"XDG_STATE_HOME":     stateBase,
+			}, map[string]bool{"hc": true})
+			deps.ExecCmd = func(_ context.Context, _ string, _ ...string) ([]byte, []byte, int, error) {
+				return nil, nil, 128, nil
+			}
+
+			rc := Run(context.Background(), tc.args, deps)
+			if rc != tc.wantRC {
+				t.Fatalf("got rc=%d, want %d (stdout=%q stderr=%q)", rc, tc.wantRC, out.String(), stderr.String())
+			}
+			if tc.wantErrSubstr != "" && !strings.Contains(stderr.String(), tc.wantErrSubstr) {
+				t.Errorf("stderr %q missing %q", stderr.String(), tc.wantErrSubstr)
+			}
+			if tc.wantOutSubstr != "" && !strings.Contains(out.String(), tc.wantOutSubstr) {
+				t.Errorf("stdout %q missing %q", out.String(), tc.wantOutSubstr)
+			}
+			if got := mock.countCmd("kill"); got != tc.wantKillCount {
+				t.Errorf("kill count = %d, want %d", got, tc.wantKillCount)
+			}
+			if got := mock.countCmd("run"); got != tc.wantRunCount {
+				t.Errorf("run count = %d, want %d", got, tc.wantRunCount)
+			}
+			if tc.wantStateClean {
+				if _, err := os.Stat(filepath.Join(stateBase, "herdr-fleet", "lineage")); err == nil {
+					t.Errorf("expected no lineage state directory to be created")
+				}
+			}
+		})
+	}
+}
+
+func TestCycle_ForcePreservesMetadataWorktreeAndRecordsHistory(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	trees := filepath.Join(base, "trees")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repo, "init", "-b", "main")
+	runGit(repo, "config", "user.email", "test@example.com")
+	runGit(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-m", "init")
+
+	wt, err := worktree.Create(context.Background(), repo, trees, "fl0-coder-1")
+	if err != nil {
+		t.Fatalf("worktree.Create: %v", err)
+	}
+	// Dirty tracked file to verify worktree.Attach preserves edits and git status/diff appear in handoff.
+	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("dirty change\n"), 0o644); err != nil {
+		t.Fatalf("modify README: %v", err)
+	}
+
+	briefPath := filepath.Join(base, "handoff.md")
+	if err := os.WriteFile(briefPath, []byte("## Goal\nContinue widget refactor\n"), 0o600); err != nil {
+		t.Fatalf("write brief: %v", err)
+	}
+	stateBase := filepath.Join(base, "state")
+	emptyCfg := filepath.Join(base, "empty.cfg")
+
+	mock := newMockHC()
+	mock.runJSON = `{"address":"t12","name":"fl0-coder-1","state":"live"}`
+	mock.getByID["fl0-coder-1"] = `{"address":"t4","name":"fl0-coder-1","parent":"t1","cwd":` +
+		mustJSONString(t, wt) + `,"labels":{"fleet.gen":"2","fleet.lane":"fleet-coder","fleet.lineage":"lin-99","fleet.harness":"agy","fleet.model":"gemini-helium-medium","fleet.worktree":` +
+		mustJSONString(t, wt) + `,"herdr.space":"sp42"}}`
+	mock.getByID["t12"] = `{"address":"t12","state":"live","first_message":{"sent":true}}`
+	mock.lsJSON = `{"terminals":[{"address":"t4","name":"fl0-coder-1","state":"live"}]}`
+
+	deps, out, stderr := testDeps(mock, map[string]string{
+		"HERDR_FLEET_CONFIG": emptyCfg,
+		"XDG_STATE_HOME":     stateBase,
+	}, map[string]bool{"hc": true})
+
+	rc := Run(context.Background(), []string{
+		"cycle", "fl0-coder-1", "--force", "--brief", briefPath, "--json",
+	}, deps)
+	if rc != 0 {
+		t.Fatalf("cycle rc=%d, stdout=%q, stderr=%q", rc, out.String(), stderr.String())
+	}
+
+	var rec struct {
+		OldAddress string `json:"old_address"`
+		NewAddress string `json:"new_address"`
+		Name       string `json:"name"`
+		Lane       string `json:"lane"`
+		Lineage    string `json:"lineage"`
+		Gen        int    `json:"gen"`
+		Parent     string `json:"parent"`
+		Space      string `json:"space"`
+		Harness    string `json:"harness"`
+		Model      string `json:"model"`
+		Worktree   string `json:"worktree"`
+		Reason     string `json:"reason"`
+		TaskSent   string `json:"task_sent"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+		t.Fatalf("unmarshal cycle json %q: %v", out.String(), err)
+	}
+	if rec.OldAddress != "t4" || rec.NewAddress != "t12" || rec.Gen != 2 || rec.Parent != "t1" ||
+		rec.Space != "sp42" || rec.Lineage != "lin-99" || rec.Harness != "agy" ||
+		rec.Model != "gemini-helium-medium" || rec.Worktree != wt || rec.Reason != "forced" || rec.TaskSent != "auto" {
+		t.Fatalf("unexpected cycle record: %+v", rec)
+	}
+
+	// Verify old terminal was killed and removed before spawning replacement.
+	if mock.countCmd("kill") != 1 || mock.countCmd("rm") != 1 || mock.countCmd("run") != 1 {
+		t.Fatalf("expected 1 kill, 1 rm, 1 run; calls=%v", mock.calls)
+	}
+
+	runArgs := strings.Join(mock.findCall("run"), " ")
+	for _, want := range []string{
+		"--name fl0-coder-1",
+		"--cwd " + wt,
+		"--parent t1",
+		"--label fleet=1",
+		"--label fleet.gen=2",
+		"--label fleet.lane=fleet-coder",
+		"--label fleet.lineage=lin-99",
+		"--label fleet.harness=agy",
+		"--label fleet.model=gemini-helium-medium",
+		"--label fleet.worktree=" + wt,
+		"--label herdr.space=sp42",
+		"Continuing lineage lin-99",
+		"Continue widget refactor",
+		"M README.md",
+	} {
+		if !strings.Contains(runArgs, want) {
+			t.Errorf("run args missing %q:\n%s", want, runArgs)
+		}
+	}
+
+	// Verify dirty edit in worktree survived untouched.
+	gotReadme, err := os.ReadFile(filepath.Join(wt, "README.md"))
+	if err != nil || string(gotReadme) != "dirty change\n" {
+		t.Fatalf("worktree edit did not survive cycle: %q err=%v", string(gotReadme), err)
+	}
+
+	// Verify cycle history was recorded in <stateDir>/lineage/<id>.json.
+	entries, err := lineage.ReadHistory(filepath.Join(stateBase, "herdr-fleet"), "lin-99")
+	if err != nil {
+		t.Fatalf("ReadHistory: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("got %d history entries, want 1", len(entries))
+	}
+	if entries[0].OldAddress != "t4" || entries[0].NewAddress != "t12" || entries[0].Reason != "forced" || entries[0].Worktree != wt {
+		t.Fatalf("unexpected history entry: %+v", entries[0])
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("json.Marshal(%q): %v", s, err)
+	}
+	return string(b)
 }

@@ -154,3 +154,41 @@ func TestHarnessProfilesAndRespawnTokens(t *testing.T) {
 		t.Errorf("HarnessArgs(agy) = %v, want %v", got, wantArgs)
 	}
 }
+
+func TestHarnessModel(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config")
+	body := "HARNESS_OPENCODE_MODEL=openrouter/qwen/qwen3.7-flash\n" +
+		"HARNESS_AGY_MODEL=gemini-helium-medium\n" +
+		"LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		harness string
+		want    string
+	}{
+		{name: "agy harness model", harness: "agy", want: "gemini-helium-medium"},
+		{name: "oc alias maps to OPENCODE", harness: "oc", want: "openrouter/qwen/qwen3.7-flash"},
+		{name: "opencode canonical", harness: "opencode", want: "openrouter/qwen/qwen3.7-flash"},
+		{name: "unset harness returns empty", harness: "claude", want: ""},
+		{name: "empty harness returns empty", harness: "", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := cfg.HarnessModel(tc.harness); got != tc.want {
+				t.Errorf("HarnessModel(%q) = %q, want %q", tc.harness, got, tc.want)
+			}
+		})
+	}
+	if got := cfg.LaneModel("fleet-orchestrator"); got != "gemini-pro-orchestrator-neon" {
+		t.Errorf("LaneModel(fleet-orchestrator) = %q, want gemini-pro-orchestrator-neon", got)
+	}
+}

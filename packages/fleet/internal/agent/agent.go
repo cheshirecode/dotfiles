@@ -94,9 +94,11 @@ func defaultRunCmd(ctx context.Context, dir string, env []string, name string, a
 // Resolve applies the 5-level precedence:
 //  1. CLI flags (--harness, --model, --lane)
 //  2. hc terminal labels on $HC_TERMINAL_ID (fleet.harness, fleet.model, fleet.lane)
-//  3. Config file (LANE_<UPPER_SHORT>_* > DEFAULT_* > HARNESS_ORDER)
+//  3. Config file (LANE_<UPPER_SHORT>_* > HARNESS_<KEY>_MODEL > DEFAULT_* > HARNESS_ORDER)
 //  4. Environment (HERDR_HARNESS, HERDR_MODEL, HERDR_HARNESS_ORDER)
 //  5. First executable on PATH from HARNESS_ORDER
+//
+// Harness is resolved first so HARNESS_<KEY>_MODEL can apply to the selected harness.
 func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 	env.fillDefaults()
 
@@ -125,13 +127,6 @@ func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 		cfg.DefaultHarness(),
 		env.Getenv("HERDR_HARNESS"),
 	)
-	model := firstNonEmpty(
-		opts.Model,
-		lblModel,
-		cfg.LaneModel(lane),
-		cfg.DefaultModel(),
-		env.Getenv("HERDR_MODEL"),
-	)
 
 	order := cfg.HarnessOrder()
 	if len(order) == 0 {
@@ -155,6 +150,15 @@ func Resolve(ctx context.Context, opts Options, env Env) (Resolved, error) {
 	}
 
 	harness = NormalizeHarness(harness)
+
+	model := firstNonEmpty(
+		opts.Model,
+		lblModel,
+		cfg.LaneModel(lane),
+		cfg.HarnessModel(harness),
+		cfg.DefaultModel(),
+		env.Getenv("HERDR_MODEL"),
+	)
 
 	harnessArgs := cfg.HarnessArgs(harness)
 	mergedArgs := make([]string, 0, len(harnessArgs)+len(opts.ExtraArgs))

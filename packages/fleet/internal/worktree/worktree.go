@@ -37,6 +37,30 @@ func Create(ctx context.Context, cwd, treeRoot, name string) (string, error) {
 	return dest, nil
 }
 
+// Attach validates that path is an existing directory inside a git worktree
+// without creating a new branch or modifying any uncommitted edits.
+func Attach(ctx context.Context, path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("worktree: attach: empty path")
+	}
+	cleaned := filepath.Clean(path)
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("worktree: attach %s: %w", cleaned, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("worktree: attach %s: not a directory", cleaned)
+	}
+	out, err := gitOutput(ctx, cleaned, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		return "", fmt.Errorf("worktree: attach %s: not inside a git worktree: %w", cleaned, err)
+	}
+	if strings.TrimSpace(out) != "true" {
+		return "", fmt.Errorf("worktree: attach %s: not inside a git worktree", cleaned)
+	}
+	return cleaned, nil
+}
+
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)

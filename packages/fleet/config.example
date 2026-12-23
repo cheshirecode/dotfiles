@@ -21,7 +21,11 @@ HARNESS_AGY_ARGS=--dangerously-skip-permissions
 HARNESS_CLAUDE_ARGS=--dangerously-skip-permissions
 HARNESS_CODEX_ARGS=--full-auto
 
+# Per-harness default models (overridden by LANE_<KEY>_MODEL, label, or CLI --model).
+HARNESS_AGY_MODEL=gemini-helium-medium
+
 # Optional per-lane overrides (role name uppercased, without "fleet-" prefix).
+LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
 # LANE_REVIEWER_HARNESS=opencode
 # LANE_REVIEWER_MODEL=openrouter/qwen/qwen3.7-flash
 # LANE_CODER_HARNESS=agy

@@ -251,3 +251,94 @@ func TestResolve_PrependsHarnessArgs(t *testing.T) {
 		t.Fatalf("got %v, want %v", got.Cmd, want)
 	}
 }
+
+func TestResolve_HarnessModelPrecedence(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	cfgText := "DEFAULT_MODEL=cfg-default\n" +
+		"HARNESS_AGY_MODEL=gemini-helium-medium\n" +
+		"HARNESS_OPENCODE_MODEL=oc-default-model\n" +
+		"LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgText), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	avail := map[string]bool{"agy": true, "opencode": true, "claude": true, "hc": true}
+	lookPath := func(name string) (string, error) {
+		if avail[name] {
+			return "/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+
+	tests := []struct {
+		name      string
+		opts      Options
+		envMap    map[string]string
+		wantModel string
+		wantCmd   []string
+	}{
+		{
+			name:      "HARNESS_AGY_MODEL beats DEFAULT_MODEL and HERDR_MODEL",
+			opts:      Options{Harness: "agy", Lane: "fleet-coder"},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "HERDR_MODEL": "env-m"},
+			wantModel: "gemini-helium-medium",
+			wantCmd:   []string{"agy", "--model", "gemini-helium-medium"},
+		},
+		{
+			name:      "LANE_ORCHESTRATOR_MODEL overrides HARNESS_AGY_MODEL",
+			opts:      Options{Harness: "agy", Lane: "fleet-orchestrator"},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath},
+			wantModel: "gemini-pro-orchestrator-neon",
+			wantCmd:   []string{"agy", "--model", "gemini-pro-orchestrator-neon"},
+		},
+		{
+			name:      "CLI --model overrides LANE_ORCHESTRATOR_MODEL and HARNESS_AGY_MODEL",
+			opts:      Options{Harness: "agy", Lane: "fleet-orchestrator", Model: "cli-override"},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath},
+			wantModel: "cli-override",
+			wantCmd:   []string{"agy", "--model", "cli-override"},
+		},
+		{
+			name:      "oc alias resolves HARNESS_OPENCODE_MODEL",
+			opts:      Options{Harness: "oc"},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath},
+			wantModel: "oc-default-model",
+			wantCmd:   []string{"opencode", "-m", "oc-default-model"},
+		},
+		{
+			name:      "auto-detected harness applies HARNESS_<KEY>_MODEL",
+			opts:      Options{},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "HERDR_HARNESS_ORDER": "agy claude"},
+			wantModel: "gemini-helium-medium",
+			wantCmd:   []string{"agy", "--model", "gemini-helium-medium"},
+		},
+		{
+			name:      "unset HARNESS_<KEY>_MODEL falls back to DEFAULT_MODEL",
+			opts:      Options{Harness: "claude"},
+			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath},
+			wantModel: "cfg-default",
+			wantCmd:   []string{"claude", "--model", "cfg-default"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := Env{
+				Getenv:   func(k string) string { return tc.envMap[k] },
+				LookPath: lookPath,
+			}
+			got, err := Resolve(context.Background(), tc.opts, env)
+			if err != nil {
+				t.Fatalf("Resolve() error: %v", err)
+			}
+			if got.Model != tc.wantModel {
+				t.Errorf("got model %q, want %q", got.Model, tc.wantModel)
+			}
+			if !reflect.DeepEqual(got.Cmd, tc.wantCmd) {
+				t.Errorf("got cmd %v, want %v", got.Cmd, tc.wantCmd)
+			}
+		})
+	}
+}

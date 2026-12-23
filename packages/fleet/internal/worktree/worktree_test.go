@@ -60,3 +60,93 @@ func TestCreate_OutsideGitRepo(t *testing.T) {
 		t.Fatalf("got err %v, want not inside a git repo", err)
 	}
 }
+
+func TestAttach(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	trees := filepath.Join(base, "trees")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repo, "init", "-b", "main")
+	runGit(repo, "config", "user.email", "test@example.com")
+	runGit(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-m", "init")
+
+	wt, err := Create(context.Background(), repo, trees, "fl0-coder-1")
+	if err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+
+	// Make both tracked and untracked uncommitted edits in the worktree.
+	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("dirty edit\n"), 0o644); err != nil {
+		t.Fatalf("modify README: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "untracked.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatalf("write untracked: %v", err)
+	}
+
+	regularFile := filepath.Join(base, "plain.txt")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write plain file: %v", err)
+	}
+	nonGitDir := t.TempDir()
+
+	tests := []struct {
+		name    string
+		path    string
+		want    string
+		wantErr string
+	}{
+		{name: "dirty worktree attaches cleanly", path: wt, want: wt},
+		{name: "empty path rejected", path: "", wantErr: "empty path"},
+		{name: "missing path rejected", path: filepath.Join(base, "missing"), wantErr: "attach"},
+		{name: "file path rejected", path: regularFile, wantErr: "not a directory"},
+		{name: "non-git dir rejected", path: nonGitDir, wantErr: "not inside a git worktree"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Attach(context.Background(), tc.path)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Attach(%q) err = %v, want substring %q", tc.path, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Attach(%q) unexpected error: %v", tc.path, err)
+			}
+			if got != tc.want {
+				t.Fatalf("Attach(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+
+	// Verify uncommitted edits survived Attach untouched.
+	gotReadme, err := os.ReadFile(filepath.Join(wt, "README.md"))
+	if err != nil || string(gotReadme) != "dirty edit\n" {
+		t.Fatalf("tracked edit lost: content=%q err=%v", string(gotReadme), err)
+	}
+	gotUntracked, err := os.ReadFile(filepath.Join(wt, "untracked.txt"))
+	if err != nil || string(gotUntracked) != "wip\n" {
+		t.Fatalf("untracked file lost: content=%q err=%v", string(gotUntracked), err)
+	}
+}

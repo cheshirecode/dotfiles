@@ -248,6 +248,15 @@ func (c *Config) HarnessArgs(harness string) []string {
 	return strings.Fields(raw)
 }
 
+// HarnessModel returns HARNESS_<KEY>_MODEL from config.
+func (c *Config) HarnessModel(harness string) string {
+	key := HarnessKey(harness)
+	if key == "" {
+		return ""
+	}
+	return c.Get("HARNESS_" + key + "_MODEL")
+}
+
 // RespawnTokens returns RESPAWN_TOKENS or DefaultRespawnTokens when unset/invalid.
 func (c *Config) RespawnTokens() int {
 	raw := c.Get("RESPAWN_TOKENS")
