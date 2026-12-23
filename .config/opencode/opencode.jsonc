@@ -1,11 +1,12 @@
 // opencode config - single source of truth (leak-guard scans this file).
+// Machine values come from env (see dotfiles .envrc); no secrets here.
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "google/gemini-helium",
-  "small_model": "gemini-direct/gemini-3.1-flash-lite",
+  "model": "openrouter/~z-ai/glm-flash-latest",
+  "small_model": "openrouter/~z-ai/glm-flash-latest",
   "agent": {
     "plan": {
-      "model": "google/gemini-4-neon"
+      "model": "openrouter/qwen/qwen3.7-flash"
     },
     "vision": {
       "mode": "subagent",
@@ -128,23 +129,5 @@
       "prettier *": "allow",
       "*": "ask"
     }
-  },
-  "providers": {
-    "gemini-direct": {
-      "name": "Gemini via OpenAI-compatible endpoint",
-      "env": [
-        "GEMINI_API_KEY"
-      ],
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {
-        "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai"
-      },
-      "models": {
-        "gemini-3.1-flash-lite": { "name": "Gemini 3.1 Flash Lite" },
-        "gemini-3.5-flash-lite": { "name": "Gemini 3.5 Flash Lite" },
-        "gemini-3.8-flash": { "name": "Gemini 3.8 Flash" },
-        "gemini-3.1-pro-preview": { "name": "Gemini 3.1 Pro (needs billing)" }
-      }
-    }
-  },
+  }
 }
