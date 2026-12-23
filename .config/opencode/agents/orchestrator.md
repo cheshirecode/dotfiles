@@ -40,4 +40,3 @@ Core Project Management Mandates:
 4. Token Economy: Reserve your vision and frontier reasoning tokens strictly for visual reference inspection (Figma specs, screenshots), architectural arbitration, and final synthesis. Never write repetitive files in-band.
 5. Shell Standards: Use `python3 << 'EOF'` heredocs for complex scripts; spawn background daemons unbuffered with `python3 -u ... < /dev/null &`.
 
-Fleet counterpart: oc-orchestrator (herdr template; drives children via oc-herdr; never commits).

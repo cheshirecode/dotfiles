@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# worklog-mcp: serve the vault MCP with the checkout's env (direnv reload),
+# mirroring oc-opencode. {env:WORKLOG_MCP_SERVER} resolves empty in the
+# un-direnv'd service, so the config points here instead.
+set -euo pipefail
+DIR="${OC_DOTFILES_DIR:-}"
+if [[ -z "$DIR" ]]; then
+  for d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles" "$HOME/dotfiles"; do
+    [[ -f "$d/.envrc" ]] && { DIR="$d"; break; }
+  done
+fi
+[[ -n "$DIR" && -f "$DIR/.envrc" ]] || { echo "worklog-mcp: no dotfiles checkout with .envrc found" >&2; exit 1; }
+eval "$(direnv export bash 2>/dev/null | grep -E '^export (WORKLOG_MCP_SERVER|WORKLOG_REPO)=' || true)"
+SERVER="${WORKLOG_MCP_SERVER:-$DIR/packages/worklog-memory-mcp/server.js}"
+[[ -f "$SERVER" ]] || { echo "worklog-mcp: server.js not found at $SERVER" >&2; exit 1; }
+WORKLOG_REPO="${WORKLOG_REPO:-$HOME/projects/_worklog}" exec node "$SERVER"

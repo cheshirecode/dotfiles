@@ -57,5 +57,3 @@ coverage/
 # tracked; the tracked template is .envrc.example.
 .envrc
 
-# Rust build outputs (packages/oc-herdr)
-target/

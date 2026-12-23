@@ -1,11 +1,11 @@
 // opencode config - single source of truth (leak-guard scans this file).
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "gemini-direct/gemini-3.1-flash-lite",
+  "model": "google/gemini-helium",
   "small_model": "gemini-direct/gemini-3.1-flash-lite",
   "agent": {
     "plan": {
-      "model": "openrouter/~anthropic/claude-opus-latest"
+      "model": "google/gemini-4-neon"
     },
     "vision": {
       "mode": "subagent",
@@ -21,7 +21,7 @@
       "mode": "subagent",
       "model": "openrouter/z-ai/glm-5.2",
       "description": "Implementation lane for multi-file code changes and fixes.",
-      "prompt": "You implement exactly the specified changes and run the given verification gates. Report diff stat, gate exit codes, and anything you could not apply. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints. Fleet counterpart: the oc-coder herdr template.",
+      "prompt": "You implement exactly the specified changes and run the given verification gates. Report diff stat, gate exit codes, and anything you could not apply. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints.",
       "permission": {
         "edit": "allow",
         "bash": "ask"
@@ -31,7 +31,7 @@
       "mode": "subagent",
       "model": "openrouter/deepseek/deepseek-v4.1-flash",
       "description": "Cheap lane for mechanical edits, doc hygiene, and bounded sweeps.",
-      "prompt": "You perform mechanical, fully-specified edits and simple verification runs. Report what changed and gate exit codes. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints. Fleet counterpart: the oc-mechanic herdr template.",
+      "prompt": "You perform mechanical, fully-specified edits and simple verification runs. Report what changed and gate exit codes. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints.",
       "permission": {
         "edit": "allow",
         "bash": "ask"

@@ -4,9 +4,8 @@
 #   2. install-skills.sh        — symlink/copy agent skills from manifest
 #   3. install-worklog.sh       — clone _worklog repo + wire hooks
 #   4. install-opencode.sh        — link OpenCode & Claude agents and global instructions
-#   5. install-herdr.sh         — link oc-* fleet templates for bin/oc-herdr
-#   6. install-gws.sh           — install Google Workspace CLI + wire its skills
-#   7. doctor.sh                — verify
+#   5. install-gws.sh           — install Google Workspace CLI + wire its skills
+#   6. doctor.sh                — verify
 #
 # Refuses Windows-native. WSL2 is the supported Windows path.
 #
@@ -37,9 +36,8 @@ install.sh — one-shot installer entry point. Detects OS and orchestrates:
   2. install-skills.sh
   3. install-worklog.sh
   4. install-opencode.sh
-  5. install-herdr.sh
-  6. install-gws.sh
-  7. doctor.sh
+  5. install-gws.sh
+  6. doctor.sh
 
 Refuses Windows-native. WSL2 is the supported Windows path.
 
@@ -143,27 +141,20 @@ else
 fi
 
 echo
-echo "=== 5/7 herdr fleet templates ==="
-if [[ $DRY_RUN -eq 1 ]]; then
-  run_step bin/install-herdr.sh --dry-run
-else
-  run_step bin/install-herdr.sh
-fi
-
 if [[ $NO_GWS -eq 0 ]]; then
   echo
-  echo "=== 6/7 gws (Google Workspace CLI) ==="
+  echo "=== 5/6 gws (Google Workspace CLI) ==="
   if [[ $DRY_RUN -eq 1 ]]; then
     run_step bin/install-gws.sh --dry-run
   else
     run_step bin/install-gws.sh
   fi
 else
-  echo "=== 6/7 gws SKIPPED (--no-gws) ==="
+  echo "=== 5/6 gws SKIPPED (--no-gws) ==="
 fi
 
 echo
-echo "=== 7/7 doctor ==="
+echo "=== 6/6 doctor ==="
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "  [dry-run] would run: bin/doctor.sh"
 else

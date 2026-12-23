@@ -47,7 +47,7 @@ SKILL_COMMANDS=(
   example-led-instructions fast-crawl job-application job-search
   karpathy-guidelines lessons-to-guards loop-engineering
   loop-helpers pr-digest pr-review requirement-sync serena-rg-search ship-hygiene slack-feedback
-  systematic-debugging tightening-a-pr webmcp-integration which-model worklog oc-herdr
+  systematic-debugging tightening-a-pr webmcp-integration which-model worklog
 )
 
 build_pattern() {

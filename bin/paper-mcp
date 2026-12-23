@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# paper-mcp: resolve the Windows-side paper.exe through the checkout env.
+# The opencode service is spawned without direnv hooks, so the config's
+# {env:PAPER_BIN} resolves empty (node spawn of an empty argv). This
+# wrapper reloads the checkout's .envrc the way oc-opencode does.
+set -euo pipefail
+DIR="${OC_DOTFILES_DIR:-}"
+if [[ -z "$DIR" ]]; then
+  for d in "$HOME/projects/dotfiles" "$HOME/Documents/oss/dotfiles" "$HOME/dotfiles"; do
+    [[ -f "$d/.envrc" ]] && { DIR="$d"; break; }
+  done
+fi
+[[ -n "$DIR" && -f "$DIR/.envrc" ]] || { echo "paper-mcp: no dotfiles checkout with .envrc found" >&2; exit 1; }
+PAPER="$(direnv exec "$DIR" printenv PAPER_BIN 2>/dev/null || true)"
+[[ -n "$PAPER" ]] || { echo "paper-mcp: PAPER_BIN unset in $DIR/.envrc" >&2; exit 1; }
+exec "$PAPER" mcp
