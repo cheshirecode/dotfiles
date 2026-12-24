@@ -119,8 +119,33 @@ func TestCheckSecrets_SecretLiteralBlocked(t *testing.T) {
 
 func TestCheckSecrets_CleanText(t *testing.T) {
 	t.Parallel()
-	if findings := CheckSecrets("run go test ./... in packages/fleet"); len(findings) != 0 {
-		t.Fatalf("CheckSecrets(clean) = %v, want none", findings)
+	for _, prose := range []string{
+		"run go test ./... in packages/fleet",
+		"we should set the token budget for the sweep",
+		"the env var holds the password policy doc",
+		"declare the secret schema in the ADR",
+		"export default plugin CheckSecrets",
+	} {
+		if findings := CheckSecrets(prose); len(findings) != 0 {
+			t.Fatalf("CheckSecrets(%q) = %v, want none (ordinary prose)", prose, findings)
+		}
+	}
+}
+
+func TestCheckSecrets_EnvDumpAssignmentsBlocked(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		"export API_KEY=xyz",
+		"declare -x DEPLOY_SECRET=abc",
+		"set MY_TOKEN=123",
+		"printenv -0 GITHUB_TOKEN",
+		"env | grep -i token",
+		"set | grep -i password",
+		"declare | rg -i api_key",
+	} {
+		if findings := CheckSecrets(cmd); len(findings) == 0 {
+			t.Fatalf("CheckSecrets(%q) = no findings, want env-var-echo finding", cmd)
+		}
 	}
 }
 

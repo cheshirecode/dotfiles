@@ -186,6 +186,20 @@ func entryPresent(arr []any, command string) bool {
 	return false
 }
 
+func isOpencodeV2Plugin(src string) bool {
+	if !strings.Contains(src, opencodeCommand) {
+		return false
+	}
+	hasDefault := strings.Contains(src, "export default")
+	hasID := strings.Contains(src, `id: "fleet-orchestrator-guard"`) || strings.Contains(src, `id: 'fleet-orchestrator-guard'`)
+	hasEntry := strings.Contains(src, "setup(") || strings.Contains(src, "effect(")
+	return hasDefault && hasID && hasEntry
+}
+
+func isLegacyOpencodeV1Plugin(src string) bool {
+	return strings.Contains(src, opencodeCommand) && strings.Contains(src, "export const FleetOrchestratorGuard")
+}
+
 func checkOpencode(opts Options) CheckResult {
 	path := configPath(opts.Home, opencodeRelPath)
 	raw, err := os.ReadFile(path)
@@ -195,8 +209,12 @@ func checkOpencode(opts Options) CheckResult {
 	if err != nil {
 		return CheckResult{Harness: "opencode", State: StateBroken, Detail: err.Error(), Path: path}
 	}
-	if strings.Contains(string(raw), opencodeCommand) {
-		return CheckResult{Harness: "opencode", State: StateOK, Detail: "guard plugin installed", Path: path}
+	src := string(raw)
+	if isOpencodeV2Plugin(src) {
+		return CheckResult{Harness: "opencode", State: StateOK, Detail: "guard plugin installed (v2 default export)", Path: path}
+	}
+	if isLegacyOpencodeV1Plugin(src) {
+		return CheckResult{Harness: "opencode", State: StateBroken, Detail: "legacy V1 named-export plugin detected (missing default export with id and setup/effect; run fleet setup)", Path: path}
 	}
 	return CheckResult{Harness: "opencode", State: StateBroken, Detail: "plugin file exists but is not the fleet guard (refusing to clobber)", Path: path}
 }
@@ -320,37 +338,49 @@ import { execFileSync } from "node:child_process";
 
 const GUARDED_TOOLS = new Set(["write", "edit", "patch", "multiedit", "bash"]);
 
-export const FleetOrchestratorGuard = async () => ({
-	"tool.execute.before": async (input, output) => {
-		// Invoke the guard when the lane is known-orchestrator, or when the lane
-		// is unset but we are inside a herdr terminal (let the hook resolve the
-		// lane via hc, matching the fail-open-to-hook behavior of the other
-		// harnesses).
-		const lane = process.env.FLEET_LANE ?? "";
-		if (lane !== "fleet-orchestrator" && (lane || !process.env.HC_TERMINAL_ID)) return;
-		const tool = String(input?.tool ?? "");
-		if (!GUARDED_TOOLS.has(tool)) return;
-		const payload = JSON.stringify({ tool, args: output?.args ?? {} });
-		let out;
-		try {
-			out = execFileSync("fleet", ["hook", "pre-tool", "--harness", "opencode"], {
-				input: payload,
-				encoding: "utf8",
-			});
-		} catch (err) {
-			throw new Error(` + "`fleet-orchestrator-guard: fleet hook pre-tool failed: ${err}`" + `);
-		}
-		let decision;
-		try {
-			decision = JSON.parse(out);
-		} catch {
-			throw new Error(` + "`fleet-orchestrator-guard: unparseable fleet hook output: ${out}`" + `);
-		}
-		if (decision && decision.decision === "deny") {
-			throw new Error(` + "`fleet-orchestrator-guard: ${decision.reason ?? \"denied by orchestrator guard\"}`" + `);
-		}
+export default {
+	id: "fleet-orchestrator-guard",
+	async setup(ctx) {
+		await ctx.permission.hook("evaluate", async (event) => {
+			// Invoke the guard when the lane is known-orchestrator, or when the lane
+			// is unset but we are inside a herdr terminal (let the hook resolve the
+			// lane via hc, matching the fail-open-to-hook behavior of the other
+			// harnesses).
+			const lane = process.env.FLEET_LANE ?? "";
+			if (lane !== "fleet-orchestrator" && (lane || !process.env.HC_TERMINAL_ID)) return;
+			const tool = String(event?.action ?? "");
+			if (!GUARDED_TOOLS.has(tool)) return;
+			const resources = event?.resources;
+			let args;
+			if (Array.isArray(resources)) {
+				const first = String(resources[0] ?? "");
+				args = tool === "bash" ? { command: first } : { file_path: first };
+			} else {
+				args = resources ?? {};
+			}
+			const payload = JSON.stringify({ tool, args });
+			let out;
+			try {
+				out = execFileSync("fleet", ["hook", "pre-tool", "--harness", "opencode"], {
+					input: payload,
+					encoding: "utf8",
+				});
+			} catch (err) {
+				throw new Error(` + "`fleet-orchestrator-guard: fleet hook pre-tool failed: ${err}`" + `);
+			}
+			let decision;
+			try {
+				decision = JSON.parse(out);
+			} catch {
+				throw new Error(` + "`fleet-orchestrator-guard: unparseable fleet hook output: ${out}`" + `);
+			}
+			if (decision && decision.decision === "deny") {
+				event.effect = "deny";
+				event.message = decision.reason ?? "denied by orchestrator guard";
+			}
+		});
 	},
-});
+};
 `
 
 func installOpencode(opts Options) error {
@@ -361,6 +391,11 @@ func installOpencode(opts Options) error {
 		_, _ = fmt.Fprintf(opts.out(), "hooks: opencode ok (already installed: %s)\n", path)
 		return nil
 	case StateBroken:
+		// Upgrade our own legacy V1 named-export plugin in place; never clobber foreign files.
+		if raw, err := os.ReadFile(path); err == nil && isLegacyOpencodeV1Plugin(string(raw)) {
+			_, _ = fmt.Fprintf(opts.out(), "hooks: opencode upgrading legacy V1 plugin at %s\n", path)
+			return writeConfig(opts, "opencode", path, []byte(opencodePlugin))
+		}
 		return fmt.Errorf("hooks: opencode: %s (%s) - fix or remove it first", res.State, res.Detail)
 	}
 	return writeConfig(opts, "opencode", path, []byte(opencodePlugin))

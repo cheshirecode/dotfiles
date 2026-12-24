@@ -97,9 +97,12 @@ var (
 	// secretEnvRefRe matches shell references ($VAR, ${VAR}); candidates are
 	// filtered by isSecretEnvName.
 	secretEnvRefRe = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
-	// secretDumpRe matches env-dump tools pointed at credential-shaped names
-	// (the name may be a suffix of a longer var name, e.g. GITHUB_TOKEN).
-	secretDumpRe = regexp.MustCompile(`(?i)\b(env|printenv|set|export|declare)\b[^;&\n]*(secret|token|password|api[_-]?key)`)
+	// secretPrintenvRe matches env/printenv targeting a credential-shaped var name.
+	secretPrintenvRe = regexp.MustCompile(`(?i)\b(env|printenv)\b(?:\s+-[A-Za-z0-9]+)*\s+[A-Za-z_0-9]*(secret|token|password|api[_-]?key)[A-Za-z_0-9]*`)
+	// secretPipeDumpRe matches env-dump tools piped into a filter for credential names.
+	secretPipeDumpRe = regexp.MustCompile(`(?i)\b(env|printenv|set|export|declare)\b[^;&\n]*\|\s*(?:grep|rg|zg|awk|sed)\b[^;&\n]*(secret|token|password|api[_-]?key)`)
+	// secretAssignRe matches shell assignment/export forms targeting a credential-shaped var name.
+	secretAssignRe = regexp.MustCompile(`(?i)\b(set|export|declare)\b(?:\s+-[A-Za-z0-9]+)*\s+[A-Za-z_0-9]*(?:secret|token|password|api[_-]?key)[A-Za-z0-9_]*=`)
 	// isSecretEnvName reports whether a var name is credential-shaped.
 	isSecretEnvName = regexp.MustCompile(`(?i)(secret|token|password|api_key)`).MatchString
 )
@@ -119,11 +122,17 @@ func CheckSecrets(text string) []SecretFinding {
 			})
 		}
 	}
-	for _, m := range secretDumpRe.FindAllStringSubmatch(text, -1) {
-		findings = append(findings, SecretFinding{
-			Kind:   secretKindEnvEcho,
-			Detail: fmt.Sprintf("shell command dumps or filters the environment for credential-shaped names (%s ... %s)", m[1], m[2]),
-		})
+	for _, re := range []*regexp.Regexp{secretPrintenvRe, secretPipeDumpRe, secretAssignRe} {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			word := m[1]
+			if len(m) > 2 && m[2] != "" {
+				word = m[1] + " ... " + m[2]
+			}
+			findings = append(findings, SecretFinding{
+				Kind:   secretKindEnvEcho,
+				Detail: fmt.Sprintf("shell command dumps or filters the environment for credential-shaped names (%s)", word),
+			})
+		}
 	}
 	for _, m := range loadedSecretLiterals(text) {
 		findings = append(findings, SecretFinding{
