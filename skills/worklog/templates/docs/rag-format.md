@@ -44,15 +44,12 @@ rg -B1 -A2 'preview deploy' people/*/archive/
 
 Works for every agent (Claude, Codex, Cursor) with zero setup. Available on every machine. Requirement on bootstrap: `rg --version` succeeds.
 
-### Tier 2 — structure-aware semantic via serena MCP
+### Tier 2 — heading and frontmatter queries with ripgrep
 
-Serena's LSP-backed `find_symbol` / `get_symbols_overview` work on markdown too — headings become a symbol tree. Good when you know the *shape* of what you want but not the keyword:
-
-- "show me every task's `## Invariants` section across the project"
-- "list every slug under `people/<ldap>/active/`" (same as `rg --files` but with structure grouping)
-- "find the `## Next` block of tasks tagged `kind: impl`"
-
-Multi-agent: serena is an MCP server, so every MCP-capable client can use it — **Claude Code, Codex (CLI and App), Cursor, VSCode assistants, JetBrains, Gemini-CLI** all have documented integrations (see [oraios/serena](https://github.com/oraios/serena) Quick Start). Bootstrap check: configure the serena MCP per the client's setup docs; if the agent has no MCP support or the server is unreachable, fall back to `rg` with heading anchors (`rg -A5 '^## Invariants' people/*/`).
+When you know the task shape, match a fixed Markdown heading such as
+`rg -n -A5 '^## Invariants' people/*/active/`. Read the whole section if it
+extends past the preview. To find the `## Next` block for implementation tasks,
+narrow the files with `bin/search.sh --list --kind=impl` first.
 
 ### Tier 3 — local gitignored semantic index, escape hatch
 

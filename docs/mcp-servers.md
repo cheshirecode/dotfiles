@@ -3,9 +3,7 @@
 The agentic-dev workflow works with the repository and a shell. Add a server
 only when a task needs its tools.
 
-- For symbol search follow [Serena setup](../skills/serena-rg-search/references/mcp-setup.md).
-  Check that the agent can resolve a known symbol in the intended checkout.
-  Use [source search](search-tooling.md) if the server is unavailable.
+- For symbol search see [source search](search-tooling.md).
 - For vault memory see [worklog-memory-mcp](../packages/worklog-memory-mcp/).
 - [Example server entries](../claude-mcp.example.json) illustrate command and
   argument fields. Review each command, package version, mount and permission

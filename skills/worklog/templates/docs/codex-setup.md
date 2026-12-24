@@ -6,8 +6,7 @@ Codex CLI / Codex App use the same `_worklog` repo as Claude Code. The task file
 
 1. **Clone** `_worklog` under `$PROJECTS_DIR/_worklog` (same as Claude — the repo is machine-shared).
 2. **Install the Codex skill file**: install `~/.codex/skills/worklog/SKILL.md` from the exported setup artifact or the current machine's synced skill. It is Codex-native: same protocol and helpers as Claude, but a single-file command surface that maps tracker work to `update_plan` and documents Codex's no-hooks session-end flow.
-3. **Verify MCP access** if you want tier-2 retrieval: serena's Codex integration is documented at [oraios/serena](https://github.com/oraios/serena). `rg` tier-1 works without any MCP setup.
-4. **`rg --version`** succeeds (tier-1 retrieval; required for interactive grep).
+3. **`rg --version`** succeeds (required for interactive grep).
 
 ## Compaction / session-end story (manual, not hooked)
 
@@ -45,4 +44,4 @@ The check only verifies command-menu parity across the repo docs and the local C
 
 ## Everything else
 
-Read `_worklog/AGENTS.md` for protocol, `docs/protocol.md` for deep material, `docs/rag-format.md` for retrieval tiers (rg / serena / semantic cache), `docs/helpers.md` for the helper catalogue. The durable protocol and helpers are shared with Claude Code; the local skill surface differs where the host differs (`update_plan` instead of `TaskCreate`, manual compaction/session-end steps instead of hooks).
+Read `_worklog/AGENTS.md` for protocol, `docs/protocol.md` for deep material, `docs/rag-format.md` for retrieval tiers, `docs/helpers.md` for the helper catalogue. The durable protocol and helpers are shared with Claude Code; the local skill surface differs where the host differs (`update_plan` instead of `TaskCreate`, manual compaction/session-end steps instead of hooks).

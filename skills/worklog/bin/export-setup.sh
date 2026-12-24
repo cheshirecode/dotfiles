@@ -245,7 +245,6 @@ PREAMBLE
 - [ ] `~/.codex/skills/worklog/SKILL.md` exists; `worklog help` in a fresh Codex session prints the menu after restart if needed
 - [ ] `/worklog init` completes without errors and reports 0 active tasks
 - [ ] `rg --version` succeeds (tier-1 retrieval — required for interactive grep over tasks; bin scripts fall back to POSIX grep)
-- [ ] serena MCP configured — enables tier-2 structure-aware semantic search over markdown. Works across Claude Code, Codex CLI/App, Cursor, Gemini-CLI, JetBrains, VSCode assistants (any MCP-capable client). Fall back to `rg` heading anchors if MCP unavailable.
 - [ ] (Optional, only if concept-search repeatedly misses) tier-3 hybrid index: design in `docs/rag-format.md § Retrieval tiers`. Do not build speculatively.
 - [ ] (Optional) `/worklog sync my-first-task` creates a task file end-to-end
 

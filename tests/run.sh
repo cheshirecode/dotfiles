@@ -361,25 +361,6 @@ PY
   fi
   if python3 - <<'PY'
 import pathlib
-
-setup = pathlib.Path("skills/serena-rg-search/references/mcp-setup.md").read_text()
-checks = {
-    "Serena install": "uv tool install -p 3.13 serena-agent" in setup,
-    "Claude setup": "serena setup claude-code" in setup,
-    "Claude launch command": "claude mcp add serena -- serena start-mcp-server" in setup,
-    "Cursor command": ".cursor/mcp.json" in setup and '"command": "serena"' in setup,
-    "OpenCode 1 schema": "OpenCode 1.x:" in setup and '"enabled": true' in setup,
-    "OpenCode 2 schema": "OpenCode 2.x:" in setup and '"servers": {' in setup,
-    "verification commands": "/mcp" in setup and "opencode mcp list" in setup,
-}
-missing = [name for name, passed in checks.items() if not passed]
-if missing:
-    print("Serena MCP setup contract failed: " + "; ".join(missing))
-    raise SystemExit(1)
-PY
-  then ok "Serena MCP setup contract"; else fail "Serena MCP setup contract"; fi
-  if python3 - <<'PY'
-import pathlib
 import re
 
 text = pathlib.Path("skills/council/SKILL.md").read_text()

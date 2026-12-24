@@ -7,9 +7,6 @@
 # step named "bash + python3 + perl + git + ripgrep + jq present" -- and it
 # passed on a box with no ripgrep binary (verified 2026-09-03).
 #
-# The same idiom was documented in serena-rg-search's SKILL.md as the way to
-# check tool availability. Both are now loops that name what is absent.
-#
 # Exit: 0 all checks pass, 1 a check failed.
 
 set -euo pipefail

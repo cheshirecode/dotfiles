@@ -220,16 +220,6 @@ skills:
       path: skills/ship-hygiene
     install_to: ~/.claude/skills/ship-hygiene
 
-  - name: serena-rg-search
-    description: Choose tools for multi-faceted code investigation across symbols, text, history and logs. Skip simple literal searches and known-file lookups.
-    source:
-      type: subpath
-      ref: HEAD
-      path: skills/serena-rg-search
-    install_to: ~/.claude/skills/serena-rg-search
-    # NOTE: serena-rg-search also needs the Serena MCP server registered.
-    # See skills/serena-rg-search/references/mcp-setup.md for host setup.
-
   - name: karpathy-guidelines
     description: Behavioral guidelines reducing common LLM coding mistakes.
     source:

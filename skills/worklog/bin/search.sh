@@ -4,8 +4,7 @@
 #
 # Companion to bin/slug.sh (slug fuzzy) and bin/related-search.sh (keyword grep
 # only). This tool combines body-level ripgrep with frontmatter-level filtering
-# via .cache/index.jsonl. The /serena-rg-search skill is the analogous chooser
-# for *code* queries; this is the worklog-corpus chooser.
+# via .cache/index.jsonl.
 #
 # Usage:
 #   bin/search.sh <pattern>                    # rg pattern across all task bodies

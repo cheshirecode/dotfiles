@@ -23,7 +23,9 @@ Trivial / single-step work: skip. Use `/worklog sync` directly.
 
 ## Tools the passes may reach for
 
-- **Target codebase** → use direct reads or literal search for known locations; invoke `/serena-rg-search` for multi-faceted investigation.
+- **Target codebase** → use direct reads or literal search for known locations.
+  For cross-file investigation, follow relevant call sites in source and consult
+  git history when the timing of a change matters.
 - **Worklog corpus** (prior related tasks, projects to reuse) → `"$WORKLOG_BIN/search.sh" <pattern> [filters]` for body grep, `"$WORKLOG_BIN/related-search.sh" <surface-keyword>...` for shared-surface prior-art. Cheap; run before choosing an approach that touch shared surfaces.
 - **Recurring lessons** — reuse relevant lessons when available; do not require host-specific memory setup.
 
