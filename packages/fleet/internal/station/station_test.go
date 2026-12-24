@@ -223,6 +223,48 @@ func TestFilterScope_Hierarchy(t *testing.T) {
 	}
 }
 
+func TestFilterScope_LineageAcrossMultiLevelCycles(t *testing.T) {
+	t.Parallel()
+	// 3-level tree after gen0 cycled (t0 -> t10) and gen1 cycled (t1 -> t11).
+	// Children still carry stale hc Parent addresses (t0, t1), while ParentLineage is durable.
+	peers := []Peer{
+		{Address: "t10", Name: "fl0-orch-2", Lineage: "lin-g0", Gen: "0", Lane: "fleet-orchestrator"},
+		{Address: "t11", Name: "fl1-orch-2", Parent: "t0", ParentLineage: "lin-g0", Lineage: "lin-g1", Gen: "1", Lane: "fleet-orchestrator"},
+		{Address: "tW1", Name: "fl2-coder-1", Parent: "t1", ParentLineage: "lin-g1", Lineage: "lin-w1", Gen: "2", Lane: "fleet-coder"},
+		{Address: "tW2", Name: "fl2-rev-1", Parent: "t1", ParentLineage: "lin-g1", Lineage: "lin-w2", Gen: "2", Lane: "fleet-reviewer"},
+		{Address: "tLegacy", Name: "fl1-mech-1", Parent: "t10", Lane: "fleet-mechanic"},
+	}
+
+	addrList := func(ps []Peer) []string {
+		out := make([]string, len(ps))
+		for i, p := range ps {
+			out[i] = p.Address
+		}
+		return out
+	}
+
+	tests := []struct {
+		name   string
+		caller string
+		want   []string
+	}{
+		{name: "cycled gen0 sees gen1 child and legacy address child", caller: "t10", want: []string{"t11", "tLegacy"}},
+		{name: "cycled gen1 sees gen2 children despite stale hc Parent", caller: "t11", want: []string{"tW1", "tW2"}},
+		{name: "gen2 worker sees cycled gen1 parent and sibling", caller: "tW1", want: []string{"t11", "tW2"}},
+		{name: "legacy child without ParentLineage still falls back to Parent addr", caller: "tLegacy", want: []string{"t10", "t11"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := addrList(FilterScope(peers, tc.caller, false))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("FilterScope(%q) = %v, want %v", tc.caller, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestServerAndClient_EndToEnd(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

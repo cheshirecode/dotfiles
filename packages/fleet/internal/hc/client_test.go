@@ -189,3 +189,90 @@ func TestStatus_UnmarshalJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminal_DieWithParentUnmarshal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		payload string
+		wantNil bool
+		wantVal bool
+	}{
+		{name: "true", payload: `{"address":"t1","die_with_parent":true}`, wantNil: false, wantVal: true},
+		{name: "false", payload: `{"address":"t2","die_with_parent":false}`, wantNil: false, wantVal: false},
+		{name: "omitted", payload: `{"address":"t3"}`, wantNil: true, wantVal: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fr := &fakeRunner{
+				reply: func(_ []string) ([]byte, []byte, int, error) {
+					return []byte(tc.payload), nil, 0, nil
+				},
+			}
+			got, _, err := New(fr).Get(context.Background(), "t1")
+			if err != nil {
+				t.Fatalf("Get() unexpected error: %v", err)
+			}
+			if (got.DieWithParent == nil) != tc.wantNil {
+				t.Fatalf("DieWithParent nil=%v, want %v", got.DieWithParent == nil, tc.wantNil)
+			}
+			if got.DiesWithParent() != tc.wantVal {
+				t.Fatalf("DiesWithParent()=%v, want %v", got.DiesWithParent(), tc.wantVal)
+			}
+		})
+	}
+}
+
+func TestClient_RunNoParentOmitsParent(t *testing.T) {
+	t.Parallel()
+	fr := &fakeRunner{
+		reply: func(_ []string) ([]byte, []byte, int, error) {
+			return []byte(`{"address":"t2","name":"fl1-coder-1","state":"live"}`), nil, 0, nil
+		},
+	}
+	_, err := New(fr).Run(context.Background(), RunOptions{
+		Name:          "fl1-coder-1",
+		Parent:        "t0",
+		NoParent:      true,
+		OutliveParent: true,
+		Template:      "fleet-coder",
+		Task:          "work",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{
+		"run", "--bg", "--json",
+		"--name", "fl1-coder-1",
+		"--no-parent",
+		"--outlive-parent",
+		"fleet-coder",
+		"work",
+	}
+	if !reflect.DeepEqual(fr.calls[0].args, want) {
+		t.Fatalf("got args %v\nwant %v", fr.calls[0].args, want)
+	}
+}
+
+func TestClient_Label(t *testing.T) {
+	t.Parallel()
+	fr := &fakeRunner{
+		reply: func(_ []string) ([]byte, []byte, int, error) {
+			return nil, nil, 0, nil
+		},
+	}
+	if err := New(fr).Label(context.Background(), "t9"); err != nil {
+		t.Fatalf("empty Label() unexpected error: %v", err)
+	}
+	if len(fr.calls) != 0 {
+		t.Fatalf("expected 0 calls for empty labels, got %v", fr.calls)
+	}
+	if err := New(fr).Label(context.Background(), "t9", "fleet.parent_lineage=lin-orch", "fleet.note="); err != nil {
+		t.Fatalf("Label() unexpected error: %v", err)
+	}
+	want := []string{"label", "t9", "fleet.parent_lineage=lin-orch", "fleet.note="}
+	if !reflect.DeepEqual(fr.calls[0].args, want) {
+		t.Fatalf("got args %v, want %v", fr.calls[0].args, want)
+	}
+}

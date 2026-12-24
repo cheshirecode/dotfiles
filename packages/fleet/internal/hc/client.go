@@ -111,19 +111,25 @@ func (s *Status) UnmarshalJSON(data []byte) error {
 
 // Terminal represents a single terminal returned by `hc ls` or `hc get`.
 type Terminal struct {
-	Address      string            `json:"address"`
-	Name         string            `json:"name"`
-	State        string            `json:"state"`
-	Parent       string            `json:"parent"`
-	Cwd          string            `json:"cwd"`
-	Template     string            `json:"template"`
-	Agent        string            `json:"agent,omitempty"`
-	CreatedMS    int64             `json:"created_ms"`
-	PID          int               `json:"pid"`
-	Foreground   *Foreground       `json:"foreground"`
-	Status       *Status           `json:"status"`
-	Labels       map[string]string `json:"labels"`
-	FirstMessage *FirstMessage     `json:"first_message"`
+	Address       string            `json:"address"`
+	Name          string            `json:"name"`
+	State         string            `json:"state"`
+	Parent        string            `json:"parent"`
+	DieWithParent *bool             `json:"die_with_parent,omitempty"`
+	Cwd           string            `json:"cwd"`
+	Template      string            `json:"template"`
+	Agent         string            `json:"agent,omitempty"`
+	CreatedMS     int64             `json:"created_ms"`
+	PID           int               `json:"pid"`
+	Foreground    *Foreground       `json:"foreground"`
+	Status        *Status           `json:"status"`
+	Labels        map[string]string `json:"labels"`
+	FirstMessage  *FirstMessage     `json:"first_message"`
+}
+
+// DiesWithParent reports whether hc will terminate this terminal when its parent ends.
+func (t Terminal) DiesWithParent() bool {
+	return t.DieWithParent != nil && *t.DieWithParent
 }
 
 // Template represents an installed herdr-core template.
@@ -143,6 +149,7 @@ type RunOptions struct {
 	Cwd           string
 	On            string
 	Parent        string
+	NoParent      bool
 	OutliveParent bool
 	Labels        []string
 	Template      string
@@ -291,7 +298,9 @@ func (c *Client) Run(ctx context.Context, opts RunOptions) (Terminal, error) {
 	if opts.On != "" {
 		args = append(args, "--on", opts.On)
 	}
-	if opts.Parent != "" {
+	if opts.NoParent {
+		args = append(args, "--no-parent")
+	} else if opts.Parent != "" {
 		args = append(args, "--parent", opts.Parent)
 	}
 	if opts.OutliveParent {
@@ -347,6 +356,16 @@ func (c *Client) Kill(ctx context.Context, target string) error {
 // Remove forgets a finished terminal.
 func (c *Client) Remove(ctx context.Context, target string) error {
 	_, err := c.call(ctx, "rm", target)
+	return err
+}
+
+// Label sets or removes (key=) labels on an existing terminal.
+func (c *Client) Label(ctx context.Context, target string, labels ...string) error {
+	if len(labels) == 0 {
+		return nil
+	}
+	args := append([]string{"label", target}, labels...)
+	_, err := c.call(ctx, args...)
 	return err
 }
 

@@ -130,16 +130,17 @@ var ErrAlreadyRunning = errors.New("station daemon already running")
 
 // Peer describes a live terminal indexed by the station discovery directory.
 type Peer struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	Parent  string `json:"parent,omitempty"`
-	Lineage string `json:"lineage,omitempty"`
-	Gen     string `json:"gen,omitempty"`
-	Lane    string `json:"lane,omitempty"`
-	Harness string `json:"harness,omitempty"`
-	Space   string `json:"space,omitempty"`
-	State   string `json:"state,omitempty"`
-	Status  string `json:"status,omitempty"`
+	Address       string `json:"address"`
+	Name          string `json:"name"`
+	Parent        string `json:"parent,omitempty"`
+	ParentLineage string `json:"parent_lineage,omitempty"`
+	Lineage       string `json:"lineage,omitempty"`
+	Gen           string `json:"gen,omitempty"`
+	Lane          string `json:"lane,omitempty"`
+	Harness       string `json:"harness,omitempty"`
+	Space         string `json:"space,omitempty"`
+	State         string `json:"state,omitempty"`
+	Status        string `json:"status,omitempty"`
 }
 
 // HealthResponse is returned by GET /health.
@@ -293,7 +294,10 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 
 	children := []Peer{}
 	for _, p := range peers {
-		if caller.Address != "" && p.Parent == caller.Address {
+		if p.Address == caller.Address {
+			continue
+		}
+		if isChildPeer(p, caller) {
 			children = append(children, p)
 		}
 	}
@@ -301,12 +305,26 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 		return children
 	}
 
-	if caller.Parent != "" {
+	if caller.ParentLineage != "" || caller.Parent != "" {
 		out := []Peer{}
+		var parentPeer Peer
+		hasParent := false
 		for _, p := range peers {
-			if p.Address == caller.Parent {
+			if p.Address == caller.Address {
+				continue
+			}
+			if isChildPeer(caller, p) {
+				parentPeer = p
+				hasParent = true
 				out = append(out, p)
-			} else if p.Parent == caller.Parent && p.Address != caller.Address {
+				break
+			}
+		}
+		for _, p := range peers {
+			if p.Address == caller.Address || (hasParent && p.Address == parentPeer.Address) {
+				continue
+			}
+			if sameLogicalParent(p, caller) || (hasParent && isChildPeer(p, parentPeer)) {
 				out = append(out, p)
 			}
 		}
@@ -314,6 +332,24 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 	}
 
 	return []Peer{}
+}
+
+func isChildPeer(child, parent Peer) bool {
+	if child.ParentLineage != "" {
+		key := parent.Lineage
+		if key == "" {
+			key = PeerLineageKey(parent)
+		}
+		return key != "" && child.ParentLineage == key
+	}
+	return parent.Address != "" && child.Parent == parent.Address
+}
+
+func sameLogicalParent(a, b Peer) bool {
+	if a.ParentLineage != "" || b.ParentLineage != "" {
+		return a.ParentLineage != "" && a.ParentLineage == b.ParentLineage
+	}
+	return a.Parent != "" && a.Parent == b.Parent
 }
 
 // FilterPeers applies scope, optional role (lane or short lane), and optional
@@ -380,16 +416,17 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 		}
 		status := peerStatus(detail)
 		peers = append(peers, Peer{
-			Address: t.Address,
-			Name:    t.Name,
-			Parent:  t.Parent,
-			Lineage: labels["fleet.lineage"],
-			Gen:     labels["fleet.gen"],
-			Lane:    labels["fleet.lane"],
-			Harness: labels["fleet.harness"],
-			Space:   labels["herdr.space"],
-			State:   t.State,
-			Status:  status,
+			Address:       t.Address,
+			Name:          t.Name,
+			Parent:        t.Parent,
+			ParentLineage: labels["fleet.parent_lineage"],
+			Lineage:       labels["fleet.lineage"],
+			Gen:           labels["fleet.gen"],
+			Lane:          labels["fleet.lane"],
+			Harness:       labels["fleet.harness"],
+			Space:         labels["herdr.space"],
+			State:         t.State,
+			Status:        status,
 		})
 	}
 	return peers, nil

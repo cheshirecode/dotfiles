@@ -217,7 +217,7 @@ func printUsage(w io.Writer) {
   telemetry NAME [--json]        Read per-harness context/idle telemetry
   cycle NAME [opts]              Stateless respawn preserving lineage/worktree/gen
   stop NAME                      Interrupt a session's current turn
-  close NAME                     Kill and remove a session
+  close [--cascade] NAME         Kill and remove a session (refuses die_with_parent children)
   report MSG...                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
@@ -714,7 +714,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 
-	gen, parentSpace := parentContext(ctx, opts.parent, deps)
+	gen, parentSpace, parentLineage := parentContext(ctx, opts.parent, deps)
 	if gen >= opts.genCap {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: generation %d reached cap %d — children of children stop here\n", gen, opts.genCap)
 		return 3
@@ -825,19 +825,27 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if space != "" {
 		labels = append(labels, "herdr.space="+space)
 	}
+	if parentLineage != "" && !hasLabelKey(opts.labels, "fleet.parent_lineage") {
+		labels = append(labels, "fleet.parent_lineage="+parentLineage)
+	}
 	labels = append(labels, opts.labels...)
 
 	taskFull := taskBody + "\n\n" + reportLine
-	term, err := deps.Client.Run(ctx, hc.RunOptions{
+	runOpts := hc.RunOptions{
 		Name:          name,
 		Cwd:           cwd,
 		On:            opts.on,
-		Parent:        opts.parent,
 		OutliveParent: opts.outlive,
 		Labels:        labels,
 		Template:      lane,
 		Task:          taskFull,
-	})
+	}
+	if opts.outlive {
+		runOpts.NoParent = true
+	} else {
+		runOpts.Parent = opts.parent
+	}
+	term, err := deps.Client.Run(ctx, runOpts)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
 		return 1
@@ -1161,14 +1169,15 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 }
 
 type treeNode struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	Parent  string `json:"parent,omitempty"`
-	Lineage string `json:"lineage,omitempty"`
-	Gen     string `json:"gen,omitempty"`
-	Lane    string `json:"lane,omitempty"`
-	Harness string `json:"harness,omitempty"`
-	State   string `json:"state"`
+	Address       string `json:"address"`
+	Name          string `json:"name"`
+	Parent        string `json:"parent,omitempty"`
+	ParentLineage string `json:"parent_lineage,omitempty"`
+	Lineage       string `json:"lineage,omitempty"`
+	Gen           string `json:"gen,omitempty"`
+	Lane          string `json:"lane,omitempty"`
+	Harness       string `json:"harness,omitempty"`
+	State         string `json:"state"`
 }
 
 func cmdTree(ctx context.Context, args []string, deps Deps) int {
@@ -1194,6 +1203,7 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 
 	nodes := []treeNode{}
 	byAddr := map[string]treeNode{}
+	byLineage := map[string]treeNode{}
 	children := map[string][]treeNode{}
 	for _, t := range terms {
 		if !isFleetName(t.Name) {
@@ -1206,6 +1216,7 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 		}
 		if detail, _, err := deps.Client.Get(ctx, t.Address); err == nil {
 			n.Parent = detail.Parent
+			n.ParentLineage = detail.Labels["fleet.parent_lineage"]
 			n.Lineage = detail.Labels["fleet.lineage"]
 			n.Gen = detail.Labels["fleet.gen"]
 			n.Lane = detail.Labels["fleet.lane"]
@@ -1213,6 +1224,9 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 		}
 		nodes = append(nodes, n)
 		byAddr[n.Address] = n
+		if n.Lineage != "" {
+			byLineage[n.Lineage] = n
+		}
 	}
 
 	sort.Slice(nodes, func(i, j int) bool {
@@ -1228,6 +1242,12 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 
 	roots := []treeNode{}
 	for _, n := range nodes {
+		if n.ParentLineage != "" {
+			if p, ok := byLineage[n.ParentLineage]; ok && p.Address != n.Address {
+				children[p.Address] = append(children[p.Address], n)
+				continue
+			}
+		}
 		if n.Parent != "" {
 			if _, ok := byAddr[n.Parent]; ok {
 				children[n.Parent] = append(children[n.Parent], n)
@@ -1317,6 +1337,7 @@ type cycleOptions struct {
 	self           bool
 	keepOld        bool
 	force          bool
+	cascade        bool
 	dryRun         bool
 	briefPath      string
 	worklogCtxPath string
@@ -1338,6 +1359,8 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 			opts.keepOld = true
 		case "--force":
 			opts.force = true
+		case "--cascade":
+			opts.cascade = true
 		case "--dry-run":
 			opts.dryRun = true
 		case "--json":
@@ -1365,7 +1388,7 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 		}
 	}
 	if opts.target == "" && !opts.self {
-		return opts, fmt.Errorf("usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+		return opts, fmt.Errorf("usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--cascade] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
 	}
 	if opts.target != "" && opts.self {
 		return opts, fmt.Errorf("pass either NAME or --self, not both")
@@ -1418,17 +1441,118 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 	return strings.Join(parts, "\n\n")
 }
 
-func liveChildrenOf(terms []hc.Terminal, parentAddr string) []hc.Terminal {
-	if parentAddr == "" {
+func liveChildrenOf(ctx context.Context, terms []hc.Terminal, parentAddr, parentLineage string, deps Deps) []hc.Terminal {
+	if parentAddr == "" && parentLineage == "" {
 		return nil
 	}
 	var children []hc.Terminal
 	for _, t := range terms {
-		if t.Parent == parentAddr {
-			children = append(children, t)
+		if t.Address != "" && t.Address == parentAddr {
+			continue
+		}
+		detail := t
+		if len(detail.Labels) == 0 && detail.Address != "" && isFleetName(detail.Name) {
+			if full, _, err := deps.Client.Get(ctx, detail.Address); err == nil {
+				if full.Labels != nil {
+					detail.Labels = full.Labels
+				}
+				if detail.Parent == "" {
+					detail.Parent = full.Parent
+				}
+			}
+		}
+		childParentLin := detail.Labels["fleet.parent_lineage"]
+		if childParentLin != "" {
+			if parentLineage != "" && childParentLin == parentLineage {
+				children = append(children, detail)
+			}
+			continue
+		}
+		if parentAddr != "" && detail.Parent == parentAddr {
+			children = append(children, detail)
 		}
 	}
 	return children
+}
+
+func dieWithParentChildren(ctx context.Context, terms []hc.Terminal, targetAddr, excludeAddr string, deps Deps) ([]hc.Terminal, error) {
+	if targetAddr == "" {
+		return nil, nil
+	}
+	var depsFound []hc.Terminal
+	for _, t := range terms {
+		if t.Address == targetAddr || (excludeAddr != "" && t.Address == excludeAddr) {
+			continue
+		}
+		detail := t
+		if detail.Parent == "" || (detail.Parent == targetAddr && detail.DieWithParent == nil) {
+			if detail.Address == "" {
+				return nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (missing address)", dashOr(detail.Name))
+			}
+			full, _, err := deps.Client.Get(ctx, detail.Address)
+			if err != nil {
+				return nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (%s): %w", dashOr(detail.Name), detail.Address, err)
+			}
+			detail = full
+		}
+		if detail.Parent == targetAddr && detail.DiesWithParent() {
+			depsFound = append(depsFound, detail)
+		}
+	}
+	return depsFound, nil
+}
+
+func formatTermList(terms []hc.Terminal) string {
+	parts := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if t.Name != "" && t.Address != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", t.Name, t.Address))
+		} else if t.Address != "" {
+			parts = append(parts, t.Address)
+		} else {
+			parts = append(parts, t.Name)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func childLineageKey(t hc.Terminal) string {
+	if lin := t.Labels["fleet.lineage"]; lin != "" {
+		return lin
+	}
+	if t.Name != "" {
+		return t.Name
+	}
+	return t.Address
+}
+
+func notifyLineageMail(ctx context.Context, fromLineage, toLineage, body string, deps Deps) error {
+	toLineage = strings.TrimSpace(toLineage)
+	if toLineage == "" {
+		return nil
+	}
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	_, err := client.SendMail(ctx, station.SendMailRequest{
+		From: fromLineage,
+		To:   toLineage,
+		Body: body,
+	})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, station.ErrUnavailable) {
+		return err
+	}
+	cleanID, sanErr := lineage.SanitizeID(toLineage)
+	if sanErr != nil {
+		return sanErr
+	}
+	_, appendErr := mail.Append(config.StateDir(deps.Getenv), cleanID, mail.Message{
+		From: fromLineage,
+		To:   cleanID,
+		Body: body,
+	})
+	return appendErr
 }
 
 func nameCollides(name string, terms []hc.Terminal) bool {
@@ -1577,7 +1701,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	needsFleetName := term.Name == "" || repName == oldAddr || !isFleetName(repName)
 	if opts.dryRun {
 		if list, listErr := deps.Client.List(ctx, false); listErr == nil {
-			dryRunChildren = liveChildrenOf(list, oldAddr)
+			dryRunChildren = liveChildrenOf(ctx, list, oldAddr, lineageID, deps)
 			if needsFleetName || repName == "" || nameCollides(repName, list) {
 				repName = nextName(gen, shortLane, list)
 			}
@@ -1699,8 +1823,29 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
-	liveChildren := liveChildrenOf(liveTerms, oldAddr)
+	liveChildren := liveChildrenOf(ctx, liveTerms, oldAddr, lineageID, deps)
 	keepOld := opts.keepOld
+	parentLineage := term.Labels["fleet.parent_lineage"]
+
+	// Pre-flight cascade-kill guard BEFORE spawning replacement, recording cycle,
+	// or sending mail so refusals never leak duplicate live terminals or emit false notices.
+	if !keepOld && !opts.cascade {
+		dependents, depErr := dieWithParentChildren(ctx, liveTerms, oldAddr, "", deps)
+		if depErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "cycle: refused to kill %s: %v (pass --keep-old or --cascade)\n", oldAddr, depErr)
+			return 3
+		}
+		if len(dependents) > 0 {
+			_, _ = fmt.Fprintf(
+				deps.Stderr,
+				"cycle: refused to kill %s: live die_with_parent children depend on %s: %s (pass --keep-old or --cascade)\n",
+				oldAddr,
+				oldAddr,
+				formatTermList(dependents),
+			)
+			return 3
+		}
+	}
 
 	if needsFleetName || repName == "" || nameCollides(repName, liveTerms) {
 		repName = nextName(gen, shortLane, liveTerms)
@@ -1725,6 +1870,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		"fleet.lane=" + lane,
 		"fleet.lineage=" + lineageID,
 	}
+	if parentLineage != "" {
+		labels = append(labels, "fleet.parent_lineage="+parentLineage)
+	}
 	if harness != "" {
 		labels = append(labels, "fleet.harness="+harness)
 	}
@@ -1742,7 +1890,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	newTerm, err := deps.Client.Run(ctx, hc.RunOptions{
 		Name:          repName,
 		Cwd:           cwd,
-		Parent:        term.Parent,
+		NoParent:      true,
 		OutliveParent: true,
 		Labels:        labels,
 		Template:      lane,
@@ -1792,6 +1940,20 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 			newTerm.Address,
 		)
 		return 1
+	}
+
+	for _, child := range liveChildren {
+		toLin := childLineageKey(child)
+		msg := fmt.Sprintf("parent lineage %s cycled: %s -> %s", lineageID, oldAddr, newTerm.Address)
+		if mailErr := notifyLineageMail(ctx, lineageID, toLin, msg, deps); mailErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to notify child %s: %v\n", toLin, mailErr)
+		}
+	}
+	if gen > 0 && parentLineage != "" {
+		msg := fmt.Sprintf("child lineage %s cycled: %s -> %s", lineageID, oldAddr, newTerm.Address)
+		if mailErr := notifyLineageMail(ctx, lineageID, parentLineage, msg, deps); mailErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to notify parent %s: %v\n", parentLineage, mailErr)
+		}
 	}
 
 	if opts.jsonOut {
@@ -1858,15 +2020,81 @@ func cmdStop(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdClose(ctx context.Context, args []string, deps Deps) int {
-	if len(args) != 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: usage: fleet close NAME")
+	cascade := false
+	pos := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--cascade" {
+			cascade = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: unknown option %s\n", arg)
+			return 2
+		}
+		pos = append(pos, arg)
+	}
+	if len(pos) != 1 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: usage: fleet close [--cascade] NAME")
 		return 2
 	}
-	if err := deps.Client.Kill(ctx, args[0]); err != nil {
+	target := pos[0]
+	targetAddr := target
+	targetLineage := ""
+	detail, _, getErr := deps.Client.Get(ctx, target)
+	if getErr != nil {
+		if !cascade {
+			_, _ = fmt.Fprintf(deps.Stderr, "close: refused: cannot inspect %s to verify die_with_parent dependents: %v (pass --cascade to override)\n", target, getErr)
+			return 3
+		}
+	} else {
+		if detail.Address != "" {
+			targetAddr = detail.Address
+		}
+		targetLineage = detail.Labels["fleet.lineage"]
+		if targetLineage == "" {
+			targetLineage = detail.Name
+		}
+	}
+	liveTerms, listErr := deps.Client.List(ctx, false)
+	if listErr != nil {
+		if !cascade {
+			_, _ = fmt.Fprintf(deps.Stderr, "close: refused: cannot list live terminals to verify die_with_parent dependents of %s: %v (pass --cascade to override)\n", targetAddr, listErr)
+			return 3
+		}
+	} else {
+		if !cascade {
+			dependents, depErr := dieWithParentChildren(ctx, liveTerms, targetAddr, "", deps)
+			if depErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "close: refused: %v (pass --cascade to override)\n", depErr)
+				return 3
+			}
+			if len(dependents) > 0 {
+				_, _ = fmt.Fprintf(
+					deps.Stderr,
+					"close: refused: %s has live die_with_parent children: %s (pass --cascade to terminate them too)\n",
+					targetAddr,
+					formatTermList(dependents),
+				)
+				return 3
+			}
+		}
+		fromLin := targetLineage
+		if fromLin == "" {
+			fromLin = targetAddr
+		}
+		for _, child := range liveChildrenOf(ctx, liveTerms, targetAddr, targetLineage, deps) {
+			toLin := childLineageKey(child)
+			msg := fmt.Sprintf("parent lineage %s (%s) closed", fromLin, targetAddr)
+			if mailErr := notifyLineageMail(ctx, fromLin, toLin, msg, deps); mailErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: warning: failed to notify child %s: %v\n", toLin, mailErr)
+			}
+		}
+	}
+	if err := deps.Client.Kill(ctx, target); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
 		return 1
 	}
-	if err := deps.Client.Remove(ctx, args[0]); err != nil {
+	if err := deps.Client.Remove(ctx, target); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
 		return 1
 	}
@@ -1888,11 +2116,44 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 3
 	}
-	if term.Parent == "" {
+	target := term.Parent
+	if parentLin := term.Labels["fleet.parent_lineage"]; parentLin != "" {
+		liveTerms, listErr := deps.Client.List(ctx, false)
+		if listErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", listErr)
+			return 1
+		}
+		retired, _ := lineage.RetiredAddresses(config.StateDir(deps.Getenv), parentLin)
+		var matches []hc.Terminal
+		for _, t := range liveTerms {
+			if t.Address != "" && retired[t.Address] {
+				continue
+			}
+			lin := t.Labels["fleet.lineage"]
+			if lin == "" && t.Address != "" && isFleetName(t.Name) {
+				if full, _, getErr := deps.Client.Get(ctx, t.Address); getErr == nil {
+					lin = full.Labels["fleet.lineage"]
+				}
+			}
+			if lin == parentLin {
+				matches = append(matches, t)
+			}
+		}
+		if len(matches) == 0 {
+			_, _ = fmt.Fprintf(deps.Stderr, "report: no live parent terminal found for lineage %s — write findings to a file instead\n", parentLin)
+			return 3
+		}
+		if len(matches) > 1 {
+			_, _ = fmt.Fprintf(deps.Stderr, "report: ambiguous live parent lineage %s matches %s\n", parentLin, formatTermList(matches))
+			return 3
+		}
+		target = matches[0].Address
+	}
+	if target == "" {
 		_, _ = fmt.Fprintln(deps.Stderr, "report: no parent terminal to receive it — write findings to a file instead")
 		return 3
 	}
-	if err := deps.Client.Send(ctx, term.Parent, strings.Join(args, " ")); err != nil {
+	if err := deps.Client.Send(ctx, target, strings.Join(args, " ")); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 1
 	}
@@ -1900,7 +2161,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdGen(ctx context.Context, deps Deps) int {
-	gen, _ := parentContext(ctx, "", deps)
+	gen, _, _ := parentContext(ctx, "", deps)
 	_, _ = fmt.Fprintf(deps.Stdout, "%d\n", gen)
 	return 0
 }
@@ -1969,23 +2230,30 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
-func parentContext(ctx context.Context, parentID string, deps Deps) (int, string) {
+func parentContext(ctx context.Context, parentID string, deps Deps) (int, string, string) {
 	termID := parentID
 	if termID == "" {
 		termID = deps.Getenv("HC_TERMINAL_ID")
 	}
 	if termID == "" {
-		return 0, ""
+		return 0, "", ""
 	}
 	term, _, err := deps.Client.Get(ctx, termID)
 	if err != nil {
-		return 0, ""
+		return 0, "", ""
 	}
 	gen := 0
 	if n, err := strconv.Atoi(term.Labels["fleet.gen"]); err == nil && n >= 0 {
 		gen = n
 	}
-	return gen, term.Labels["herdr.space"]
+	parentLin := term.Labels["fleet.lineage"]
+	if parentLin == "" {
+		parentLin = term.Name
+	}
+	if parentLin == "" {
+		parentLin = term.Address
+	}
+	return gen, term.Labels["herdr.space"], parentLin
 }
 
 func hasLabelKey(labels []string, key string) bool {

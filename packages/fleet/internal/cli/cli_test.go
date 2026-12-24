@@ -738,10 +738,13 @@ func TestCycle_ForcePreservesMetadataWorktreeAndRecordsHistory(t *testing.T) {
 	}
 
 	runArgs := strings.Join(mock.findCall("run"), " ")
+	if strings.Contains(runArgs, "--parent ") {
+		t.Errorf("expected cycle run to omit --parent, got:\n%s", runArgs)
+	}
 	for _, want := range []string{
 		"--name fl2-coder-1",
 		"--cwd " + wt,
-		"--parent t1",
+		"--no-parent",
 		"--outlive-parent",
 		"--label fleet=1",
 		"--label fleet.gen=2",
@@ -2009,31 +2012,311 @@ func TestNew_OutliveParentDefaultAndOptOut(t *testing.T) {
 	t.Parallel()
 	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
 
-	t.Run("defaults to outlive-parent", func(t *testing.T) {
+	t.Run("defaults to no-parent and outlive-parent", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
 		mock.runJSON = `{"address":"t5","name":"fl1-coder-1","state":"live"}`
 		mock.getByID["t5"] = `{"address":"t5","state":"live","first_message":{"sent":true}}`
 		deps, out, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
-		if rc := Run(context.Background(), []string{"new", "--", "hello"}, deps); rc != 0 {
+		if rc := Run(context.Background(), []string{"new", "--parent", "t0", "--", "hello"}, deps); rc != 0 {
 			t.Fatalf("new rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
 		}
-		if !strings.Contains(strings.Join(mock.findCall("run"), " "), "--outlive-parent") {
-			t.Fatalf("expected --outlive-parent by default, got %v", mock.findCall("run"))
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if !strings.Contains(runArgs, "--outlive-parent") || !strings.Contains(runArgs, "--no-parent") {
+			t.Fatalf("expected --no-parent and --outlive-parent by default, got %q", runArgs)
+		}
+		if strings.Contains(runArgs, "--parent ") {
+			t.Fatalf("did not expect --parent on default independent spawn, got %q", runArgs)
 		}
 	})
 
-	t.Run("die-with-parent omits outlive-parent", func(t *testing.T) {
+	t.Run("die-with-parent passes parent and omits no-parent and outlive-parent", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
 		mock.runJSON = `{"address":"t6","name":"fl1-coder-1","state":"live"}`
 		mock.getByID["t6"] = `{"address":"t6","state":"live","first_message":{"sent":true}}`
 		deps, out, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
-		if rc := Run(context.Background(), []string{"new", "--die-with-parent", "--", "hello"}, deps); rc != 0 {
+		if rc := Run(context.Background(), []string{"new", "--parent", "t0", "--die-with-parent", "--", "hello"}, deps); rc != 0 {
 			t.Fatalf("new rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
 		}
-		if strings.Contains(strings.Join(mock.findCall("run"), " "), "--outlive-parent") {
-			t.Fatalf("did not expect --outlive-parent with --die-with-parent, got %v", mock.findCall("run"))
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if strings.Contains(runArgs, "--outlive-parent") || strings.Contains(runArgs, "--no-parent") {
+			t.Fatalf("did not expect --outlive-parent or --no-parent with --die-with-parent, got %q", runArgs)
+		}
+		if !strings.Contains(runArgs, "--parent t0") {
+			t.Fatalf("expected --parent t0 with --die-with-parent, got %q", runArgs)
+		}
+	})
+}
+
+func TestNew_SetsParentLineageLabel(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+	mock := newMockHC()
+	mock.getByID["t0"] = `{"address":"t0","name":"fl0-orchestrator-1","labels":{"fleet.gen":"0","fleet.lineage":"lin-orch-root","herdr.space":"sp1"}}`
+	mock.runJSON = `{"address":"t5","name":"fl1-coder-1","state":"live"}`
+	mock.getByID["t5"] = `{"address":"t5","state":"live","first_message":{"sent":true}}`
+	deps, out, stderr := testDeps(mock, map[string]string{
+		"HERDR_FLEET_CONFIG": emptyCfg,
+		"HC_TERMINAL_ID":     "t0",
+	}, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"new", "--", "hello"}, deps); rc != 0 {
+		t.Fatalf("new rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+	}
+	runArgs := strings.Join(mock.findCall("run"), " ")
+	if !strings.Contains(runArgs, "--label fleet.parent_lineage=lin-orch-root") {
+		t.Fatalf("expected fleet.parent_lineage label, got %q", runArgs)
+	}
+}
+
+func TestMultiLevelCycle_LineageRoutingAndMail(t *testing.T) {
+	t.Parallel()
+	stateRoot := t.TempDir()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+	mock := newMockHC()
+
+	// Initial 3-level tree: gen0 (t0) -> gen1 (t1) -> {gen2-a (t2), gen2-b (t3)}.
+	mock.getByID["t0"] = `{"address":"t0","name":"fl0-orchestrator-1","state":"live","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g0","fleet.harness":"agy"}}`
+	mock.getByID["t1"] = `{"address":"t1","name":"fl1-orchestrator-1","state":"live","parent":"t0","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g1","fleet.parent_lineage":"lin-g0","fleet.harness":"agy"}}`
+	mock.getByID["t2"] = `{"address":"t2","name":"fl2-coder-1","state":"live","parent":"t1","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"2","fleet.lane":"fleet-coder","fleet.lineage":"lin-w1","fleet.parent_lineage":"lin-g1","fleet.harness":"agy"}}`
+	mock.getByID["t3"] = `{"address":"t3","name":"fl2-reviewer-1","state":"live","parent":"t1","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"2","fleet.lane":"fleet-reviewer","fleet.lineage":"lin-w2","fleet.parent_lineage":"lin-g1","fleet.harness":"opencode"}}`
+	mock.lsJSON = `{"terminals":[
+		{"address":"t0","name":"fl0-orchestrator-1","state":"live"},
+		{"address":"t1","name":"fl1-orchestrator-1","state":"live","parent":"t0"},
+		{"address":"t2","name":"fl2-coder-1","state":"live","parent":"t1"},
+		{"address":"t3","name":"fl2-reviewer-1","state":"live","parent":"t1"}
+	]}`
+	mock.runJSON = `{"address":"t10","name":"fl0-orchestrator-2","state":"live"}`
+	mock.getByID["t10"] = `{"address":"t10","name":"fl0-orchestrator-2","state":"live","status":{"state":"idle"},"first_message":{"sent":true},"labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g0","fleet.harness":"agy"}}`
+
+	env := map[string]string{
+		"HERDR_FLEET_CONFIG": emptyCfg,
+		"XDG_STATE_HOME":     stateRoot,
+		"HC_TERMINAL_ID":     "t2",
+	}
+	deps, out, stderr := testDeps(mock, env, map[string]bool{"hc": true})
+
+	// 1. Cycle gen0: t0 -> t10
+	if rc := Run(context.Background(), []string{"cycle", "t0", "--force"}, deps); rc != 0 {
+		t.Fatalf("cycle g0 rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+	}
+	runG0 := strings.Join(mock.findCall("run"), " ")
+	if !strings.Contains(runG0, "--no-parent") || !strings.Contains(runG0, "--outlive-parent") {
+		t.Fatalf("cycle g0 missing --no-parent/--outlive-parent: %q", runG0)
+	}
+
+	// Update live list after gen0 cycled.
+	mock.lsJSON = `{"terminals":[
+		{"address":"t10","name":"fl0-orchestrator-2","state":"live"},
+		{"address":"t1","name":"fl1-orchestrator-1","state":"live","parent":"t0"},
+		{"address":"t2","name":"fl2-coder-1","state":"live","parent":"t1"},
+		{"address":"t3","name":"fl2-reviewer-1","state":"live","parent":"t1"}
+	]}`
+	mock.runJSON = `{"address":"t11","name":"fl1-orchestrator-2","state":"live"}`
+	mock.getByID["t11"] = `{"address":"t11","name":"fl1-orchestrator-2","state":"live","status":{"state":"idle"},"first_message":{"sent":true},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g1","fleet.parent_lineage":"lin-g0","fleet.harness":"agy"}}`
+	mock.calls = nil
+
+	// 2. Cycle gen1: t1 -> t11 (must preserve fleet.parent_lineage=lin-g0 and notify both parent and children).
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"cycle", "t1", "--force"}, deps); rc != 0 {
+		t.Fatalf("cycle g1 rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+	}
+	runG1 := strings.Join(mock.findCall("run"), " ")
+	if !strings.Contains(runG1, "--label fleet.parent_lineage=lin-g0") {
+		t.Fatalf("cycle g1 lost fleet.parent_lineage: %q", runG1)
+	}
+	if !strings.Contains(runG1, "--no-parent") || strings.Contains(runG1, "--parent ") {
+		t.Fatalf("cycle g1 should pass --no-parent and omit --parent: %q", runG1)
+	}
+
+	// Verify durable mail notices were appended for gen0 (parent) and gen2-a/gen2-b (children).
+	stateDir := filepath.Join(stateRoot, "herdr-fleet")
+	for _, want := range []struct {
+		lin    string
+		substr string
+	}{
+		{"lin-g0", "child lineage lin-g1 cycled: t1 -> t11"},
+		{"lin-w1", "parent lineage lin-g1 cycled: t1 -> t11"},
+		{"lin-w2", "parent lineage lin-g1 cycled: t1 -> t11"},
+	} {
+		msgs, err := mail.Inbox(stateDir, want.lin, false)
+		if err != nil {
+			t.Fatalf("mail.Inbox(%s): %v", want.lin, err)
+		}
+		found := false
+		for _, m := range msgs {
+			if strings.Contains(m.Body, want.substr) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("mailbox %s missing %q; got %+v", want.lin, want.substr, msgs)
+		}
+	}
+
+	// Update live list after gen1 cycled (t2 and t3 still carry stale parent:"t1").
+	mock.lsJSON = `{"terminals":[
+		{"address":"t10","name":"fl0-orchestrator-2","state":"live"},
+		{"address":"t11","name":"fl1-orchestrator-2","state":"live","parent":"t0"},
+		{"address":"t2","name":"fl2-coder-1","state":"live","parent":"t1"},
+		{"address":"t3","name":"fl2-reviewer-1","state":"live","parent":"t1"}
+	]}`
+	mock.calls = nil
+
+	// 3. Report from gen2-a (t2) must resolve lin-g1 -> t11 (not dead t1).
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"report", "done-w1"}, deps); rc != 0 {
+		t.Fatalf("report rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+	}
+	sendArgs := mock.findCall("send")
+	if len(sendArgs) < 3 || sendArgs[1] != "t11" || sendArgs[2] != "done-w1" {
+		t.Fatalf("report sent to %v, want [send t11 done-w1]", sendArgs)
+	}
+
+	// 4. Tree must nest t11 under t10, and t2/t3 under t11 despite stale hc parents.
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"tree"}, deps); rc != 0 {
+		t.Fatalf("tree rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+	}
+	treeOut := out.String()
+	for _, want := range []string{
+		"fl0-orchestrator-2 (t10)",
+		"  fl1-orchestrator-2 (t11)",
+		"    fl2-coder-1 (t2)",
+		"    fl2-reviewer-1 (t3)",
+	} {
+		if !strings.Contains(treeOut, want) {
+			t.Fatalf("tree missing %q:\n%s", want, treeOut)
+		}
+	}
+
+	// 5. Ambiguous parent lineage fails closed (exit 3).
+	mock.getByID["t12"] = `{"address":"t12","name":"fl1-orchestrator-3","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g1"}}`
+	mock.lsJSON = `{"terminals":[
+		{"address":"t11","name":"fl1-orchestrator-2","state":"live"},
+		{"address":"t12","name":"fl1-orchestrator-3","state":"live"},
+		{"address":"t2","name":"fl2-coder-1","state":"live","parent":"t1"}
+	]}`
+	mock.calls = nil
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"report", "ambig"}, deps); rc != 3 {
+		t.Fatalf("ambiguous report rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "ambiguous live parent lineage lin-g1") {
+		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+}
+
+func TestCloseAndCycle_FailClosedOnDieWithParentChildren(t *testing.T) {
+	t.Parallel()
+	stateRoot := t.TempDir()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+
+	t.Run("close refuses when die_with_parent child exists and allows --cascade", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","labels":{"fleet.gen":"0","fleet.lineage":"lin-orch"}}`
+		mock.getByID["t1f"] = `{"address":"t1f","name":"fl1-coder-1","state":"live","parent":"t16","die_with_parent":true,"labels":{"fleet.gen":"1","fleet.lineage":"lin-w1","fleet.parent_lineage":"lin-orch"}}`
+		mock.lsJSON = `{"terminals":[
+			{"address":"t16","name":"fl0-orchestrator-1","state":"live"},
+			{"address":"t1f","name":"fl1-coder-1","state":"live","parent":"t16","die_with_parent":true}
+		]}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     stateRoot,
+		}, map[string]bool{"hc": true})
+
+		if rc := Run(context.Background(), []string{"close", "t16"}, deps); rc != 3 {
+			t.Fatalf("close rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if mock.countCmd("kill") != 0 || mock.countCmd("rm") != 0 {
+			t.Fatalf("expected no kill/rm on refused close, calls=%v", mock.calls)
+		}
+		if !strings.Contains(stderr.String(), "t1f") {
+			t.Fatalf("expected dependent child t1f named in stderr: %q", stderr.String())
+		}
+
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"close", "--cascade", "t16"}, deps); rc != 0 {
+			t.Fatalf("close --cascade rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if mock.countCmd("kill") != 1 || mock.countCmd("rm") != 1 {
+			t.Fatalf("expected kill+rm with --cascade, calls=%v", mock.calls)
+		}
+		msgs, err := mail.Inbox(filepath.Join(stateRoot, "herdr-fleet"), "lin-w1", false)
+		if err != nil || len(msgs) == 0 || !strings.Contains(msgs[0].Body, "parent lineage lin-orch (t16) closed") {
+			t.Fatalf("expected closure mail in lin-w1, err=%v msgs=%+v", err, msgs)
+		}
+	})
+
+	t.Run("cycle --force refuses pre-flight when die_with_parent child exists without --cascade", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch-c","fleet.harness":"agy"}}`
+		mock.getByID["t1f"] = `{"address":"t1f","name":"fl1-coder-1","state":"live","parent":"t16","die_with_parent":true,"labels":{"fleet.gen":"1","fleet.lineage":"lin-w1-c","fleet.parent_lineage":"lin-orch-c"}}`
+		mock.lsJSON = `{"terminals":[
+			{"address":"t16","name":"fl0-orchestrator-1","state":"live"},
+			{"address":"t1f","name":"fl1-coder-1","state":"live","parent":"t16","die_with_parent":true}
+		]}`
+		mock.runJSON = `{"address":"t1q","name":"fl0-orchestrator-2","state":"live"}`
+		mock.getByID["t1q"] = `{"address":"t1q","name":"fl0-orchestrator-2","state":"live","status":{"state":"idle"},"first_message":{"sent":true}}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     stateDir,
+		}, map[string]bool{"hc": true})
+
+		if rc := Run(context.Background(), []string{"cycle", "--force", "t16"}, deps); rc != 3 {
+			t.Fatalf("cycle rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if mock.countCmd("run") != 0 || mock.countCmd("kill") != 0 || mock.countCmd("rm") != 0 {
+			t.Fatalf("expected 0 run/kill/rm on pre-flight refusal, calls=%v", mock.calls)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected empty stdout on pre-flight refusal, got %q", out.String())
+		}
+		if !strings.Contains(stderr.String(), "t1f") || !strings.Contains(stderr.String(), "--cascade") {
+			t.Fatalf("expected t1f and --cascade hint in stderr: %q", stderr.String())
+		}
+		if msgs, _ := mail.Inbox(filepath.Join(stateDir, "herdr-fleet"), "lin-w1-c", false); len(msgs) != 0 {
+			t.Fatalf("expected no handoff mail on pre-flight refusal, got %+v", msgs)
+		}
+	})
+
+	t.Run("close fails closed when hc get enrichment or hc ls fails", func(t *testing.T) {
+		t.Parallel()
+		mockGetErr := newMockHC()
+		mockGetErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live"}`
+		mockGetErr.lsJSON = `{"terminals":[
+			{"address":"t16","name":"fl0-orchestrator-1","state":"live"},
+			{"address":"t99","name":"fl1-coder-1","state":"live"}
+		]}`
+		mockGetErr.getByID["t99"] = `{invalid-json`
+		deps, _, stderr := testDeps(mockGetErr, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"close", "t16"}, deps); rc != 3 {
+			t.Fatalf("close with failing hc get rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if mockGetErr.countCmd("kill") != 0 || mockGetErr.countCmd("rm") != 0 {
+			t.Fatalf("expected 0 kill/rm when hc get fails, calls=%v", mockGetErr.calls)
+		}
+		if !strings.Contains(stderr.String(), "t99") {
+			t.Fatalf("expected unverified terminal t99 named in stderr: %q", stderr.String())
+		}
+
+		mockListErr := newMockHC()
+		mockListErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live"}`
+		mockListErr.lsJSON = `{invalid-json`
+		deps2, _, stderr2 := testDeps(mockListErr, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"close", "t16"}, deps2); rc != 3 {
+			t.Fatalf("close with failing hc ls rc=%d, want 3 (stderr=%q)", rc, stderr2.String())
+		}
+		if mockListErr.countCmd("kill") != 0 || mockListErr.countCmd("rm") != 0 {
+			t.Fatalf("expected 0 kill/rm when hc ls fails, calls=%v", mockListErr.calls)
 		}
 	})
 }
