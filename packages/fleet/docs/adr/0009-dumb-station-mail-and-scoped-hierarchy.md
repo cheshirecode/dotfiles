@@ -1,6 +1,6 @@
 # 0009: Dumb station mail daemon and scoped coordinator hierarchy
 
-Status: Accepted (design recorded; implementation planned).
+Status: Accepted (station, mail, and bridge notes implemented; scoped `who`/`discover` planned).
 
 ## Context
 

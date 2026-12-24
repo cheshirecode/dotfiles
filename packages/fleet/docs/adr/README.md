@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Every architectural choice in `fleet`—including lessons carried forward from the removed `oc-herdr` prototype and the first bash `herdr-fleet`/`herdr-agent` implementation (`e912e96`)—is recorded here before implementation changes.
+Every architectural choice in `fleet`—including lessons carried forward from the removed `oc-herdr` prototype and the first bash `herdr-fleet`/`herdr-agent` implementation (`e912e96`)—is recorded here before implementation changes. ADRs 0015-0020 synthesize the upstream design record; their source mapping lives in the disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
 
 | ADR | Title | Status |
 | --- | --- | --- |
@@ -18,6 +18,12 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) | Optimistic batch merge queue for multi-session worktrees | Accepted |
 | [0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) | Ephemeral sessions, independent lifecycles, and lineage-keyed hierarchy | Accepted |
 | [0014](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md) | Bound lifecycles for on-demand sub-agents and common registry reporting | Accepted |
+| [0015](0015-guarded-delivery-turn-gated-wait-and-session-contract.md) | Guarded delivery, turn-gated wait, and session contract | Proposed |
+| [0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) | Hardened respawn: cutover, process guard, and storm limit | Proposed |
+| [0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) | Mail triage, long bodies, secret guards, and hook deadlines | Proposed |
+| [0018](0018-governor-scopes-start-queue-and-supervision.md) | Governor scopes, start queue, and supervision | Proposed |
+| [0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) | Bounded storage, lifecycle log, deslop, and sweep | Proposed |
+| [0020](0020-event-driven-dashboard-and-control-hardening.md) | Event-driven dashboard and control hardening | Proposed |
 
 ## Format
 
@@ -25,6 +31,6 @@ Each ADR follows the repository's decision-record style:
 
 - **Status**: `Proposed` | `Accepted` | `Superseded by NNNN`
 - **Context**: the constraint or observed failure that forced a choice
-- **Decision**: the concrete rule implemented by `fleet`
+- **Decision**: the concrete rule implemented by `fleet`, marking implemented vs planned
 - **Alternatives and consequences**: rejected options and tradeoffs
 - **Evidence / History**: commits, tests, or incidents backing the record

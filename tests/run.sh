@@ -170,6 +170,14 @@ test_static() {
   fi
   if ./tools/check-manifest.sh >/dev/null 2>&1; then ok "check-manifest.sh"; else fail "check-manifest.sh"; fi
   if python3 ./tools/check-skill-opt-ins.py >/dev/null 2>&1; then ok "check-skill-opt-ins.py"; else fail "check-skill-opt-ins.py"; fi
+  # The doc-budget gate lives with the docs it grades (packages/fleet/scripts),
+  # not inlined here: the script owns the caps, this lane only runs it. Capture
+  # then test, so a nonzero exit is a finding, never an inverted pass.
+  if out=$(python3 packages/fleet/scripts/doc-budget.py --check 2>&1); then
+    ok "doc-budget: ADR headers, statuses, README budgets, doc links"
+  else
+    fail_with_output "doc-budget: ADR headers, statuses, README budgets, doc links" "$out"
+  fi
   if python3 - <<'PY'
 import json
 import os
