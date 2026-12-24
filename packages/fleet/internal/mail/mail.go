@@ -30,6 +30,13 @@ type Message struct {
 	CreatedAt string `json:"created_at"`
 	Delivered bool   `json:"delivered"`
 	Acked     bool   `json:"acked"`
+
+	// ADR-0017 extensions. All optional; older messages leave them unset.
+	Kind    string   `json:"kind,omitempty"`
+	Options []string `json:"options,omitempty"`
+	ReplyTo string   `json:"reply_to,omitempty"`
+	By      string   `json:"by,omitempty"`
+	BodyRef string   `json:"body_ref,omitempty"`
 }
 
 // Path returns the JSONL mailbox path for lineageID under stateDir.
@@ -73,6 +80,9 @@ func Append(stateDir, lineageID string, msg Message) (Message, error) {
 	}
 	if strings.TrimSpace(msg.CreatedAt) == "" {
 		msg.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := Validate(msg); err != nil {
+		return Message{}, err
 	}
 
 	line, err := json.Marshal(msg)

@@ -1,0 +1,363 @@
+// ADR-0017 mail features: message kinds/options validation, a long-body store
+// with symlink-safe reads, compact text rendering with duplicate folding, a
+// per-sender rate limiter, and age-based pruning.
+package mail
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// ErrInvalidMessage is returned (wrapped) for messages that violate the kind
+// or options contract.
+var ErrInvalidMessage = errors.New("mail: invalid message")
+
+// ValidKinds are the accepted non-empty Kind values.
+var ValidKinds = []string{"note", "ask", "answer", "status", "done", "system"}
+
+const (
+	// MaxOptions is the largest accepted Options count.
+	MaxOptions = 10
+	// MaxOptionLen is the largest accepted length of one option.
+	MaxOptionLen = 40
+	// InlineBodyLimit: bodies longer than this belong in the bodies/ store.
+	InlineBodyLimit = 1000
+	// MaxBodySize rejects bodies above this size outright.
+	MaxBodySize = 256 << 10
+	// DefaultMessagesPerMinute is the per-sender rate limit used when
+	// NewRateLimiter is given a non-positive limit.
+	DefaultMessagesPerMinute = 20
+)
+
+// Validate checks the ADR-0017 message contract: Kind, when non-empty, must
+// be one of ValidKinds, and Options must hold 1..MaxOptions items of at most
+// MaxOptionLen non-empty characters each.
+func Validate(m Message) error {
+	if m.Kind != "" && !isValidKind(m.Kind) {
+		return fmt.Errorf("%w: unknown kind %q", ErrInvalidMessage, m.Kind)
+	}
+	if len(m.Options) > MaxOptions {
+		return fmt.Errorf("%w: %d options exceeds the limit of %d", ErrInvalidMessage, len(m.Options), MaxOptions)
+	}
+	for _, opt := range m.Options {
+		if opt == "" {
+			return fmt.Errorf("%w: options must be non-empty", ErrInvalidMessage)
+		}
+		if len(opt) > MaxOptionLen {
+			return fmt.Errorf("%w: option %q exceeds %d characters", ErrInvalidMessage, opt, MaxOptionLen)
+		}
+	}
+	return nil
+}
+
+func isValidKind(kind string) bool {
+	for _, k := range ValidKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- Long-body store ----
+
+var bodyRefRe = regexp.MustCompile(`^[0-9]+-[0-9a-f]{6}$`)
+
+// StoreBody stores body under <stateDir>/mail/bodies/<ts>-<6hex> and returns
+// the reference for Message.BodyRef. Bodies above MaxBodySize are rejected.
+func StoreBody(stateDir, body string) (string, error) {
+	if len(body) > MaxBodySize {
+		return "", fmt.Errorf("mail: body is %d bytes, exceeds the %d byte limit", len(body), MaxBodySize)
+	}
+	dir, err := bodiesDir(stateDir)
+	if err != nil {
+		return "", err
+	}
+	var suffix [3]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("mail: generate body ref: %w", err)
+	}
+	ref := fmt.Sprintf("%d-%s", time.Now().UTC().Unix(), hex.EncodeToString(suffix[:]))
+	path := filepath.Join(dir, ref)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("mail: create body %s: %w", path, err)
+	}
+	if _, err := io.WriteString(f, body); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("mail: write body %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("mail: close body %s: %w", path, err)
+	}
+	return ref, nil
+}
+
+// LoadBody reads a stored body by reference. References that do not match the
+// <ts>-<6hex> shape are rejected, and reads are symlink-safe (a symlinked body
+// file is refused, never followed).
+func LoadBody(stateDir, ref string) (string, error) {
+	dir, err := bodiesDir(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if !bodyRefRe.MatchString(strings.TrimSpace(ref)) {
+		return "", fmt.Errorf("mail: invalid body ref %q", ref)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", fmt.Errorf("mail: open bodies dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(ref)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("mail: body %s: %w", ref, ErrNotFound)
+		}
+		return "", fmt.Errorf("mail: open body %s: %w", ref, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return "", fmt.Errorf("mail: read body %s: %w", ref, err)
+	}
+	return string(data), nil
+}
+
+func bodiesDir(stateDir string) (string, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return "", errors.New("mail: empty state dir")
+	}
+	dir := filepath.Join(stateDir, "mail", "bodies")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("mail: create bodies dir: %w", err)
+	}
+	return dir, nil
+}
+
+// ---- FormatText ----
+
+// FormatText renders messages as a compact <fleet-mail ...> view for station
+// screens and briefs. Attributes are emitted only when set; the body and tag
+// values are escaped so a message body cannot inject or close a tag; and
+// consecutive duplicate messages fold into one line with an (xN) count. When
+// load is non-nil and a message carries BodyRef, the referenced body replaces
+// the inline preview.
+func FormatText(msgs []Message, load func(ref string) (string, error)) string {
+	var b strings.Builder
+	var prev renderedMail
+	prevCount := 0
+	flushPrev := func() {
+		if prevCount > 0 {
+			writeMailLine(&b, prev, prevCount)
+		}
+	}
+	for _, m := range msgs {
+		body := m.Body
+		if m.BodyRef != "" && load != nil {
+			if full, err := load(m.BodyRef); err == nil {
+				body = full
+			} else {
+				body = m.Body + " [body unavailable]"
+			}
+		}
+		cur := renderMail(m, body)
+		if cur.foldKey == prev.foldKey && prevCount > 0 {
+			prevCount++
+			continue
+		}
+		flushPrev()
+		prev, prevCount = cur, 1
+	}
+	flushPrev()
+	return b.String()
+}
+
+// renderedMail is one rendered message plus the key it folds on.
+type renderedMail struct {
+	foldKey string
+	attrs   string // rendered " key=value ..." attribute string
+	body    string
+}
+
+// renderMail builds the rendered form of one message. The fold key is the
+// visible content only, since IDs are unique per message by construction.
+func renderMail(m Message, body string) renderedMail {
+	options := strings.Join(m.Options, ",")
+	var attrs strings.Builder
+	for _, kv := range [][2]string{
+		{"from", m.From}, {"id", m.ID}, {"kind", m.Kind}, {"options", options}, {"by", m.By},
+	} {
+		if kv[1] == "" {
+			continue
+		}
+		attrs.WriteString(" " + kv[0] + "=" + escapeTag(kv[1]))
+	}
+	foldKey := strings.Join([]string{m.From, m.Kind, options, m.By, body}, "\x00")
+	return renderedMail{foldKey: foldKey, attrs: attrs.String(), body: body}
+}
+
+func writeMailLine(b *strings.Builder, r renderedMail, count int) {
+	fmt.Fprintf(b, "<fleet-mail%s>%s</fleet-mail>", r.attrs, escapeTag(r.body))
+	if count > 1 {
+		fmt.Fprintf(b, " (x%d)", count)
+	}
+	b.WriteString("\n")
+}
+
+// escapeTag neutralizes < and > (and quotes in attributes) so body text or
+// attribute values cannot inject or close a fleet-mail tag.
+func escapeTag(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
+}
+
+// ---- RateLimiter ----
+
+// RateLimiter bounds sends per sender over a sliding one-minute window. The
+// clock is injectable for tests.
+type RateLimiter struct {
+	limit  int
+	window time.Duration
+	now    func() time.Time
+	seen   map[string][]time.Time
+}
+
+// NewRateLimiter returns a per-sender limiter allowing limit sends per
+// rolling minute. A non-positive limit means DefaultMessagesPerMinute; a nil
+// clock means time.Now.
+func NewRateLimiter(limit int, clock func() time.Time) *RateLimiter {
+	if limit <= 0 {
+		limit = DefaultMessagesPerMinute
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+	return &RateLimiter{limit: limit, window: time.Minute, now: clock, seen: map[string][]time.Time{}}
+}
+
+// Allow records one send by sender if it fits the window and reports whether
+// it was allowed.
+func (r *RateLimiter) Allow(sender string) bool {
+	now := r.now()
+	cutoff := now.Add(-r.window)
+	kept := r.seen[sender][:0]
+	for _, ts := range r.seen[sender] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= r.limit {
+		r.seen[sender] = kept
+		return false
+	}
+	r.seen[sender] = append(kept, now)
+	return true
+}
+
+// ---- Pruning ----
+
+// PruneOlderThan removes, under each mailbox's flock, messages that are
+// acknowledged and older than readAge, and body files whose mtime is older
+// than bodyAge. Unread messages are never pruned. It returns the total number
+// of removed messages and body files. A missing mail dir prunes nothing.
+func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Time) (int, error) {
+	mailDir := filepath.Join(stateDir, "mail")
+	entries, err := os.ReadDir(mailDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("mail: read mail dir: %w", err)
+	}
+
+	removed := 0
+	readCutoff := now.Add(-readAge)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		mboxPath := filepath.Join(mailDir, entry.Name())
+		count, err := pruneMailbox(mboxPath, readCutoff)
+		if err != nil {
+			return removed, err
+		}
+		removed += count
+	}
+
+	bodyCutoff := now.Add(-bodyAge)
+	bodies := filepath.Join(mailDir, "bodies")
+	bodyEntries, err := os.ReadDir(bodies)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return removed, nil
+		}
+		return removed, fmt.Errorf("mail: read bodies dir: %w", err)
+	}
+	for _, entry := range bodyEntries {
+		if entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(bodies, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil {
+			continue // raced away; nothing to prune
+		}
+		if !info.ModTime().Before(bodyCutoff) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, fmt.Errorf("mail: prune body %s: %w", path, err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
+func pruneMailbox(mboxPath string, readCutoff time.Time) (int, error) {
+	unlock, err := lockMailbox(mboxPath, true)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	msgs, err := readAll(mboxPath)
+	if err != nil {
+		return 0, err
+	}
+	kept := make([]Message, 0, len(msgs))
+	removed := 0
+	for _, m := range msgs {
+		if m.Acked && messageTime(m).Before(readCutoff) {
+			removed++
+			continue
+		}
+		kept = append(kept, m)
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := writeAllAtomic(mboxPath, kept); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+// messageTime parses CreatedAt; unparseable timestamps sort to the far future
+// so they are never pruned by accident.
+func messageTime(m Message) time.Time {
+	ts, err := time.Parse(time.RFC3339, m.CreatedAt)
+	if err != nil {
+		return time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	}
+	return ts
+}

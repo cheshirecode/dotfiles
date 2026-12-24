@@ -217,6 +217,12 @@ func evaluateShell(args map[string]any) Decision {
 			Reason:   "fleet-orchestrator guard: " + reason + ". " + delegationHint(),
 		}
 	}
+	if reason := evaluateShellSecrets(command); reason != "" {
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: " + reason + ". " + delegationHint(),
+		}
+	}
 	for _, seg := range splitSegments(command) {
 		if allowed, reason := segmentAllowed(seg); !allowed {
 			return Decision{

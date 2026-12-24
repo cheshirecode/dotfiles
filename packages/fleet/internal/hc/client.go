@@ -119,6 +119,7 @@ type Terminal struct {
 	Cwd           string            `json:"cwd"`
 	Template      string            `json:"template"`
 	Agent         string            `json:"agent,omitempty"`
+	Turn          int               `json:"turn,omitempty"`
 	CreatedMS     int64             `json:"created_ms"`
 	PID           int               `json:"pid"`
 	Foreground    *Foreground       `json:"foreground"`
