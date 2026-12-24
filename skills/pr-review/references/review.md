@@ -45,7 +45,8 @@ What I checked:
 
 Attack assumptions. Every finding must be verified. Manufacturing a finding is worse than missing one.
 
-A clean PR gets: "this is correct, here is what I checked." Nothing more.
+For a clean PR, give the requester a private verdict and what you checked.
+Post nothing to the PR.
 
 **Depth budget:** full battery — diff fetch, grep sweeps, isolated regression
 replay, CI status investigation.
@@ -90,7 +91,8 @@ Structure each finding: claim → evidence → consequence → smallest fix. Ord
 1. Re-verify every anchor at the PR's current head. Heads move.
 2. Re-read each finding and strike any sentence you did not verify.
 3. Drop findings that turned out wrong. Do not soften them into vague concerns.
-4. **Require explicit authorization before posting anything; existing authorization counts.** Inline comments only unless asked otherwise. Never post a summary comment by default. Never reply to a human reviewer as if you were the repo owner.
+4. **Require explicit authorization before posting anything; existing authorization counts.** Post each finding only as an inline comment on the exact line at the verified PR head. Keep unanchorable findings in the private report. Never post a summary comment or review body. With no findings, post nothing.
+5. Reply to reviewers in their existing threads. Never reply as if you were the repo owner.
 
 ### Other-review output (to human, not posted to PR)
 

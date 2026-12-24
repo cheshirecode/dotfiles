@@ -201,10 +201,10 @@ Applies when running iterative review passes on a design doc, PR, or RFC (often 
 - **Bias toward fewer, higher-value edits per loop.** 2–4 sharp edits beats 10 nits. Flag remaining low-value gaps in the reply and ask whether to land them rather than silently piling on.
 - **Each loop should produce new findings.** If a pass finds nothing substantive, say so and recommend stopping rather than fabricating work.
 - **Decisions table is load-bearing.** When a design decision lands in prose, also land it in the doc's Decisions/Recommendations table — that's the first place a reviewer looks.
-- **Inline review comments by default.** When posting PR review feedback, prefer line-anchored inline comments (`gh api repos/<owner>/<repo>/pulls/<n>/comments`) over a single prose review body. Each finding belongs on the line it applies to so the author can resolve threads independently. Use a top-level review body only for cross-cutting summary or score, not for findings that have a concrete file:line.
+- **Post PR review findings only as exact-line inline comments** (`gh api repos/<owner>/<repo>/pulls/<n>/comments`) on the verified PR head. Keep unanchorable findings in the private report. Never post a summary comment or review body. With no findings, post nothing. Reply to reviewers in their existing threads.
 - **Defer Linear task creation** until explicitly asked. Design work comes first.
 
-These are defaults, not hard rules. A review may justify 10 edits in one loop if the doc is early; adjust and say why.
+Adjust the number of edits and review passes to the maturity of the work. An early design doc may justify 10 edits in one loop. Explain the reason for adjusting.
 
 ## Cross-task references
 

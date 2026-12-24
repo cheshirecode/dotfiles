@@ -74,8 +74,8 @@ them. Prepare cleanup notes only; never tear down an open PR's resources.
 
 ## Boundaries
 
-Do not rewrite PR titles/bodies for stylistic consistency or treat a body edit
-as a reply to a reviewer. Keep reviewer-facing text technically precise and
+Do not rewrite PR titles/bodies for stylistic consistency. Reply to reviewers
+in their existing threads. Keep reviewer-facing text technically precise and
 free of internal Worklog/skill/process details. Posting messages requires
 authorization already given in the conversation or obtained before posting.
 
