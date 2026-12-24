@@ -2867,3 +2867,135 @@ func TestADR0014_BoundLifecycles(t *testing.T) {
 		}
 	})
 }
+
+func TestWave2_CLIWiring(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("DEFAULT_HARNESS=opencode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("send uses Deliver gate and refuses blocked/non-fleet/secrets with exit 3", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["tBlocked"] = `{"address":"tBlocked","name":"fl1-coder-1","state":"blocked","labels":{"fleet":"1"}}`
+		mock.getByID["tShell"] = `{"address":"tShell","name":"sh","state":"live","labels":{}}`
+		mock.getByID["tOK"] = `{"address":"tOK","name":"fl1-coder-2","state":"idle","labels":{"fleet":"1"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true})
+
+		if rc := Run(context.Background(), []string{"send", "tBlocked", "hi"}, deps); rc != 3 {
+			t.Fatalf("blocked rc=%d want 3 (stderr=%q)", rc, stderr.String())
+		}
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"send", "tShell", "hi"}, deps); rc != 3 {
+			t.Fatalf("non-fleet rc=%d want 3 (stderr=%q)", rc, stderr.String())
+		}
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"send", "tOK", "echo $API_KEY"}, deps); rc != 3 {
+			t.Fatalf("secret rc=%d want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if rc := Run(context.Background(), []string{"send", "tOK", "hello"}, deps); rc != 0 {
+			t.Fatalf("ok send rc=%d want 0 (stderr=%q)", rc, stderr.String())
+		}
+	})
+
+	t.Run("mail send supports kind/options/re/by and inbox --text uses FormatText", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		env := map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     stateHome,
+			"XDG_RUNTIME_DIR":    t.TempDir(),
+		}
+		depsBad, _, stderrBad := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-a", "hi", "--kind", "bogus"}, depsBad); rc != 2 {
+			t.Fatalf("invalid kind rc=%d want 2 (stderr=%q)", rc, stderrBad.String())
+		}
+		depsSec, _, _ := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-a", "use $GITHUB_TOKEN"}, depsSec); rc != 3 {
+			t.Fatalf("secret mail rc=%d want 3", rc)
+		}
+		depsSend, _, stderrSend := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-a", "choose one", "--from", "orch", "--kind", "ask", "--options", "yes,no", "--re", "m-0", "--by", "t1"}, depsSend); rc != 0 {
+			t.Fatalf("mail send rc=%d stderr=%q", rc, stderrSend.String())
+		}
+		depsInbox, outInbox, stderrInbox := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"mail", "inbox", "--lineage", "lin-a", "--text"}, depsInbox); rc != 0 {
+			t.Fatalf("mail inbox --text rc=%d stderr=%q", rc, stderrInbox.String())
+		}
+		got := outInbox.String()
+		for _, want := range []string{"<fleet-mail", "kind=ask", "options=yes,no", "by=t1", ">choose one</fleet-mail>"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("mail inbox --text missing %q in %q", want, got)
+			}
+		}
+	})
+
+	t.Run("sweep --dry-run --worklog-dir --json reports findings", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		wlDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(wlDir, "big.md"), []byte(strings.Repeat("x", 17000)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"sweep", "--dry-run", "--worklog-dir", wlDir, "--json"}, deps); rc != 0 {
+			t.Fatalf("sweep rc=%d stderr=%q", rc, stderr.String())
+		}
+		if !strings.Contains(out.String(), `"dry_run": true`) || !strings.Contains(out.String(), `"worklog_over_cap": 1`) {
+			t.Fatalf("unexpected sweep output: %s", out.String())
+		}
+	})
+
+	t.Run("cycle --clear clears storm waiver", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		stormPath := filepath.Join(stateHome, "herdr-fleet", "storm.json")
+		g := station.NewStormGuard(station.StormGuardOptions{StatePath: stormPath, Limit: 2})
+		g.Record("lin-storm", time.Now())
+		g.Record("lin-storm", time.Now())
+		if !g.Stopped("lin-storm") {
+			t.Fatal("expected lin-storm latched stopped")
+		}
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"cycle", "--clear", "lin-storm"}, deps); rc != 0 {
+			t.Fatalf("cycle --clear rc=%d stderr=%q", rc, stderr.String())
+		}
+		if !strings.Contains(out.String(), "lin-storm") {
+			t.Fatalf("unexpected out: %s", out.String())
+		}
+		g2 := station.NewStormGuard(station.StormGuardOptions{StatePath: stormPath, Limit: 2})
+		if g2.Stopped("lin-storm") {
+			t.Fatal("expected storm latch cleared")
+		}
+	})
+
+	t.Run("hook pre-tool fails open on oversized stdin", func(t *testing.T) {
+		t.Parallel()
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{"FLEET_LANE": "fleet-orchestrator"}, map[string]bool{"hc": true})
+		deps.Stdin = strings.NewReader(strings.Repeat("a", (1<<20)+10))
+		if rc := Run(context.Background(), []string{"hook", "pre-tool", "--harness", "claude"}, deps); rc != 0 {
+			t.Fatalf("rc=%d want 0 (fail-open)", rc)
+		}
+		if strings.TrimSpace(out.String()) != "{}" || !strings.Contains(stderr.String(), "failing open") {
+			t.Fatalf("out=%q stderr=%q", out.String(), stderr.String())
+		}
+	})
+
+	t.Run("station serve arms StormGuard in storm.json", func(t *testing.T) {
+		t.Parallel()
+		src, err := os.ReadFile("cli.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), `StormGuard:`) || !strings.Contains(string(src), `filepath.Join(stateDir, "storm.json")`) {
+			t.Fatalf("expected cmdStationServe to arm ServerOptions.StormGuard with storm.json")
+		}
+	})
+}

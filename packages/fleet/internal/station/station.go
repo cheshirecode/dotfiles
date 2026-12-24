@@ -226,9 +226,14 @@ type BusyResponse struct {
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
 type SendMailRequest struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	Body string `json:"body"`
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+	Body    string   `json:"body"`
+	Kind    string   `json:"kind,omitempty"`
+	Options []string `json:"options,omitempty"`
+	ReplyTo string   `json:"reply_to,omitempty"`
+	By      string   `json:"by,omitempty"`
+	BodyRef string   `json:"body_ref,omitempty"`
 }
 
 // SendMailResponse is returned by POST /mail/send.
@@ -1361,11 +1366,21 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	msg, err := mail.Append(s.stateDir, lineageID, mail.Message{
-		From: strings.TrimSpace(req.From),
-		To:   lineageID,
-		Body: req.Body,
-	})
+	candidate := mail.Message{
+		From:    strings.TrimSpace(req.From),
+		To:      lineageID,
+		Body:    req.Body,
+		Kind:    strings.TrimSpace(req.Kind),
+		Options: req.Options,
+		ReplyTo: strings.TrimSpace(req.ReplyTo),
+		By:      strings.TrimSpace(req.By),
+		BodyRef: strings.TrimSpace(req.BodyRef),
+	}
+	if err := mail.Validate(candidate); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	msg, err := mail.Append(s.stateDir, lineageID, candidate)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

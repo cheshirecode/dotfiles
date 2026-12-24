@@ -29,6 +29,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/merge"
 	"github.com/cheshirecode/fleet/internal/station"
+	"github.com/cheshirecode/fleet/internal/sweep"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
@@ -198,6 +199,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdMerge(ctx, args[1:], deps)
 	case "layout":
 		return cmdLayout(ctx, args[1:], deps)
+	case "sweep":
+		return cmdSweep(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -230,12 +233,14 @@ func printUsage(w io.Writer) {
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
   station serve|start|stop|status [--json]
                                  Manage the dumb Unix-socket mail & discovery daemon
-  mail send <to> <msg...> [--from ID] [--json]
+  mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
                                  Send durable async mail to a lineage/name/address
-  mail inbox [--lineage ID] [--unread] [--json]
+  mail inbox [--lineage ID] [--unread] [--text] [--json]
                                  Read durable mailbox messages
   mail ack <id> [--lineage ID] [--json]
                                  Acknowledge a mailbox message
+  sweep [--dry-run] [--worklog-dir DIR] [--json]
+                                 Audit and safely trim bridge notes, worklog, and state store
   who [--all] [--lifecycle MODE] [--json]
                                  List peers scoped to caller's subtree (or --all)
   discover [query] [--role NAME] [--lifecycle MODE] [--json]
@@ -285,6 +290,8 @@ cycle options:
   --self                Target $HC_TERMINAL_ID (spawn-first, keeps old alive)
   --keep-old            Spawn replacement without killing the old terminal
   --force               Respawn even when telemetry does not require cycling
+  --cascade             Allow terminating dependent children on cycle
+  --clear TARGET        Clear storm-guard stop latch waiver for a lineage/target
   --dry-run             Print planned respawn without touching terminals or state
   --brief FILE          Include structured brief in stateless handoff
   --worklog-context F   Hydrate brief from a worklog-context/v1 JSON file
@@ -584,8 +591,14 @@ func cmdHook(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 
-	raw, err := io.ReadAll(deps.Stdin)
+	raw, err := hooks.ReadWithDeadline(deps.Stdin, harness)
 	if err != nil {
+		if errors.Is(err, hooks.ErrHookTimeout) || errors.Is(err, hooks.ErrStdinTooLarge) {
+			// ADR-0017: fail open with a context notice instead of hanging the agent.
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: %v (failing open)\n", err)
+			_, _ = fmt.Fprintln(deps.Stdout, hooks.FormatOutput(harness, hooks.Decision{Decision: hooks.DecisionAllow}))
+			return 0
+		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: read stdin: %v\n", err)
 		return 1
 	}
@@ -1286,11 +1299,29 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: send: usage: fleet send NAME MSG...")
 		return 2
 	}
-	if err := deps.Client.Send(ctx, args[0], strings.Join(args[1:], " ")); err != nil {
+	target := args[0]
+	msg := strings.Join(args[1:], " ")
+	if findings := hooks.CheckSecrets(msg); len(findings) > 0 {
+		printSecretRefusal(deps.Stderr, "send", findings)
+		return 3
+	}
+	if _, err := deps.Client.Deliver(ctx, target, msg, hc.DeliverOptions{}); err != nil {
+		if errors.Is(err, hc.ErrTargetBlocked) || errors.Is(err, hc.ErrNotAnAgent) {
+			_, _ = fmt.Fprintf(deps.Stderr, "send: refused: %v\n", err)
+			return 3
+		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func printSecretRefusal(w io.Writer, cmd string, findings []hooks.SecretFinding) {
+	parts := make([]string, 0, len(findings))
+	for _, f := range findings {
+		parts = append(parts, f.Detail)
+	}
+	_, _ = fmt.Fprintf(w, "%s: refused: possible secret exposure: %s\n", cmd, strings.Join(parts, "; "))
 }
 
 func cmdAwait(ctx context.Context, args []string, deps Deps) int {
@@ -1785,6 +1816,33 @@ func nameCollides(name string, terms []hc.Terminal) bool {
 }
 
 func cmdCycle(ctx context.Context, args []string, deps Deps) int {
+	// ADR-0016: --clear TARGET clears a storm-guard stop latch waiver.
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--clear" {
+			v, _, err := needValue(args, i, "--clear")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
+				return 2
+			}
+			stormPath := filepath.Join(config.StateDir(deps.Getenv), "storm.json")
+			g := station.NewStormGuard(station.StormGuardOptions{StatePath: stormPath})
+			g.ClearStorm(v)
+			_, _ = fmt.Fprintf(deps.Stdout, "storm waiver cleared for %s\n", v)
+			return 0
+		}
+		if strings.HasPrefix(args[i], "--clear=") {
+			target := strings.TrimPrefix(args[i], "--clear=")
+			if strings.TrimSpace(target) == "" {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: cycle: --clear requires a non-empty target")
+				return 2
+			}
+			stormPath := filepath.Join(config.StateDir(deps.Getenv), "storm.json")
+			g := station.NewStormGuard(station.StormGuardOptions{StatePath: stormPath})
+			g.ClearStorm(target)
+			_, _ = fmt.Fprintf(deps.Stdout, "storm waiver cleared for %s\n", target)
+			return 0
+		}
+	}
 	opts, err := parseCycleArgs(args)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
@@ -2417,7 +2475,12 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintln(deps.Stderr, "report: no parent terminal to receive it — write findings to a file instead")
 		return 3
 	}
-	if err := deps.Client.Send(ctx, target, strings.Join(args, " ")); err != nil {
+	msgBody := strings.Join(args, " ")
+	if findings := hooks.CheckSecrets(msgBody); len(findings) > 0 {
+		printSecretRefusal(deps.Stderr, "report", findings)
+		return 3
+	}
+	if err := deps.Client.Send(ctx, target, msgBody); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 1
 	}
@@ -2647,6 +2710,9 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 				BudgetInterval: cfg.RespawnCheckInterval(),
 				Getenv:         deps.Getenv,
 				StateDir:       stateDir,
+				StormGuard: station.NewStormGuard(station.StormGuardOptions{
+					StatePath: filepath.Join(stateDir, "storm.json"),
+				}),
 			},
 		})
 		if err := srv.Serve(srvCtx); err != nil {
@@ -2815,6 +2881,10 @@ func resolveCallerLineage(ctx context.Context, deps Deps) string {
 
 func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	from := ""
+	kind := ""
+	var options []string
+	replyTo := ""
+	by := ""
 	jsonOut := false
 	pos := []string{}
 	for i := 0; i < len(args); i++ {
@@ -2829,6 +2899,43 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			from, i = v, next
 		case strings.HasPrefix(arg, "--from="):
 			from = strings.TrimPrefix(arg, "--from=")
+		case arg == "--kind":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			kind, i = v, next
+		case strings.HasPrefix(arg, "--kind="):
+			kind = strings.TrimPrefix(arg, "--kind=")
+		case arg == "--options":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			options = splitCSV(v)
+			i = next
+		case strings.HasPrefix(arg, "--options="):
+			options = splitCSV(strings.TrimPrefix(arg, "--options="))
+		case arg == "--re":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			replyTo, i = v, next
+		case strings.HasPrefix(arg, "--re="):
+			replyTo = strings.TrimPrefix(arg, "--re=")
+		case arg == "--by":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			by, i = v, next
+		case strings.HasPrefix(arg, "--by="):
+			by = strings.TrimPrefix(arg, "--by=")
 		case arg == "--json":
 			jsonOut = true
 		case strings.HasPrefix(arg, "-"):
@@ -2839,20 +2946,41 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if len(pos) < 2 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail send: usage: fleet mail send <to> <msg...> [--from ID] [--json]")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail send: usage: fleet mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]")
 		return 2
 	}
 	to := pos[0]
 	body := strings.Join(pos[1:], " ")
+	if findings := hooks.CheckSecrets(body); len(findings) > 0 {
+		printSecretRefusal(deps.Stderr, "mail send", findings)
+		return 3
+	}
 	if from == "" {
 		from = resolveCallerLineage(ctx, deps)
+	}
+	candidate := mail.Message{
+		From:    from,
+		To:      to,
+		Body:    body,
+		Kind:    kind,
+		Options: options,
+		ReplyTo: replyTo,
+		By:      by,
+	}
+	if err := mail.Validate(candidate); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+		return 2
 	}
 
 	client := station.NewClient(station.SocketPath(deps.Getenv))
 	resp, err := client.SendMail(ctx, station.SendMailRequest{
-		From: from,
-		To:   to,
-		Body: body,
+		From:    from,
+		To:      to,
+		Body:    body,
+		Kind:    kind,
+		Options: options,
+		ReplyTo: replyTo,
+		By:      by,
 	})
 	if err != nil {
 		if !errors.Is(err, station.ErrUnavailable) {
@@ -2872,11 +3000,8 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", sanErr)
 			return 1
 		}
-		msg, appendErr := mail.Append(stateDir, cleanID, mail.Message{
-			From: from,
-			To:   cleanID,
-			Body: body,
-		})
+		candidate.To = cleanID
+		msg, appendErr := mail.Append(stateDir, cleanID, candidate)
 		if appendErr != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", appendErr)
 			return 1
@@ -2899,9 +3024,22 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, strings.TrimSpace(p))
+	}
+	return out
+}
+
 func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 	lineageID := ""
 	unreadOnly := false
+	textOut := false
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -2917,6 +3055,8 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			lineageID = strings.TrimPrefix(arg, "--lineage=")
 		case arg == "--unread":
 			unreadOnly = true
+		case arg == "--text":
+			textOut = true
 		case arg == "--json":
 			jsonOut = true
 		default:
@@ -2932,6 +3072,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 
+	stateDir := config.StateDir(deps.Getenv)
 	client := station.NewClient(station.SocketPath(deps.Getenv))
 	resp, err := client.Inbox(ctx, lineageID, unreadOnly)
 	if err != nil {
@@ -2939,7 +3080,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", err)
 			return 1
 		}
-		msgs, directErr := mail.Inbox(config.StateDir(deps.Getenv), lineageID, unreadOnly)
+		msgs, directErr := mail.Inbox(stateDir, lineageID, unreadOnly)
 		if directErr != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", directErr)
 			return 1
@@ -2954,6 +3095,16 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		enc := json.NewEncoder(deps.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(resp)
+		return 0
+	}
+	if textOut {
+		if len(resp.Messages) == 0 {
+			return 0
+		}
+		rendered := mail.FormatText(resp.Messages, func(ref string) (string, error) {
+			return mail.LoadBody(stateDir, ref)
+		})
+		_, _ = io.WriteString(deps.Stdout, rendered)
 		return 0
 	}
 	if len(resp.Messages) == 0 {
@@ -2971,6 +3122,95 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.ID, state, dashOr(m.From), m.Body)
 	}
 	_ = tw.Flush()
+	return 0
+}
+
+func cmdSweep(ctx context.Context, args []string, deps Deps) int {
+	dryRun := false
+	worklogDir := strings.TrimSpace(deps.Getenv("WORKLOG_DIR"))
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--worklog-dir":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: sweep: %v\n", err)
+				return 2
+			}
+			worklogDir, i = v, next
+		case strings.HasPrefix(arg, "--worklog-dir="):
+			worklogDir = strings.TrimPrefix(arg, "--worklog-dir=")
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h", arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet sweep [--dry-run] [--worklog-dir DIR] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: sweep: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	stateDir := config.StateDir(deps.Getenv)
+	if worklogDir == "" {
+		if cwd, err := deps.Getwd(); err == nil && cwd != "" {
+			if isDir(filepath.Join(cwd, "_worklog")) {
+				worklogDir = filepath.Join(cwd, "_worklog")
+			}
+		}
+	}
+	liveLineages := map[string]bool{}
+	if deps.Client != nil {
+		if terms, err := deps.Client.List(ctx, false); err == nil {
+			for _, t := range terms {
+				if lin := t.Labels["fleet.lineage"]; lin != "" {
+					liveLineages[lin] = true
+				}
+			}
+		}
+	}
+	rep, err := sweep.Run(sweep.Options{
+		DryRun:       dryRun,
+		BridgeDir:    filepath.Join(stateDir, "bridge"),
+		WorklogDir:   worklogDir,
+		StateDir:     stateDir,
+		LiveLineages: liveLineages,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: sweep: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		return 0
+	}
+	_, _ = fmt.Fprintf(
+		deps.Stdout,
+		"sweep: dry_run=%v notes=%d over_cap=%d trimmed=%d (%dB) stale=%d worklog_over_cap=%d store_areas=%d\n",
+		rep.DryRun,
+		len(rep.Notes),
+		rep.NotesOverCap,
+		rep.TrimmedNotes,
+		rep.TrimmedBytes,
+		rep.StaleCandidates,
+		rep.WorklogOverCap,
+		len(rep.Store),
+	)
+	for _, n := range rep.Notes {
+		if n.OverCap || n.StaleCandidate || n.Trimmed || len(n.Refusals) > 0 {
+			_, _ = fmt.Fprintf(deps.Stdout, "  note %s: %dB over_cap=%v trimmed=%v stale=%v eligible=%d\n", n.Path, n.Bytes, n.OverCap, n.Trimmed, n.StaleCandidate, n.EligibleSections)
+		}
+	}
+	for _, wl := range rep.Worklog {
+		if wl.OverCap {
+			_, _ = fmt.Fprintf(deps.Stdout, "  worklog %s: %dB (~%d tok) over_cap\n", wl.Path, wl.Bytes, wl.Tokens)
+		}
+	}
 	return 0
 }
 
