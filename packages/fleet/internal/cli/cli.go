@@ -141,6 +141,10 @@ func (d *Deps) fillDefaults() {
 // Run executes the fleet CLI and returns a process exit code.
 func Run(ctx context.Context, args []string, deps Deps) int {
 	deps.fillDefaults()
+	// Best-effort deterministic binding for agy telemetry probes.
+	if addr, convID := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID")), strings.TrimSpace(deps.Getenv("ANTIGRAVITY_CONVERSATION_ID")); addr != "" && convID != "" {
+		_ = telemetry.RecordAgyConversation(config.StateDir(deps.Getenv), addr, convID)
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printUsage(deps.Stdout)
 		return 0

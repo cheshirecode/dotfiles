@@ -396,3 +396,81 @@ func TestResolveAgyConversationID(t *testing.T) {
 		t.Fatalf("ProbeTerminal(agy) = %+v, want ok/165000/needs_cycle=true", res)
 	}
 }
+
+func TestAgyConversationBinding_RecordReadAndResolve(t *testing.T) {
+	t.Parallel()
+	stateHome := t.TempDir()
+	stateDir := filepath.Join(stateHome, "herdr-fleet")
+
+	// Empty inputs are no-ops.
+	if err := RecordAgyConversation("", "t20", "conv-1"); err != nil {
+		t.Fatalf("empty stateDir error: %v", err)
+	}
+	if err := RecordAgyConversation(stateDir, "", "conv-1"); err != nil {
+		t.Fatalf("empty addr error: %v", err)
+	}
+	if err := RecordAgyConversation(stateDir, "t20", "   "); err != nil {
+		t.Fatalf("empty convID error: %v", err)
+	}
+
+	// Unsafe addr values are rejected.
+	for _, bad := range []string{"../t1", "a/b", `a\b`, "t..1"} {
+		if got := ConvBindingPath(stateDir, bad); got != "" {
+			t.Fatalf("ConvBindingPath(%q) = %q, want empty", bad, got)
+		}
+		if err := RecordAgyConversation(stateDir, bad, "conv-1"); err != nil {
+			t.Fatalf("RecordAgyConversation(%q) error: %v", bad, err)
+		}
+	}
+
+	// Round-trip write and read.
+	if err := RecordAgyConversation(stateDir, "t20", "  conv-abc-123  "); err != nil {
+		t.Fatalf("RecordAgyConversation error: %v", err)
+	}
+	if got := ReadAgyConversation(stateDir, "t20"); got != "conv-abc-123" {
+		t.Fatalf("ReadAgyConversation = %q, want conv-abc-123", got)
+	}
+	path := ConvBindingPath(stateDir, "t20")
+	info1, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info1.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 0600", info1.Mode().Perm())
+	}
+
+	// Idempotent rewrite does not replace the file.
+	if err := RecordAgyConversation(stateDir, "t20", "conv-abc-123"); err != nil {
+		t.Fatalf("idempotent RecordAgyConversation error: %v", err)
+	}
+	info2, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info1, info2) {
+		t.Fatalf("expected idempotent skip to keep the same file")
+	}
+
+	// ResolveAgyConversationID uses persisted binding for a remote terminal
+	// even when HC_TERMINAL_ID differs and CreatedMS has no transcript match.
+	getenv := func(k string) string {
+		switch k {
+		case "XDG_STATE_HOME":
+			return stateHome
+		case "HC_TERMINAL_ID":
+			return "t99"
+		case "ANTIGRAVITY_CONVERSATION_ID":
+			return "other-conv"
+		case "HOME":
+			return t.TempDir()
+		}
+		return ""
+	}
+	got := ResolveAgyConversationID(hc.Terminal{
+		Address:   "t20",
+		CreatedMS: 123456,
+	}, getenv)
+	if got != "conv-abc-123" {
+		t.Fatalf("ResolveAgyConversationID(remote) = %q, want conv-abc-123", got)
+	}
+}

@@ -3277,3 +3277,24 @@ func TestCmdRun(t *testing.T) {
 		}
 	})
 }
+
+func TestRun_RecordsAgyConversationBinding(t *testing.T) {
+	t.Parallel()
+	stateHome := t.TempDir()
+	deps, _, _ := testDeps(newMockHC(), map[string]string{
+		"HC_TERMINAL_ID":                "t20",
+		"ANTIGRAVITY_CONVERSATION_ID":   "conv-uuid-999",
+		"XDG_STATE_HOME":                stateHome,
+	}, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"--help"}, deps); rc != 0 {
+		t.Fatalf("rc=%d, want 0", rc)
+	}
+	bindingPath := filepath.Join(stateHome, "herdr-fleet", "conv", "t20")
+	data, err := os.ReadFile(bindingPath)
+	if err != nil {
+		t.Fatalf("expected binding file %s: %v", bindingPath, err)
+	}
+	if strings.TrimSpace(string(data)) != "conv-uuid-999" {
+		t.Fatalf("binding = %q, want conv-uuid-999", string(data))
+	}
+}

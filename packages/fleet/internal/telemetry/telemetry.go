@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/agent"
+	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 )
 
@@ -301,11 +302,88 @@ func ParseAgyTranscript(jsonlPath, convID string, threshold int) Result {
 	return res
 }
 
+// ConvBindingPath returns <stateDir>/conv/<addr> after rejecting empty or
+// unsafe addr values (containing "/", "\", or ".."). Returns "" if invalid.
+func ConvBindingPath(stateDir, addr string) string {
+	dir := strings.TrimSpace(stateDir)
+	a := strings.TrimSpace(addr)
+	if dir == "" || a == "" {
+		return ""
+	}
+	if strings.Contains(a, "/") || strings.Contains(a, `\`) || strings.Contains(a, "..") {
+		return ""
+	}
+	return filepath.Join(dir, "conv", a)
+}
+
+// RecordAgyConversation atomically persists the mapping addr -> convID under
+// <stateDir>/conv/<addr>. It is a no-op when inputs are empty/unsafe or when
+// the existing file already matches trimmed convID.
+func RecordAgyConversation(stateDir, addr, convID string) error {
+	id := strings.TrimSpace(convID)
+	if id == "" {
+		return nil
+	}
+	path := ConvBindingPath(stateDir, addr)
+	if path == "" {
+		return nil
+	}
+	if existing, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(existing)) == id {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("telemetry: mkdir %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".conv-*.tmp")
+	if err != nil {
+		return fmt.Errorf("telemetry: temp file in %s: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(id + "\n"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("telemetry: write conv binding: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("telemetry: chmod conv binding: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("telemetry: close conv binding: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("telemetry: rename conv binding: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// ReadAgyConversation reads and trims <stateDir>/conv/<addr>, returning "" on
+// missing file or error.
+func ReadAgyConversation(stateDir, addr string) string {
+	path := ConvBindingPath(stateDir, addr)
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // ResolveAgyConversationID resolves the agy conversation UUID for term using:
 //  1. term.Labels["fleet.conversation"]
 //  2. term.Foreground.Argv (--resume, --conversation, -r, separate or =value)
 //  3. getenv("ANTIGRAVITY_CONVERSATION_ID") when term.Address == getenv("HC_TERMINAL_ID")
-//  4. Single unambiguous created_at match in brain/*/.system_generated/logs/transcript.jsonl
+//  4. Persisted binding ReadAgyConversation(config.StateDir(getenv), term.Address)
+//  5. Single unambiguous created_at match in brain/*/.system_generated/logs/transcript.jsonl
 //     within [-5s, +60s] of term.CreatedMS.
 func ResolveAgyConversationID(term hc.Terminal, getenv func(string) string) string {
 	if getenv == nil {
@@ -321,6 +399,11 @@ func ResolveAgyConversationID(term hc.Terminal, getenv func(string) string) stri
 	}
 	if term.Address != "" && term.Address == strings.TrimSpace(getenv("HC_TERMINAL_ID")) {
 		if id := strings.TrimSpace(getenv("ANTIGRAVITY_CONVERSATION_ID")); id != "" {
+			return id
+		}
+	}
+	if term.Address != "" {
+		if id := ReadAgyConversation(config.StateDir(getenv), term.Address); id != "" {
 			return id
 		}
 	}
