@@ -244,7 +244,7 @@ func TestNew_AtomicLabelsBriefAliasAndFallbacks(t *testing.T) {
 	t.Run("status-silent fallback sends exactly once", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
-		mock.getByID["t9"] = `{"address":"t9","state":"live","first_message":{"sent":false}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":false}}`
 		deps, out, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg, "HERDR_FLEET_SETTLE": "2"}, map[string]bool{"hc": true})
 		rc := Run(context.Background(), []string{"new", "--json", "--", "silent task"}, deps)
 		if rc != 0 || !strings.Contains(out.String(), `"task_sent":"fallback"`) {

@@ -3,6 +3,9 @@ package hc
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +210,97 @@ func TestDeliver_BaselineTurnMath(t *testing.T) {
 		if res.BaselineTurn != tc.want {
 			t.Fatalf("Deliver(state=%q, turn=%d) BaselineTurn = %d, want %d", tc.state, tc.turn, res.BaselineTurn, tc.want)
 		}
+	}
+}
+
+func TestDeliver_RealShapeHCGet(t *testing.T) {
+	t.Parallel()
+	t.Run("blocked", func(t *testing.T) {
+		t.Parallel()
+		fr := &fakeRunner{
+			reply: func(args []string) ([]byte, []byte, int, error) {
+				if args[0] == "get" {
+					return []byte(`{"address":"t1","name":"fl1-coder-1","state":"live","status":{"app":"antigravity","state":"blocked"},"labels":{"fleet":"1"},"turn":4}`), nil, 0, nil
+				}
+				return nil, []byte("sent"), 0, nil
+			},
+		}
+		res, err := New(fr).Deliver(context.Background(), "t1", "hello", DeliverOptions{RetryDelay: time.Millisecond})
+		if !errors.Is(err, ErrTargetBlocked) {
+			t.Fatalf("Deliver() err = %v, want ErrTargetBlocked", err)
+		}
+		if res.BaselineTurn != 4 {
+			t.Fatalf("Deliver(blocked) BaselineTurn = %d, want 4", res.BaselineTurn)
+		}
+		for _, call := range fr.calls {
+			if call.args[0] == "send" {
+				t.Fatalf("send must not be called for a blocked target, got %v", call.args)
+			}
+		}
+	})
+
+	cases := []struct {
+		name  string
+		state string
+		turn  int
+		want  int
+	}{
+		{"done", "done", 7, 7},
+		{"idle", "idle", 7, 7},
+		{"working", "working", 7, 8},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fr := &fakeRunner{
+				reply: func(args []string) ([]byte, []byte, int, error) {
+					if args[0] == "get" {
+						return []byte(`{"address":"t1","name":"fl1-coder-1","state":"live","status":{"state":"` + tc.state + `"},"labels":{"fleet":"1"},"turn":` + itoa(tc.turn) + `}`), nil, 0, nil
+					}
+					return nil, nil, 0, nil
+				},
+			}
+			res, err := New(fr).Deliver(context.Background(), "t1", "hello", DeliverOptions{RetryDelay: time.Millisecond})
+			if err != nil {
+				t.Fatalf("Deliver(status.state=%q) unexpected error: %v", tc.state, err)
+			}
+			if res.BaselineTurn != tc.want {
+				t.Fatalf("Deliver(status.state=%q, turn=%d) BaselineTurn = %d, want %d", tc.state, tc.turn, res.BaselineTurn, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoRawHCSendOutsideDeliver(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..")
+	var hits []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel := filepath.ToSlash(path)
+		if rel == "../hc/deliver.go" || rel == "../hc/client.go" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, ".Send(") {
+				hits = append(hits, rel+":"+itoa(i+1)+": "+strings.TrimSpace(line))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(hits) > 0 {
+		t.Fatalf("found raw .Send( calls outside internal/hc/deliver.go (route through Deliver):\n%s", strings.Join(hits, "\n"))
 	}
 }

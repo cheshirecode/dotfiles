@@ -71,7 +71,7 @@ func (c *Client) Deliver(ctx context.Context, addr, text string, opts DeliverOpt
 	}
 
 	res := DeliverResult{BaselineTurn: baselineTurn(term)}
-	if term.State == "blocked" {
+	if effectiveAgentState(term) == "blocked" {
 		return res, fmt.Errorf("hc deliver %s: %w", addr, ErrTargetBlocked)
 	}
 	if term.Labels["fleet"] != "1" && !opts.AllowNonFleet {
@@ -105,10 +105,25 @@ func (c *Client) Deliver(ctx context.Context, addr, text string, opts DeliverOpt
 	return res, lastErr
 }
 
+// effectiveAgentState extracts the agent lifecycle state from an hc Terminal.
+// Real `hc get --json` puts "live"/"exited" in term.State and the agent status
+// ("idle", "done", "blocked", "working", "error") in term.Status.State.
+func effectiveAgentState(term Terminal) string {
+	if term.Status != nil {
+		if s := strings.ToLower(strings.TrimSpace(term.Status.State)); s != "" {
+			return s
+		}
+	}
+	if s := strings.ToLower(strings.TrimSpace(term.State)); s != "" && s != "live" && s != "exited" {
+		return s
+	}
+	return ""
+}
+
 // baselineTurn implements the ADR-0015 turn math: settled states (idle, done,
 // blocked, error) report completed turns; anything else has a turn in flight.
 func baselineTurn(term Terminal) int {
-	switch term.State {
+	switch effectiveAgentState(term) {
 	case "idle", "done", "blocked", "error":
 		return term.Turn
 	default:

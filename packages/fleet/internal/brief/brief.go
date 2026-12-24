@@ -3,10 +3,17 @@ package brief
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
+
+// MaxBriefBytes is the maximum allowed size for a task brief file.
+const MaxBriefBytes = 64 * 1024
+
+// ErrBadBrief indicates a brief file failed validation (e.g., exceeds MaxBriefBytes).
+var ErrBadBrief = errors.New("bad_brief")
 
 // Brief represents a task brief read from a file.
 type Brief struct {
@@ -18,6 +25,13 @@ type Brief struct {
 // Load reads path, validates it is non-empty, and extracts recognized headings
 // (Goal, Done when, Report to, Limits) while retaining the full raw text.
 func Load(path string) (Brief, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Brief{}, fmt.Errorf("read brief %s: %w", path, err)
+	}
+	if info.Size() > MaxBriefBytes {
+		return Brief{}, fmt.Errorf("%w: brief %s exceeds %d bytes (%d)", ErrBadBrief, path, MaxBriefBytes, info.Size())
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Brief{}, fmt.Errorf("read brief %s: %w", path, err)

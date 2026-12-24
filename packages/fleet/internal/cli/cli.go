@@ -1200,7 +1200,7 @@ func settleAndDeliver(ctx context.Context, addr, harness string, cfg *config.Con
 		}
 	}
 
-	if err := deps.Client.Send(ctx, addr, taskFull); err != nil {
+	if _, err := deps.Client.Deliver(ctx, addr, taskFull, hc.DeliverOptions{}); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: fallback send to %s failed: %v\n", addr, err)
 		return "", false
 	}
@@ -2730,7 +2730,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		printSecretRefusal(deps.Stderr, "report", findings)
 		return 3
 	}
-	if err := deps.Client.Send(ctx, target, msgBody); err != nil {
+	if _, err := deps.Client.Deliver(ctx, target, msgBody, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 1
 	}

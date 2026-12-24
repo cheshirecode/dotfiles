@@ -1,6 +1,7 @@
 package brief
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,28 @@ func TestLoad_RejectsEmptyAndMissing(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(dir, "missing.md")); err == nil {
 		t.Fatal("expected error for missing brief")
+	}
+}
+
+func TestLoad_SizeCap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	exact := filepath.Join(dir, "exact.md")
+	if err := os.WriteFile(exact, []byte(strings.Repeat("a", MaxBriefBytes)), 0o600); err != nil {
+		t.Fatalf("write exact brief: %v", err)
+	}
+	if _, err := Load(exact); err != nil {
+		t.Fatalf("Load(exact %d bytes) unexpected error: %v", MaxBriefBytes, err)
+	}
+
+	over := filepath.Join(dir, "over.md")
+	if err := os.WriteFile(over, []byte(strings.Repeat("a", MaxBriefBytes+1)), 0o600); err != nil {
+		t.Fatalf("write oversize brief: %v", err)
+	}
+	_, err := Load(over)
+	if !errors.Is(err, ErrBadBrief) {
+		t.Fatalf("Load(over %d bytes) err = %v, want ErrBadBrief", MaxBriefBytes+1, err)
 	}
 }
 

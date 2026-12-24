@@ -1161,7 +1161,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 			if m.Delivered || m.Acked {
 				continue
 			}
-			if err := s.hc.Send(ctx, p.Address, FormatNotice(m)); err != nil {
+			if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
 				// Leave queued for the next flush tick.
 				continue
 			}
@@ -1391,7 +1391,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	if live && targetPeer.Address != "" {
 		targetAddr = targetPeer.Address
 		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil {
-			if err := s.hc.Send(r.Context(), targetPeer.Address, FormatNotice(msg)); err == nil {
+			if _, err := s.hc.Deliver(r.Context(), targetPeer.Address, FormatNotice(msg), hc.DeliverOptions{AllowNonFleet: true}); err == nil {
 				if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
 					msg.Delivered = true
 					delivered = true
