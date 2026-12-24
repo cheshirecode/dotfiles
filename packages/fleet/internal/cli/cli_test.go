@@ -2999,3 +2999,172 @@ func TestWave2_CLIWiring(t *testing.T) {
 		}
 	})
 }
+
+func TestTabNaming_NewCycleAndLayoutRename(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("DEFAULT_HARNESS=opencode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("cmdNew names orchestrator and worker tabs", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-o","name":"","root":{"id":"ro","type":"row","children":[{"id":"po","type":"block","content":{"terminal":"t1"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.runJSON = `{"address":"t1","name":"fl0-orchestrator-1","state":"live"}`
+		mock.getByID["t1"] = `{"address":"t1","name":"fl0-orchestrator-1","state":"live","first_message":{"sent":true}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true, "opencode": true})
+		if rc := Run(context.Background(), []string{"new", "--role", "orchestrator", "--space", "sp1", "--", "lead"}, deps); rc != 0 {
+			t.Fatalf("new orch rc=%d stderr=%q", rc, stderr.String())
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "coordinator #1" {
+			t.Fatalf("orch tab name = %v, want coordinator #1", tabs[0].(map[string]any)["name"])
+		}
+
+		storeW := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-w","name":"","root":{"id":"rw","type":"row","children":[{"id":"pw","type":"block","content":{"terminal":"t2"}}]}}]}]}`, 1)
+		mockW := newMockHC()
+		mockW.connectFn = storeW.handle
+		mockW.runJSON = `{"address":"t2","name":"fl1-coder-1","state":"live"}`
+		mockW.getByID["t2"] = `{"address":"t2","name":"fl1-coder-1","state":"live","first_message":{"sent":true}}`
+		depsW, _, stderrW := testDeps(mockW, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true, "opencode": true})
+		if rc := Run(context.Background(), []string{"new", "--role", "coder", "--space", "sp1", "--", "work"}, depsW); rc != 0 {
+			t.Fatalf("new coder rc=%d stderr=%q", rc, stderrW.String())
+		}
+		_ = json.Unmarshal(storeW.doc, &doc)
+		tabs = doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "coder-1 #1" {
+			t.Fatalf("worker tab name = %v, want coder-1 #1", tabs[0].(map[string]any)["name"])
+		}
+	})
+
+	t.Run("cmdCycle preserves custom tab name and increments counter", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-w","name":"backend-fix #2","root":{"id":"rw","type":"row","children":[{"id":"pw","type":"block","content":{"terminal":"t4"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.getByID["t4"] = `{"address":"t4","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-w","fleet.harness":"opencode","herdr.space":"sp1"}}`
+		mock.lsJSON = `{"terminals":[{"address":"t4","name":"fl1-coder-1","state":"live"}]}`
+		mock.runJSON = `{"address":"t5","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
+		mock.getByID["t5"] = `{"address":"t5","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true, "opencode": true})
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--force"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d stderr=%q", rc, stderr.String())
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "backend-fix #3" {
+			t.Fatalf("cycled tab name = %v, want backend-fix #3", tabs[0].(map[string]any)["name"])
+		}
+	})
+
+	t.Run("layout rename --addr --name and --all with/without --force", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[
+			{"id":"tab-o","name":"","root":{"id":"ro","type":"row","children":[{"id":"po","type":"block","content":{"terminal":"t1"}}]}},
+			{"id":"tab-w","name":"custom-worker","root":{"id":"rw","type":"row","children":[{"id":"pw","type":"block","content":{"terminal":"t2"}}]}}
+		]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.getByID["t1"] = `{"address":"t1","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"orchestrator","herdr.space":"sp1"}}`
+		mock.getByID["t2"] = `{"address":"t2","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"fl1-coder-1","herdr.space":"sp1"}}`
+		mock.lsJSON = `{"terminals":[
+			{"address":"t1","name":"fl0-orchestrator-1","state":"live"},
+			{"address":"t2","name":"fl1-coder-1","state":"live"}
+		]}`
+		env := map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}
+
+		// --all without --force fills empty name and preserves custom-worker.
+		depsAll, _, stderrAll := testDeps(mock, env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"layout", "rename", "--all", "--json"}, depsAll); rc != 0 {
+			t.Fatalf("layout rename --all rc=%d stderr=%q", rc, stderrAll.String())
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "coordinator #1" || tabs[1].(map[string]any)["name"] != "custom-worker" {
+			t.Fatalf("unexpected names after --all: %v, %v", tabs[0].(map[string]any)["name"], tabs[1].(map[string]any)["name"])
+		}
+
+		// --all --force overwrites custom-worker.
+		depsForce, _, stderrForce := testDeps(mock, env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"layout", "rename", "--all", "--force"}, depsForce); rc != 0 {
+			t.Fatalf("layout rename --all --force rc=%d stderr=%q", rc, stderrForce.String())
+		}
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs = doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[1].(map[string]any)["name"] != "coder-1 #1" {
+			t.Fatalf("expected forced name coder-1 #1, got %v", tabs[1].(map[string]any)["name"])
+		}
+
+		// --addr --name explicitly renames one tab.
+		depsOne, _, stderrOne := testDeps(mock, env, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"layout", "rename", "--addr", "t2", "--name", "api-refactor #7"}, depsOne); rc != 0 {
+			t.Fatalf("layout rename --addr rc=%d stderr=%q", rc, stderrOne.String())
+		}
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs = doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[1].(map[string]any)["name"] != "api-refactor #7" {
+			t.Fatalf("expected api-refactor #7, got %v", tabs[1].(map[string]any)["name"])
+		}
+	})
+
+	t.Run("cmdNew --tab-name sets initial tab name and cmdCycle appends #2", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-r","name":"","root":{"id":"rr","type":"row","children":[{"id":"pr","type":"block","content":{"terminal":"t10"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.runJSON = `{"address":"t10","name":"fl1-coder-1","state":"live"}`
+		mock.getByID["t10"] = `{"address":"t10","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"first_message":{"sent":true},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-r","fleet.harness":"opencode","herdr.space":"sp1"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true, "opencode": true})
+		if rc := Run(context.Background(), []string{"new", "--role", "coder", "--space", "sp1", "--tab-name", "research: auth", "--", "investigate"}, deps); rc != 0 {
+			t.Fatalf("new --tab-name rc=%d stderr=%q", rc, stderr.String())
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "research: auth" {
+			t.Fatalf("initial tab name = %v, want research: auth", tabs[0].(map[string]any)["name"])
+		}
+
+		mock.lsJSON = `{"terminals":[{"address":"t10","name":"fl1-coder-1","state":"live"}]}`
+		mock.runJSON = `{"address":"t11","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
+		mock.getByID["t11"] = `{"address":"t11","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
+		depsC, _, stderrC := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true, "opencode": true})
+		if rc := Run(context.Background(), []string{"cycle", "t10", "--force"}, depsC); rc != 0 {
+			t.Fatalf("cycle rc=%d stderr=%q", rc, stderrC.String())
+		}
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs = doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "research: auth #2" {
+			t.Fatalf("cycled tab name = %v, want research: auth #2", tabs[0].(map[string]any)["name"])
+		}
+	})
+
+	t.Run("layout rename works on non-LLM terminal without fleet or space labels", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp9","tabs":[{"id":"tab-sh","name":"","root":{"id":"rs","type":"row","children":[{"id":"ps","type":"block","content":{"terminal":"t99"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.getByID["t99"] = `{"address":"t99","name":"shell","state":"live","labels":{}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"layout", "rename", "--addr", "t99", "--name", "docker-setup"}, deps); rc != 0 {
+			t.Fatalf("layout rename non-LLM rc=%d stderr=%q", rc, stderr.String())
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "docker-setup" {
+			t.Fatalf("non-LLM tab name = %v, want docker-setup", tabs[0].(map[string]any)["name"])
+		}
+	})
+}

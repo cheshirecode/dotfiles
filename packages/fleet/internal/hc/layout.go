@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -117,20 +119,214 @@ func (c *Client) DocSet(ctx context.Context, name string, value json.RawMessage,
 	return res.Version, nil
 }
 
+var (
+	fleetNamePrefixRe = regexp.MustCompile(`^fl\d+-`)
+	fleetOrchPrefixRe = regexp.MustCompile(`^fl\d+-orchestrator`)
+	tabCounterRe      = regexp.MustCompile(`^(.*) #([1-9]\d*)$`)
+)
+
+// DefaultTabBaseName derives a human-readable Herdr tab base name for a fleet
+// session. Orchestrator lineages map to "coordinator" unless lineageID is a
+// non-empty custom name (not "orchestrator" and not starting with fl<d>-orchestrator).
+func DefaultTabBaseName(lineageID, shortLane, termName string) string {
+	lin := strings.TrimSpace(lineageID)
+	lane := strings.TrimSpace(shortLane)
+	term := strings.TrimSpace(termName)
+
+	if lin == "orchestrator" || (lane == "orchestrator" && (lin == "" || fleetOrchPrefixRe.MatchString(lin))) {
+		return "coordinator"
+	}
+	if lin != "" {
+		stripped := strings.TrimSpace(fleetNamePrefixRe.ReplaceAllString(lin, ""))
+		if stripped != "" {
+			return stripped
+		}
+		return lin
+	}
+	if term != "" {
+		stripped := strings.TrimSpace(fleetNamePrefixRe.ReplaceAllString(term, ""))
+		if stripped != "" {
+			return stripped
+		}
+		return term
+	}
+	if lane != "" {
+		return lane
+	}
+	return "session"
+}
+
+// SplitTabCounter splits a trailing " #<positive-int>" suffix from name.
+func SplitTabCounter(name string) (base string, counter int, hasCounter bool) {
+	trimmed := strings.TrimSpace(name)
+	m := tabCounterRe.FindStringSubmatch(trimmed)
+	if m == nil {
+		return trimmed, 0, false
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil || n < 1 {
+		return trimmed, 0, false
+	}
+	return strings.TrimSpace(m[1]), n, true
+}
+
+// FormatTabName formats a tab name as "<base> #<seq>", clamping seq < 1 to 1.
+func FormatTabName(base string, seq int) string {
+	if seq < 1 {
+		seq = 1
+	}
+	return fmt.Sprintf("%s #%d", strings.TrimSpace(base), seq)
+}
+
+// NextCycleTabName computes the next tab name during a respawn cycle,
+// preserving any custom user-assigned base name and incrementing its counter.
+func NextCycleTabName(existingName, fallbackBase string, cycleSeq int) string {
+	if strings.TrimSpace(existingName) != "" {
+		base, counter, hasCounter := SplitTabCounter(existingName)
+		if hasCounter {
+			return FormatTabName(base, counter+1)
+		}
+		next := cycleSeq
+		if next < 2 {
+			next = 2
+		}
+		return FormatTabName(base, next)
+	}
+	next := cycleSeq
+	if next < 2 {
+		next = 2
+	}
+	return FormatTabName(fallbackBase, next)
+}
+
+func applyTabName(tab map[string]any, nameFn func(existing string) string) bool {
+	if nameFn == nil {
+		return false
+	}
+	existing, _ := tab["name"].(string)
+	want := nameFn(existing)
+	if want == existing {
+		return false
+	}
+	tab["name"] = want
+	return true
+}
+
 // PinOrchestratorLeft pins newAddr to the left-most tab (tabs[0]) in spaceID
 // inside the herdr-app document, retrying up to 3 times on version conflict.
 func PinOrchestratorLeft(ctx context.Context, client *Client, spaceID, newAddr, oldAddr string) (bool, error) {
+	return PinOrchestratorLeftWithName(ctx, client, spaceID, newAddr, oldAddr, nil)
+}
+
+// PinOrchestratorLeftWithName pins newAddr to tabs[0] in spaceID and applies
+// nameFn (when non-nil) to the tab's name.
+func PinOrchestratorLeftWithName(ctx context.Context, client *Client, spaceID, newAddr, oldAddr string, nameFn func(existing string) string) (bool, error) {
 	return updateDocWithRetry(ctx, client, func(val []byte) ([]byte, bool, error) {
-		return PinTabLeft(val, spaceID, newAddr, oldAddr)
+		return pinTabLeftWithName(val, spaceID, newAddr, oldAddr, nameFn)
 	})
 }
 
 // ReplaceTabInPlace replaces oldAddr with newAddr inside oldAddr's exact
 // original tab index in spaceID, removing any duplicate adopt:tb:<newAddr> tab.
 func ReplaceTabInPlace(ctx context.Context, client *Client, spaceID, newAddr, oldAddr string) (bool, error) {
+	return ReplaceTabInPlaceWithName(ctx, client, spaceID, newAddr, oldAddr, nil)
+}
+
+// ReplaceTabInPlaceWithName replaces oldAddr with newAddr in place in spaceID
+// and applies nameFn (when non-nil) to the tab's name.
+func ReplaceTabInPlaceWithName(ctx context.Context, client *Client, spaceID, newAddr, oldAddr string, nameFn func(existing string) string) (bool, error) {
 	return updateDocWithRetry(ctx, client, func(val []byte) ([]byte, bool, error) {
-		return ReplaceTab(val, spaceID, newAddr, oldAddr)
+		return replaceTabWithName(val, spaceID, newAddr, oldAddr, nameFn)
 	})
+}
+
+// SetTabName updates addr's tab name in place (without reordering) in spaceID,
+// retrying up to 3 times on version conflict.
+func SetTabName(ctx context.Context, client *Client, spaceID, addr string, nameFn func(existing string) string) (bool, error) {
+	return updateDocWithRetry(ctx, client, func(val []byte) ([]byte, bool, error) {
+		return SetTabNameDoc(val, spaceID, addr, nameFn)
+	})
+}
+
+// SetTabNameDoc updates the name of the tab containing addr in place without
+// reordering, or appends newAdoptTab(addr) with the computed name if absent.
+func SetTabNameDoc(docBytes []byte, spaceID, addr string, nameFn func(existing string) string) (updated []byte, changed bool, err error) {
+	addr = strings.TrimSpace(addr)
+	spaceID = strings.TrimSpace(spaceID)
+	if addr == "" {
+		return nil, false, errors.New("set tab name: empty addr")
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(docBytes, &doc); err != nil {
+		return nil, false, fmt.Errorf("set tab name: parse doc: %w", err)
+	}
+	if doc == nil {
+		return nil, false, errors.New("set tab name: doc is null")
+	}
+
+	rawSpaces, ok := doc["spaces"]
+	if !ok {
+		return nil, false, errors.New("set tab name: missing spaces array")
+	}
+	spaces, ok := rawSpaces.([]any)
+	if !ok {
+		return nil, false, errors.New("set tab name: spaces is not an array")
+	}
+
+	spaceIdx := findTargetSpace(spaces, spaceID, addr, "")
+	if spaceIdx < 0 {
+		if spaceID != "" {
+			return nil, false, fmt.Errorf("set tab name: space %q not found", spaceID)
+		}
+		return nil, false, fmt.Errorf("set tab name: no space contains %q", addr)
+	}
+
+	space, ok := spaces[spaceIdx].(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("set tab name: space %d is not an object", spaceIdx)
+	}
+
+	var tabs []any
+	if rawTabs, exists := space["tabs"]; exists && rawTabs != nil {
+		tabs, ok = rawTabs.([]any)
+		if !ok {
+			return nil, false, fmt.Errorf("set tab name: space %d tabs is not an array", spaceIdx)
+		}
+	}
+
+	for i, rawTab := range tabs {
+		tab, ok := rawTab.(map[string]any)
+		if !ok {
+			continue
+		}
+		if tabContainsTerminal(tab, addr) {
+			if !applyTabName(tab, nameFn) {
+				return docBytes, false, nil
+			}
+			tabs[i] = tab
+			space["tabs"] = tabs
+			spaces[spaceIdx] = space
+			doc["spaces"] = spaces
+			out, err := json.Marshal(doc)
+			if err != nil {
+				return nil, false, fmt.Errorf("set tab name: marshal doc: %w", err)
+			}
+			return out, true, nil
+		}
+	}
+
+	newTab := newAdoptTab(addr)
+	applyTabName(newTab, nameFn)
+	tabs = append(tabs, newTab)
+	space["tabs"] = tabs
+	spaces[spaceIdx] = space
+	doc["spaces"] = spaces
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, false, fmt.Errorf("set tab name: marshal doc: %w", err)
+	}
+	return out, true, nil
 }
 
 func updateDocWithRetry(ctx context.Context, client *Client, transform func([]byte) ([]byte, bool, error)) (bool, error) {
@@ -174,6 +370,10 @@ func isVersionConflict(err error) bool {
 // PinTabLeft moves, swaps in-place, or prepends a tab holding newAddr to tabs[0]
 // of the target space in a herdr-app JSON document while preserving all unknown fields.
 func PinTabLeft(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []byte, changed bool, err error) {
+	return pinTabLeftWithName(docBytes, spaceID, newAddr, oldAddr, nil)
+}
+
+func pinTabLeftWithName(docBytes []byte, spaceID, newAddr, oldAddr string, nameFn func(existing string) string) (updated []byte, changed bool, err error) {
 	newAddr = strings.TrimSpace(newAddr)
 	oldAddr = strings.TrimSpace(oldAddr)
 	spaceID = strings.TrimSpace(spaceID)
@@ -252,6 +452,7 @@ func PinTabLeft(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 		if root, ok := targetTab["root"].(map[string]any); ok && oldAddr != newAddr {
 			swapped = replaceTerminal(root, oldAddr, newAddr)
 		}
+		renamed := applyTabName(targetTab, nameFn)
 		dupRemoved := false
 		nextTabs = make([]any, 0, len(tabs))
 		nextTabs = append(nextTabs, targetTab)
@@ -265,13 +466,15 @@ func PinTabLeft(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 			}
 			nextTabs = append(nextTabs, rawTab)
 		}
-		if !swapped && oldIdx == 0 && !dupRemoved {
+		if !swapped && !renamed && oldIdx == 0 && !dupRemoved {
 			return docBytes, false, nil
 		}
 	} else if newIdx >= 0 {
+		targetTab := tabs[newIdx].(map[string]any)
+		renamed := applyTabName(targetTab, nameFn)
 		dupRemoved := false
 		nextTabs = make([]any, 0, len(tabs))
-		nextTabs = append(nextTabs, tabs[newIdx])
+		nextTabs = append(nextTabs, targetTab)
 		for i, rawTab := range tabs {
 			if i == newIdx {
 				continue
@@ -282,12 +485,14 @@ func PinTabLeft(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 			}
 			nextTabs = append(nextTabs, rawTab)
 		}
-		if newIdx == 0 && !dupRemoved {
+		if !renamed && newIdx == 0 && !dupRemoved {
 			return docBytes, false, nil
 		}
 	} else {
+		newTab := newAdoptTab(newAddr)
+		applyTabName(newTab, nameFn)
 		nextTabs = make([]any, 0, len(tabs)+1)
-		nextTabs = append(nextTabs, newAdoptTab(newAddr))
+		nextTabs = append(nextTabs, newTab)
 		nextTabs = append(nextTabs, tabs...)
 	}
 
@@ -306,6 +511,10 @@ func PinTabLeft(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 // and tab ID in the target space, removes any duplicate tab whose sole terminal
 // is newAddr, and leaves the tab at its original position (does NOT move to tabs[0]).
 func ReplaceTab(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []byte, changed bool, err error) {
+	return replaceTabWithName(docBytes, spaceID, newAddr, oldAddr, nil)
+}
+
+func replaceTabWithName(docBytes []byte, spaceID, newAddr, oldAddr string, nameFn func(existing string) string) (updated []byte, changed bool, err error) {
 	newAddr = strings.TrimSpace(newAddr)
 	oldAddr = strings.TrimSpace(oldAddr)
 	spaceID = strings.TrimSpace(spaceID)
@@ -384,6 +593,7 @@ func ReplaceTab(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 		if root, ok := targetTab["root"].(map[string]any); ok && oldAddr != newAddr {
 			swapped = replaceTerminal(root, oldAddr, newAddr)
 		}
+		renamed := applyTabName(targetTab, nameFn)
 		dupRemoved := false
 		nextTabs = make([]any, 0, len(tabs))
 		for i, rawTab := range tabs {
@@ -397,15 +607,17 @@ func ReplaceTab(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 			}
 			nextTabs = append(nextTabs, rawTab)
 		}
-		if !swapped && !dupRemoved {
+		if !swapped && !renamed && !dupRemoved {
 			return docBytes, false, nil
 		}
 	} else if newIdx >= 0 {
+		targetTab := tabs[newIdx].(map[string]any)
+		renamed := applyTabName(targetTab, nameFn)
 		dupRemoved := false
 		nextTabs = make([]any, 0, len(tabs))
 		for i, rawTab := range tabs {
 			if i == newIdx {
-				nextTabs = append(nextTabs, rawTab)
+				nextTabs = append(nextTabs, targetTab)
 				continue
 			}
 			if tab, ok := rawTab.(map[string]any); ok && tabSoleTerminal(tab, newAddr) {
@@ -414,13 +626,15 @@ func ReplaceTab(docBytes []byte, spaceID, newAddr, oldAddr string) (updated []by
 			}
 			nextTabs = append(nextTabs, rawTab)
 		}
-		if !dupRemoved {
+		if !renamed && !dupRemoved {
 			return docBytes, false, nil
 		}
 	} else {
+		newTab := newAdoptTab(newAddr)
+		applyTabName(newTab, nameFn)
 		nextTabs = make([]any, 0, len(tabs)+1)
 		nextTabs = append(nextTabs, tabs...)
-		nextTabs = append(nextTabs, newAdoptTab(newAddr))
+		nextTabs = append(nextTabs, newTab)
 	}
 
 	space["tabs"] = nextTabs

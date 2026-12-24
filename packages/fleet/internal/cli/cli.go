@@ -262,6 +262,8 @@ func printUsage(w io.Writer) {
   merge drop <id> [--json]       Remove an item from the merge queue
   layout pin-left [--space ID] [--addr ADDR] [--all] [--json]
                                  Pin orchestrator tab(s) to left-most spot (tabs[0])
+  layout rename [--addr ADDR | --all] [--name NAME] [--space ID] [--force] [--json]
+                                 Rename live Herdr tab(s) (preserving existing unless --force)
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -274,6 +276,7 @@ new options:
   --space ID            Target Herdr GUI space id (default: inherit parent's herdr.space)
   --no-space            Do not inherit herdr.space from parent terminal
   --name NAME           Default: fl<gen>-<short-role>-<seq> (custom must match fl<digit>*)
+  --tab-name NAME       Initial Herdr tab name (default: <base> #1)
   --cwd DIR             Working directory
   --on MACHINE          Run on another machine via hc
   --parent ID           Bind child to this terminal
@@ -711,6 +714,7 @@ type newOptions struct {
 	space          string
 	noSpace        bool
 	name           string
+	tabName        string
 	cwd            string
 	on             string
 	parent         string
@@ -736,6 +740,10 @@ func parseNewArgs(args []string) (newOptions, error) {
 		if arg == "--" {
 			opts.taskWords = append([]string{}, args[i+1:]...)
 			return opts, nil
+		}
+		if strings.HasPrefix(arg, "--tab-name=") {
+			opts.tabName = strings.TrimPrefix(arg, "--tab-name=")
+			continue
 		}
 		switch arg {
 		case "--role", "--lane":
@@ -788,6 +796,12 @@ func parseNewArgs(args []string) (newOptions, error) {
 				return opts, err
 			}
 			opts.name, i = v, next
+		case "--tab-name":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.tabName, i = v, next
 		case "--cwd":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -1062,9 +1076,26 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		return 4
 	}
 
-	if (lane == "fleet-orchestrator" || nextGen == 0) && space != "" {
-		if _, pinErr := hc.PinOrchestratorLeft(ctx, deps.Client, space, term.Address, ""); pinErr != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: warning: failed to pin %s left in space %s: %v\n", term.Address, space, pinErr)
+	if space != "" {
+		base := hc.DefaultTabBaseName(lineage, shortLane, name)
+		initial := strings.TrimSpace(opts.tabName)
+		if initial == "" {
+			initial = hc.FormatTabName(base, 1)
+		}
+		setIfEmpty := func(existing string) string {
+			if strings.TrimSpace(existing) != "" {
+				return existing
+			}
+			return initial
+		}
+		if lane == "fleet-orchestrator" || nextGen == 0 {
+			if _, pinErr := hc.PinOrchestratorLeftWithName(ctx, deps.Client, space, term.Address, "", setIfEmpty); pinErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: warning: failed to pin %s left in space %s: %v\n", term.Address, space, pinErr)
+			}
+		} else {
+			if _, nameErr := hc.SetTabName(ctx, deps.Client, space, term.Address, setIfEmpty); nameErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: warning: failed to name tab for %s in space %s: %v\n", term.Address, space, nameErr)
+			}
 		}
 	}
 
@@ -2208,12 +2239,18 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if space != "" {
+		priorEntries, _ := lineage.ReadHistory(stateDir, lineageID)
+		cycleSeq := len(priorEntries) + 2
+		fallbackBase := hc.DefaultTabBaseName(lineageID, shortLane, repName)
+		nameFn := func(existing string) string {
+			return hc.NextCycleTabName(existing, fallbackBase, cycleSeq)
+		}
 		if gen == 0 || lane == "fleet-orchestrator" {
-			if _, pinErr := hc.PinOrchestratorLeft(ctx, deps.Client, space, newTerm.Address, oldAddr); pinErr != nil {
+			if _, pinErr := hc.PinOrchestratorLeftWithName(ctx, deps.Client, space, newTerm.Address, oldAddr, nameFn); pinErr != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to pin %s left in space %s: %v\n", newTerm.Address, space, pinErr)
 			}
 		} else {
-			if _, repErr := hc.ReplaceTabInPlace(ctx, deps.Client, space, newTerm.Address, oldAddr); repErr != nil {
+			if _, repErr := hc.ReplaceTabInPlaceWithName(ctx, deps.Client, space, newTerm.Address, oldAddr, nameFn); repErr != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to replace %s with %s in space %s: %v\n", oldAddr, newTerm.Address, space, repErr)
 			}
 		}
@@ -4125,16 +4162,206 @@ func envWithoutKey(env []string, key string) []string {
 
 func cmdLayout(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left [--space ID] [--addr ADDR] [--all] [--json]")
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left|rename [options]")
+		_, _ = fmt.Fprintln(deps.Stdout, "  pin-left [--space ID] [--addr ADDR] [--all] [--json]")
+		_, _ = fmt.Fprintln(deps.Stdout, "  rename [--addr ADDR | --all] [--name NAME] [--space ID] [--force] [--json]")
 		return 0
 	}
 	switch args[0] {
 	case "pin-left":
 		return cmdLayoutPinLeft(ctx, args[1:], deps)
+	case "rename":
+		return cmdLayoutRename(ctx, args[1:], deps)
 	default:
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout: unknown subcommand %q (expected pin-left)\n", args[0])
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout: unknown subcommand %q (expected pin-left or rename)\n", args[0])
 		return 2
 	}
+}
+
+type layoutRenameResult struct {
+	Space   string `json:"space,omitempty"`
+	Address string `json:"address"`
+	Lineage string `json:"lineage,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Changed bool   `json:"changed"`
+	Error   string `json:"error,omitempty"`
+}
+
+func cmdLayoutRename(ctx context.Context, args []string, deps Deps) int {
+	var (
+		spaceFilter string
+		addrFlag    string
+		nameFlag    string
+		allFlag     bool
+		forceFlag   bool
+		jsonOut     bool
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--space":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: %v\n", err)
+				return 2
+			}
+			spaceFilter, i = v, next
+		case strings.HasPrefix(arg, "--space="):
+			spaceFilter = strings.TrimPrefix(arg, "--space=")
+		case arg == "--addr":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: %v\n", err)
+				return 2
+			}
+			addrFlag, i = v, next
+		case strings.HasPrefix(arg, "--addr="):
+			addrFlag = strings.TrimPrefix(arg, "--addr=")
+		case arg == "--name":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: %v\n", err)
+				return 2
+			}
+			nameFlag, i = v, next
+		case strings.HasPrefix(arg, "--name="):
+			nameFlag = strings.TrimPrefix(arg, "--name=")
+		case arg == "--all":
+			allFlag = true
+		case arg == "--force":
+			forceFlag = true
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h", arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout rename [--addr ADDR | --all] [--name NAME] [--space ID] [--force] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	if allFlag {
+		liveTerms, err := deps.Client.List(ctx, false)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: %v\n", err)
+			return 1
+		}
+		stateDir := config.StateDir(deps.Getenv)
+		results := make([]layoutRenameResult, 0)
+		rc := 0
+		for _, t := range liveTerms {
+			if t.Address != "" && len(t.Labels) == 0 {
+				if full, _, err := deps.Client.Get(ctx, t.Address); err == nil {
+					t = full
+				}
+			}
+			if !isFleetName(t.Name) && t.Labels["fleet"] != "1" {
+				continue
+			}
+			if t.Address == "" {
+				continue
+			}
+			linID := t.Labels["fleet.lineage"]
+			if linID == "" {
+				linID = t.Name
+			}
+			if linID != "" {
+				if retired, err := lineage.RetiredAddresses(stateDir, linID); err == nil && retired[t.Address] {
+					continue
+				}
+			}
+			space := t.Labels["herdr.space"]
+			if spaceFilter != "" && space != spaceFilter {
+				continue
+			}
+			seq := 1
+			if linID != "" {
+				if history, err := lineage.ReadHistory(stateDir, linID); err == nil {
+					seq = len(history) + 1
+				}
+			}
+			shortLane := strings.TrimPrefix(t.Labels["fleet.lane"], "fleet-")
+			base := hc.DefaultTabBaseName(linID, shortLane, t.Name)
+			want := hc.FormatTabName(base, seq)
+			nameFn := func(existing string) string {
+				if !forceFlag && strings.TrimSpace(existing) != "" {
+					return existing
+				}
+				return want
+			}
+			changed, err := hc.SetTabName(ctx, deps.Client, space, t.Address, nameFn)
+			res := layoutRenameResult{
+				Space:   space,
+				Address: t.Address,
+				Lineage: linID,
+				Name:    want,
+				Changed: changed,
+			}
+			if err != nil {
+				res.Error = err.Error()
+				rc = 1
+			}
+			results = append(results, res)
+		}
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(results)
+			return rc
+		}
+		for _, res := range results {
+			if res.Error != "" {
+				_, _ = fmt.Fprintf(deps.Stderr, "rename %s (space=%s): %s\n", res.Address, dashOr(res.Space), res.Error)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "renamed %s -> %q (space=%s, changed=%t)\n", res.Address, res.Name, dashOr(res.Space), res.Changed)
+			}
+		}
+		return rc
+	}
+
+	addr := strings.TrimSpace(addrFlag)
+	if addr == "" {
+		addr = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	}
+	if addr == "" || strings.TrimSpace(nameFlag) == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: layout rename: provide --addr ADDR --name NAME, or pass --all")
+		return 2
+	}
+	space := strings.TrimSpace(spaceFilter)
+	if term, _, err := deps.Client.Get(ctx, addr); err == nil {
+		if term.Address != "" {
+			addr = term.Address
+		}
+		if space == "" {
+			space = term.Labels["herdr.space"]
+		}
+	}
+	want := nameFlag
+	changed, err := hc.SetTabName(ctx, deps.Client, space, addr, func(string) string { return want })
+	if err != nil {
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(layoutRenameResult{
+				Space:   space,
+				Address: addr,
+				Name:    want,
+				Changed: false,
+				Error:   err.Error(),
+			})
+			return 1
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout rename: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		_ = json.NewEncoder(deps.Stdout).Encode(layoutRenameResult{
+			Space:   space,
+			Address: addr,
+			Name:    want,
+			Changed: changed,
+		})
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "renamed %s -> %q (space=%s, changed=%t)\n", addr, want, dashOr(space), changed)
+	return 0
 }
 
 type layoutPinResult struct {

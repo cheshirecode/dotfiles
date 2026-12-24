@@ -421,3 +421,144 @@ func TestReplaceTab_PreservesIndexAndRemovesDuplicate(t *testing.T) {
 		t.Fatalf("expected second ReplaceTab() to be no-op")
 	}
 }
+
+func TestDefaultTabBaseName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		lineage, lane, term, want string
+	}{
+		{"orchestrator", "orchestrator", "fl0-orchestrator-1", "coordinator"},
+		{"fl0-orchestrator-1", "orchestrator", "fl0-orchestrator-1", "coordinator"},
+		{"", "orchestrator", "fl0-orchestrator-2", "coordinator"},
+		{"my-lead", "orchestrator", "fl0-orchestrator-1", "my-lead"},
+		{"fl0-coder-1", "coder", "fl0-coder-1", "coder-1"},
+		{"fl1-reviewer-1", "reviewer", "fl1-reviewer-1", "reviewer-1"},
+		{"", "coder", "fl2-coder-3", "coder-3"},
+		{"", "mechanic", "", "mechanic"},
+		{"", "", "", "session"},
+	}
+	for _, tc := range cases {
+		if got := DefaultTabBaseName(tc.lineage, tc.lane, tc.term); got != tc.want {
+			t.Errorf("DefaultTabBaseName(%q, %q, %q) = %q, want %q", tc.lineage, tc.lane, tc.term, got, tc.want)
+		}
+	}
+}
+
+func TestSplitTabCounter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in      string
+		wantB   string
+		wantN   int
+		wantHas bool
+	}{
+		{"coder", "coder", 0, false},
+		{"coder #1", "coder", 1, true},
+		{"my tab #12", "my tab", 12, true},
+		{"  coordinator #3  ", "coordinator", 3, true},
+		{"coder #0", "coder #0", 0, false},
+		{"coder #-1", "coder #-1", 0, false},
+		{"coder #abc", "coder #abc", 0, false},
+		{"", "", 0, false},
+	}
+	for _, tc := range cases {
+		b, n, ok := SplitTabCounter(tc.in)
+		if b != tc.wantB || n != tc.wantN || ok != tc.wantHas {
+			t.Errorf("SplitTabCounter(%q) = (%q, %d, %t), want (%q, %d, %t)", tc.in, b, n, ok, tc.wantB, tc.wantN, tc.wantHas)
+		}
+	}
+}
+
+func TestNextCycleTabName(t *testing.T) {
+	t.Parallel()
+	if got := NextCycleTabName("", "coordinator", 1); got != "coordinator #2" {
+		t.Errorf("blank seq=1: got %q, want coordinator #2", got)
+	}
+	if got := NextCycleTabName("", "coder-1", 4); got != "coder-1 #4" {
+		t.Errorf("blank seq=4: got %q, want coder-1 #4", got)
+	}
+	if got := NextCycleTabName("custom-name", "coder-1", 1); got != "custom-name #2" {
+		t.Errorf("custom no counter: got %q, want custom-name #2", got)
+	}
+	if got := NextCycleTabName("custom-name #3", "coder-1", 10); got != "custom-name #4" {
+		t.Errorf("custom with counter: got %q, want custom-name #4", got)
+	}
+}
+
+func TestSetTabNameDoc(t *testing.T) {
+	t.Parallel()
+	doc := `{
+		"spaces": [{
+			"id": "sp1",
+			"tabs": [
+				{"id": "tab-a", "name": "", "root": {"id": "ra", "type": "row", "children": [{"id": "pa", "type": "block", "content": {"terminal": "t1"}}]}},
+				{"id": "tab-b", "name": "keep", "root": {"id": "rb", "type": "row", "children": [{"id": "pb", "type": "block", "content": {"terminal": "t2"}}]}}
+			]
+		}]
+	}`
+
+	// In-place update without reordering.
+	updated, changed, err := SetTabNameDoc([]byte(doc), "sp1", "t2", func(string) string { return "worker #1" })
+	if err != nil || !changed {
+		t.Fatalf("SetTabNameDoc update: changed=%t err=%v", changed, err)
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal(updated, &parsed)
+	tabs := parsed["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+	if tabs[0].(map[string]any)["id"] != "tab-a" || tabs[1].(map[string]any)["name"] != "worker #1" {
+		t.Fatalf("unexpected tabs after rename: %v", tabs)
+	}
+
+	// No-op when unchanged.
+	_, changed2, err := SetTabNameDoc(updated, "sp1", "t2", func(existing string) string { return existing })
+	if err != nil || changed2 {
+		t.Fatalf("expected no-op when unchanged, got changed=%t err=%v", changed2, err)
+	}
+
+	// Appends adopt tab when absent.
+	appended, changed3, err := SetTabNameDoc(updated, "sp1", "t9", func(string) string { return "new #1" })
+	if err != nil || !changed3 {
+		t.Fatalf("expected append, got changed=%t err=%v", changed3, err)
+	}
+	_ = json.Unmarshal(appended, &parsed)
+	tabs = parsed["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+	if len(tabs) != 3 || tabs[2].(map[string]any)["id"] != "adopt:tb:t9" || tabs[2].(map[string]any)["name"] != "new #1" {
+		t.Fatalf("unexpected appended tab: %v", tabs)
+	}
+}
+
+func TestPinAndReplaceWithName_UpdatesNameWithoutMove(t *testing.T) {
+	t.Parallel()
+	doc := `{
+		"spaces": [{
+			"id": "sp1",
+			"tabs": [
+				{"id": "tab-orch", "name": "coordinator #1", "root": {"id": "ro", "type": "row", "children": [{"id": "po", "type": "block", "content": {"terminal": "t1"}}]}}
+			]
+		}]
+	}`
+	got, changed, err := pinTabLeftWithName([]byte(doc), "sp1", "t1", "", func(existing string) string {
+		return NextCycleTabName(existing, "coordinator", 2)
+	})
+	if err != nil || !changed {
+		t.Fatalf("pinTabLeftWithName: changed=%t err=%v", changed, err)
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal(got, &parsed)
+	name := parsed["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)[0].(map[string]any)["name"]
+	if name != "coordinator #2" {
+		t.Fatalf("got name %v, want coordinator #2", name)
+	}
+
+	got2, changed2, err := replaceTabWithName(got, "sp1", "t1", "t1", func(existing string) string {
+		return NextCycleTabName(existing, "coordinator", 3)
+	})
+	if err != nil || !changed2 {
+		t.Fatalf("replaceTabWithName: changed=%t err=%v", changed2, err)
+	}
+	_ = json.Unmarshal(got2, &parsed)
+	name2 := parsed["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)[0].(map[string]any)["name"]
+	if name2 != "coordinator #3" {
+		t.Fatalf("got name %v, want coordinator #3", name2)
+	}
+}
