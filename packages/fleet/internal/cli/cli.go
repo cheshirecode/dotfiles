@@ -193,6 +193,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdBridge(ctx, args[1:], deps)
 	case "merge":
 		return cmdMerge(ctx, args[1:], deps)
+	case "layout":
+		return cmdLayout(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -245,6 +247,8 @@ func printUsage(w io.Writer) {
   merge run [--base main] [--check CMD] [--dry-run] [--json]
                                  Run zero-LLM optimistic batch merge pipeline
   merge drop <id> [--json]       Remove an item from the merge queue
+  layout pin-left [--space ID] [--addr ADDR] [--all] [--json]
+                                 Pin orchestrator tab(s) to left-most spot (tabs[0])
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -261,7 +265,8 @@ new options:
   --on MACHINE          Run on another machine via hc
   --parent ID           Bind child to this terminal
   --worktree            Create git worktree under $HERDR_FLEET_TREES/<repo>/<name>
-  --outlive             Keep running when parent ends
+  --outlive             Keep running when parent ends (default; compat flag)
+  --die-with-parent     Terminate when parent ends
   --label K=V           Extra hc label (repeatable)
   --gen-cap N           Refuse spawning at this depth (default 2, exit 3)
   --max-tabs N          Refuse spawning when live fleet count >= N (exit 3)
@@ -549,9 +554,10 @@ type newOptions struct {
 
 func parseNewArgs(args []string) (newOptions, error) {
 	opts := newOptions{
-		lane:   defaultLane,
-		genCap: defaultGenCap,
-		labels: []string{},
+		lane:    defaultLane,
+		genCap:  defaultGenCap,
+		outlive: true,
+		labels:  []string{},
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -659,6 +665,8 @@ func parseNewArgs(args []string) (newOptions, error) {
 			opts.worktree = true
 		case "--outlive":
 			opts.outlive = true
+		case "--die-with-parent":
+			opts.outlive = false
 		case "--json":
 			opts.jsonOut = true
 		default:
@@ -843,6 +851,12 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if !ok {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: %s exited before readiness — check the lane command in the template\n", name)
 		return 4
+	}
+
+	if (lane == "fleet-orchestrator" || nextGen == 0) && space != "" {
+		if _, pinErr := hc.PinOrchestratorLeft(ctx, deps.Client, space, term.Address, ""); pinErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: warning: failed to pin %s left in space %s: %v\n", term.Address, space, pinErr)
+		}
 	}
 
 	if opts.jsonOut {
@@ -1564,8 +1578,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if opts.dryRun {
 		if list, listErr := deps.Client.List(ctx, false); listErr == nil {
 			dryRunChildren = liveChildrenOf(list, oldAddr)
-			keepOld := opts.keepOld || oldAddr == selfAddr || len(dryRunChildren) > 0
-			if needsFleetName || (keepOld && (repName == "" || nameCollides(repName, list))) {
+			if needsFleetName || repName == "" || nameCollides(repName, list) {
 				repName = nextName(gen, shortLane, list)
 			}
 		}
@@ -1599,7 +1612,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if opts.dryRun {
-		keepOld := opts.keepOld || oldAddr == selfAddr || len(dryRunChildren) > 0
+		keepOld := opts.keepOld
 		rec := cycleRecord{
 			DryRun:     true,
 			OldAddress: oldAddr,
@@ -1687,11 +1700,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	liveChildren := liveChildrenOf(liveTerms, oldAddr)
-	hasLiveChildren := len(liveChildren) > 0
-	keepOld := opts.keepOld || (selfAddr != "" && oldAddr == selfAddr) || hasLiveChildren
-	spawnFirst := keepOld || gen == 0
+	keepOld := opts.keepOld
 
-	if needsFleetName || (spawnFirst && (repName == "" || nameCollides(repName, liveTerms))) {
+	if needsFleetName || repName == "" || nameCollides(repName, liveTerms) {
 		repName = nextName(gen, shortLane, liveTerms)
 	}
 	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
@@ -1705,17 +1716,6 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		wtPath = attached
 		if cwd == "" || filepath.Clean(cwd) == attached {
 			cwd = attached
-		}
-	}
-
-	if !spawnFirst {
-		if err := deps.Client.Kill(ctx, oldAddr); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
-			return 1
-		}
-		if err := deps.Client.Remove(ctx, oldAddr); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
-			return 1
 		}
 	}
 
@@ -1740,12 +1740,13 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 
 	taskFull := handoffBody + "\n\n" + reportLine
 	newTerm, err := deps.Client.Run(ctx, hc.RunOptions{
-		Name:     repName,
-		Cwd:      cwd,
-		Parent:   term.Parent,
-		Labels:   labels,
-		Template: lane,
-		Task:     taskFull,
+		Name:          repName,
+		Cwd:           cwd,
+		Parent:        term.Parent,
+		OutliveParent: true,
+		Labels:        labels,
+		Template:      lane,
+		Task:          taskFull,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
@@ -1760,6 +1761,18 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if !ok {
 		_, _ = fmt.Fprintf(deps.Stderr, "cycle: %s exited before readiness — check the lane command in the template\n", repName)
 		return 4
+	}
+
+	if space != "" {
+		if gen == 0 || lane == "fleet-orchestrator" {
+			if _, pinErr := hc.PinOrchestratorLeft(ctx, deps.Client, space, newTerm.Address, oldAddr); pinErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to pin %s left in space %s: %v\n", newTerm.Address, space, pinErr)
+			}
+		} else {
+			if _, repErr := hc.ReplaceTabInPlace(ctx, deps.Client, space, newTerm.Address, oldAddr); repErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: failed to replace %s with %s in space %s: %v\n", oldAddr, newTerm.Address, space, repErr)
+			}
+		}
 	}
 
 	entry := lineage.CycleEntry{
@@ -1779,17 +1792,6 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 			newTerm.Address,
 		)
 		return 1
-	}
-
-	if spawnFirst && !keepOld {
-		if err := deps.Client.Kill(ctx, oldAddr); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
-			return 1
-		}
-		if err := deps.Client.Remove(ctx, oldAddr); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
-			return 1
-		}
 	}
 
 	if opts.jsonOut {
@@ -1813,23 +1815,33 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 		enc := json.NewEncoder(deps.Stdout)
 		_ = enc.Encode(rec)
-		return 0
+	} else {
+		keptSuffix := ""
+		if keepOld {
+			keptSuffix = ", old kept"
+		}
+		_, _ = fmt.Fprintf(
+			deps.Stdout,
+			"cycled %s (%s -> %s, gen %d, lineage %s%s)\n",
+			repName,
+			oldAddr,
+			newTerm.Address,
+			gen,
+			lineageID,
+			keptSuffix,
+		)
 	}
 
-	keptSuffix := ""
-	if keepOld {
-		keptSuffix = ", old kept"
+	if !keepOld {
+		if err := deps.Client.Kill(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: kill %s: %v\n", oldAddr, err)
+			return 1
+		}
+		if err := deps.Client.Remove(ctx, oldAddr); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: rm %s: %v\n", oldAddr, err)
+			return 1
+		}
 	}
-	_, _ = fmt.Fprintf(
-		deps.Stdout,
-		"cycled %s (%s -> %s, gen %d, lineage %s%s)\n",
-		repName,
-		oldAddr,
-		newTerm.Address,
-		gen,
-		lineageID,
-		keptSuffix,
-	)
 	return 0
 }
 
@@ -2132,6 +2144,7 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			return 1
 		}
 		cmd := exec.Command(exe, "station", "serve")
+		cmd.Env = envWithoutKey(os.Environ(), "HC_TERMINAL_ID")
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		cmd.Stderr = nil
@@ -3299,5 +3312,191 @@ func cmdMergeDrop(args []string, deps Deps) int {
 		return 0
 	}
 	_, _ = fmt.Fprintf(deps.Stdout, "dropped %s\n", pos[0])
+	return 0
+}
+
+func envWithoutKey(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func cmdLayout(ctx context.Context, args []string, deps Deps) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left [--space ID] [--addr ADDR] [--all] [--json]")
+		return 0
+	}
+	switch args[0] {
+	case "pin-left":
+		return cmdLayoutPinLeft(ctx, args[1:], deps)
+	default:
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout: unknown subcommand %q (expected pin-left)\n", args[0])
+		return 2
+	}
+}
+
+type layoutPinResult struct {
+	Space   string `json:"space,omitempty"`
+	Address string `json:"address"`
+	OldAddr string `json:"old_address,omitempty"`
+	Lineage string `json:"lineage,omitempty"`
+	Changed bool   `json:"changed"`
+	Error   string `json:"error,omitempty"`
+}
+
+func cmdLayoutPinLeft(ctx context.Context, args []string, deps Deps) int {
+	var (
+		spaceFilter string
+		addrFlag    string
+		allFlag     bool
+		jsonOut     bool
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--space":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout pin-left: %v\n", err)
+				return 2
+			}
+			spaceFilter, i = v, next
+		case "--addr":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout pin-left: %v\n", err)
+				return 2
+			}
+			addrFlag, i = v, next
+		case "--all":
+			allFlag = true
+		case "--json":
+			jsonOut = true
+		case "-h", "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left [--space ID] [--addr ADDR] [--all] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout pin-left: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	if allFlag {
+		liveTerms, err := deps.Client.List(ctx, false)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout pin-left: %v\n", err)
+			return 1
+		}
+		stateDir := config.StateDir(deps.Getenv)
+		results := make([]layoutPinResult, 0)
+		rc := 0
+		for _, t := range liveTerms {
+			if t.Address != "" && len(t.Labels) == 0 {
+				if full, _, err := deps.Client.Get(ctx, t.Address); err == nil {
+					t = full
+				}
+			}
+			if t.Labels["fleet.lane"] != "fleet-orchestrator" && t.Labels["fleet.gen"] != "0" {
+				continue
+			}
+			if t.Address == "" {
+				continue
+			}
+			linID := t.Labels["fleet.lineage"]
+			if linID == "" {
+				linID = t.Name
+			}
+			if linID != "" {
+				if retired, err := lineage.RetiredAddresses(stateDir, linID); err == nil && retired[t.Address] {
+					continue
+				}
+			}
+			space := t.Labels["herdr.space"]
+			if spaceFilter != "" && space != spaceFilter {
+				continue
+			}
+			oldAddr := ""
+			if linID != "" {
+				if entries, err := lineage.ReadHistory(stateDir, linID); err == nil {
+					for j := len(entries) - 1; j >= 0; j-- {
+						cand := strings.TrimSpace(entries[j].OldAddress)
+						if cand != "" && cand != t.Address {
+							oldAddr = cand
+							break
+						}
+					}
+				}
+			}
+			changed, err := hc.PinOrchestratorLeft(ctx, deps.Client, space, t.Address, oldAddr)
+			res := layoutPinResult{
+				Space:   space,
+				Address: t.Address,
+				OldAddr: oldAddr,
+				Lineage: linID,
+				Changed: changed,
+			}
+			if err != nil {
+				res.Error = err.Error()
+				rc = 1
+			}
+			results = append(results, res)
+		}
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(results)
+			return rc
+		}
+		for _, res := range results {
+			if res.Error != "" {
+				_, _ = fmt.Fprintf(deps.Stderr, "pin-left %s (space=%s): %s\n", res.Address, dashOr(res.Space), res.Error)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "pinned %s left (space=%s, old=%s, changed=%t)\n", res.Address, dashOr(res.Space), dashOr(res.OldAddr), res.Changed)
+			}
+		}
+		return rc
+	}
+
+	addr := strings.TrimSpace(addrFlag)
+	if addr == "" {
+		addr = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	}
+	if addr == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: layout pin-left: provide --addr ADDR, set HC_TERMINAL_ID, or pass --all")
+		return 2
+	}
+	space := strings.TrimSpace(spaceFilter)
+	if space == "" {
+		if term, _, err := deps.Client.Get(ctx, addr); err == nil {
+			space = term.Labels["herdr.space"]
+		}
+	}
+	changed, err := hc.PinOrchestratorLeft(ctx, deps.Client, space, addr, "")
+	if err != nil {
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(layoutPinResult{
+				Space:   space,
+				Address: addr,
+				Changed: false,
+				Error:   err.Error(),
+			})
+			return 1
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout pin-left: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		_ = json.NewEncoder(deps.Stdout).Encode(layoutPinResult{
+			Space:   space,
+			Address: addr,
+			Changed: changed,
+		})
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "pinned %s left (space=%s, changed=%t)\n", addr, dashOr(space), changed)
 	return 0
 }

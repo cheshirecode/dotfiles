@@ -31,6 +31,7 @@ type mockHC struct {
 	getByID   map[string]string
 	readByID  map[string]string
 	runJSON   string
+	connectFn func(stdin []byte) ([]byte, []byte, int, error)
 }
 
 func newMockHC() *mockHC {
@@ -43,7 +44,11 @@ func newMockHC() *mockHC {
 	}
 }
 
-func (m *mockHC) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
+func (m *mockHC) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+	return m.RunWithInput(ctx, dir, nil, args...)
+}
+
+func (m *mockHC) RunWithInput(_ context.Context, _ string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, append([]string{}, args...))
@@ -51,6 +56,11 @@ func (m *mockHC) Run(_ context.Context, _ string, args ...string) ([]byte, []byt
 		return nil, []byte("no args"), 2, nil
 	}
 	switch args[0] {
+	case "connect":
+		if m.connectFn != nil {
+			return m.connectFn(stdin)
+		}
+		return nil, []byte("connect not mocked"), 1, nil
 	case "server":
 		return []byte(`{"version":"0.1.23-mock"}`), nil, 0, nil
 	case "templates":
@@ -705,16 +715,34 @@ func TestCycle_ForcePreservesMetadataWorktreeAndRecordsHistory(t *testing.T) {
 		t.Fatalf("unexpected cycle record: %+v", rec)
 	}
 
-	// Verify old terminal was killed and removed before spawning replacement.
+	// Verify old terminal was killed and removed AFTER spawning replacement.
 	if mock.countCmd("kill") != 1 || mock.countCmd("rm") != 1 || mock.countCmd("run") != 1 {
 		t.Fatalf("expected 1 kill, 1 rm, 1 run; calls=%v", mock.calls)
+	}
+	runIdx, killIdx, rmIdx := -1, -1, -1
+	for i, c := range mock.calls {
+		if len(c) == 0 {
+			continue
+		}
+		switch c[0] {
+		case "run":
+			runIdx = i
+		case "kill":
+			killIdx = i
+		case "rm":
+			rmIdx = i
+		}
+	}
+	if runIdx < 0 || killIdx < runIdx || rmIdx < runIdx {
+		t.Fatalf("expected spawn-first order (run before kill/rm); runIdx=%d killIdx=%d rmIdx=%d calls=%v", runIdx, killIdx, rmIdx, mock.calls)
 	}
 
 	runArgs := strings.Join(mock.findCall("run"), " ")
 	for _, want := range []string{
-		"--name fl0-coder-1",
+		"--name fl2-coder-1",
 		"--cwd " + wt,
 		"--parent t1",
+		"--outlive-parent",
 		"--label fleet=1",
 		"--label fleet.gen=2",
 		"--label fleet.lane=fleet-coder",
@@ -1035,9 +1063,9 @@ func TestCycle_SelfAndLiveChildrenSpawnFirst(t *testing.T) {
 	mock.runJSON = `{"address":"tNew","name":"fl0-orchestrator-1","state":"live"}`
 
 	deps, stdout, stderr := testDeps(mock, envMap, map[string]bool{})
-	rc := Run(context.Background(), []string{"cycle", "--self", "--json"}, deps)
+	rc := Run(context.Background(), []string{"cycle", "--self", "--keep-old", "--json"}, deps)
 	if rc != 0 {
-		t.Fatalf("cycle --self rc = %d, stderr=%s", rc, stderr.String())
+		t.Fatalf("cycle --self --keep-old rc = %d, stderr=%s", rc, stderr.String())
 	}
 
 	var rec struct {
@@ -1059,7 +1087,7 @@ func TestCycle_SelfAndLiveChildrenSpawnFirst(t *testing.T) {
 		t.Fatalf("expected fresh fl0-* name when keeping old, got %q", rec.Name)
 	}
 	if mock.countCmd("kill") != 0 || mock.countCmd("rm") != 0 {
-		t.Fatalf("expected no kill/rm in --self/live-children mode, calls=%v", mock.calls)
+		t.Fatalf("expected no kill/rm when --keep-old is passed, calls=%v", mock.calls)
 	}
 	runCall := mock.findCall("run")
 	if runCall == nil {
@@ -1665,4 +1693,356 @@ func TestCmdCycle_UnnamedTerminalAllocatesFleetName(t *testing.T) {
 			t.Fatalf("hc run args %q should contain --name %s and never --name t16", runArgs, rec.Name)
 		}
 	})
+}
+
+type fakeDocStore struct {
+	mu      sync.Mutex
+	doc     json.RawMessage
+	version uint64
+}
+
+func newFakeDocStore(initial string, ver uint64) *fakeDocStore {
+	return &fakeDocStore{doc: json.RawMessage(initial), version: ver}
+}
+
+func (s *fakeDocStore) handle(stdin []byte) ([]byte, []byte, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var req struct {
+		ID     int64           `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(stdin, &req); err != nil {
+		return nil, []byte(err.Error()), 1, nil
+	}
+	switch req.Method {
+	case "doc.get":
+		resp := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"value":   s.doc,
+				"version": s.version,
+			},
+		}
+		b, _ := json.Marshal(resp)
+		return append(b, '\n'), nil, 0, nil
+	case "doc.set":
+		var p struct {
+			Value   json.RawMessage `json:"value"`
+			Version uint64          `json:"version"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, []byte(err.Error()), 1, nil
+		}
+		if p.Version != s.version {
+			resp := map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error": map[string]any{
+					"code":    -32009,
+					"message": "version conflict",
+				},
+			}
+			b, _ := json.Marshal(resp)
+			return append(b, '\n'), nil, 0, nil
+		}
+		s.doc = append(json.RawMessage{}, p.Value...)
+		s.version++
+		resp := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"version": s.version,
+			},
+		}
+		b, _ := json.Marshal(resp)
+		return append(b, '\n'), nil, 0, nil
+	default:
+		return nil, []byte("unexpected method " + req.Method), 1, nil
+	}
+}
+
+func TestCycle_Gen0SetsOutliveParent(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+	store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-other","name":"","root":{"id":"r0","type":"row","children":[{"id":"p0","type":"block","content":{"terminal":"t2"}}]}},{"id":"tab-orch","name":"","root":{"id":"ro","type":"row","children":[{"id":"po","type":"block","content":{"terminal":"t16"}}]}}]}]}`, 10)
+	mock := newMockHC()
+	mock.connectFn = store.handle
+	mock.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","cwd":"/repo","parent":"t0","status":{"state":"idle"},"labels":{"fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"agy","herdr.space":"sp1"}}`
+	mock.lsJSON = `{"terminals":[{"address":"t16","name":"fl0-orchestrator-1","state":"live"}]}`
+	mock.runJSON = `{"address":"t1q","name":"fl0-orchestrator-2","state":"live"}`
+	mock.getByID["t1q"] = `{"address":"t1q","state":"live","first_message":{"sent":true}}`
+	deps, out, stderr := testDeps(mock, map[string]string{
+		"HERDR_FLEET_CONFIG": emptyCfg,
+		"XDG_STATE_HOME":     t.TempDir(),
+	}, map[string]bool{"hc": true})
+
+	rc := Run(context.Background(), []string{"cycle", "t16", "--force", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("cycle rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+	}
+	runArgs := strings.Join(mock.findCall("run"), " ")
+	if !strings.Contains(runArgs, "--outlive-parent") {
+		t.Fatalf("expected --outlive-parent in hc run args: %q", runArgs)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(store.doc, &doc); err != nil {
+		t.Fatalf("unmarshal doc: %v", err)
+	}
+	tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+	first := tabs[0].(map[string]any)
+	if first["id"] != "tab-orch" {
+		t.Fatalf("tabs[0].id = %v, want tab-orch", first["id"])
+	}
+	term := first["root"].(map[string]any)["children"].([]any)[0].(map[string]any)["content"].(map[string]any)["terminal"]
+	if term != "t1q" {
+		t.Fatalf("tabs[0] terminal = %v, want t1q", term)
+	}
+}
+
+func TestLayoutPinLeft(t *testing.T) {
+	t.Parallel()
+
+	t.Run("all swaps retired oldAddr in-place and skips retired terminals", func(t *testing.T) {
+		t.Parallel()
+		xdgState := t.TempDir()
+		envMap := map[string]string{
+			"XDG_STATE_HOME": xdgState,
+		}
+		stateDir := config.StateDir(func(k string) string { return envMap[k] })
+		if err := lineage.RecordCycle(stateDir, "lin-orch", lineage.CycleEntry{
+			OldAddress: "t16",
+			NewAddress: "t1q",
+			Reason:     "forced",
+		}); err != nil {
+			t.Fatalf("RecordCycle: %v", err)
+		}
+		store := newFakeDocStore(`{
+			"spaces": [{
+				"id": "sp1",
+				"tabs": [
+					{"id": "tab-work", "name": "", "root": {"id": "rw", "type": "row", "children": [{"id": "pw", "type": "block", "content": {"terminal": "t20"}}]}},
+					{"id": "tab-orch", "name": "", "root": {"id": "ro", "type": "row", "children": [{"id": "po", "type": "block", "content": {"terminal": "t16"}}]}},
+					{"id": "adopt:tb:t1q", "name": "", "root": {"id": "adopt:tb:t1q", "type": "row", "children": [{"id": "adopt:p:t1q", "type": "block", "content": {"terminal": "t1q"}}]}}
+				]
+			}]
+		}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.lsJSON = `{"terminals":[
+			{"address":"t16","name":"fl0-orch-1","state":"live","labels":{"fleet.lane":"fleet-orchestrator","fleet.gen":"0","fleet.lineage":"lin-orch","herdr.space":"sp1"}},
+			{"address":"t1q","name":"fl0-orch-2","state":"live","labels":{"fleet.lane":"fleet-orchestrator","fleet.gen":"0","fleet.lineage":"lin-orch","herdr.space":"sp1"}},
+			{"address":"t20","name":"fl1-coder-1","state":"live","labels":{"fleet.lane":"fleet-coder","fleet.gen":"1","fleet.lineage":"lin-c1","herdr.space":"sp1"}}
+		]}`
+		deps, out, stderr := testDeps(mock, envMap, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"layout", "pin-left", "--all", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("pin-left --all rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var results []layoutPinResult
+		if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+			t.Fatalf("unmarshal results %q: %v", out.String(), err)
+		}
+		if len(results) != 1 || results[0].Address != "t1q" || results[0].OldAddr != "t16" || !results[0].Changed {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if len(tabs) != 2 || tabs[0].(map[string]any)["id"] != "tab-orch" {
+			t.Fatalf("unexpected tabs after pin-left --all: %#v", tabs)
+		}
+	})
+
+	t.Run("single resolves HC_TERMINAL_ID and terminal herdr.space", func(t *testing.T) {
+		t.Parallel()
+		store := newFakeDocStore(`{
+			"spaces": [{
+				"id": "sp2",
+				"tabs": [
+					{"id": "tab-a", "name": "", "root": {"id": "ra", "type": "row", "children": [{"id": "pa", "type": "block", "content": {"terminal": "t3"}}]}},
+					{"id": "tab-b", "name": "", "root": {"id": "rb", "type": "row", "children": [{"id": "pb", "type": "block", "content": {"terminal": "t7"}}]}}
+				]
+			}]
+		}`, 4)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.getByID["t7"] = `{"address":"t7","name":"fl0-orch-7","labels":{"herdr.space":"sp2"}}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "t7",
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"layout", "pin-left", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("pin-left single rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var res layoutPinResult
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal result %q: %v", out.String(), err)
+		}
+		if res.Space != "sp2" || res.Address != "t7" || !res.Changed {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["id"] != "tab-b" {
+			t.Fatalf("tabs[0].id = %v, want tab-b", tabs[0].(map[string]any)["id"])
+		}
+	})
+
+	t.Run("all hydrates labels via hc get when hc ls omits them", func(t *testing.T) {
+		t.Parallel()
+		store := newFakeDocStore(`{
+			"spaces": [{
+				"id": "sp3",
+				"tabs": [
+					{"id": "tab-work", "name": "", "root": {"id": "rw", "type": "row", "children": [{"id": "pw", "type": "block", "content": {"terminal": "t9"}}]}},
+					{"id": "tab-orch", "name": "", "root": {"id": "ro", "type": "row", "children": [{"id": "po", "type": "block", "content": {"terminal": "t1q"}}]}}
+				]
+			}]
+		}`, 2)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.lsJSON = `{"terminals":[
+			{"address":"t9","name":"fl1-coder-1","state":"live"},
+			{"address":"t1q","name":"fl0-orch-1","state":"live"}
+		]}`
+		mock.getByID["t9"] = `{"address":"t9","name":"fl1-coder-1","state":"live","labels":{"fleet.lane":"fleet-coder","fleet.gen":"1","herdr.space":"sp3"}}`
+		mock.getByID["t1q"] = `{"address":"t1q","name":"fl0-orch-1","state":"live","labels":{"fleet.lane":"fleet-orchestrator","fleet.gen":"0","fleet.lineage":"lin-orch-3","herdr.space":"sp3"}}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"layout", "pin-left", "--all", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("pin-left --all rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var results []layoutPinResult
+		if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+			t.Fatalf("unmarshal results %q: %v", out.String(), err)
+		}
+		if len(results) != 1 || results[0].Address != "t1q" || results[0].Space != "sp3" || !results[0].Changed {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["id"] != "tab-orch" {
+			t.Fatalf("tabs[0].id = %v, want tab-orch", tabs[0].(map[string]any)["id"])
+		}
+	})
+}
+
+func TestCycle_WorkerReplacesInPlaceAndClosesOldAfterPositioning(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+	store := newFakeDocStore(`{
+		"spaces": [{
+			"id": "sp1",
+			"tabs": [
+				{"id": "tab-orch", "name": "", "root": {"id": "r0", "type": "row", "children": [{"id": "p0", "type": "block", "content": {"terminal": "t0"}}]}},
+				{"id": "tab-other", "name": "", "root": {"id": "r1", "type": "row", "children": [{"id": "p1", "type": "block", "content": {"terminal": "t2"}}]}},
+				{"id": "tab-worker", "name": "", "root": {"id": "rw", "type": "row", "children": [{"id": "pw", "type": "block", "content": {"terminal": "t16"}}]}}
+			]
+		}]
+	}`, 10)
+	mock := newMockHC()
+	mock.connectFn = store.handle
+	mock.getByID["t16"] = `{"address":"t16","name":"fl1-coder-1","cwd":"/repo","parent":"t0","status":{"state":"idle"},"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-w1","fleet.harness":"agy","herdr.space":"sp1"}}`
+	mock.lsJSON = `{"terminals":[{"address":"t16","name":"fl1-coder-1","state":"live"}]}`
+	mock.runJSON = `{"address":"t1q","name":"fl1-coder-2","state":"live"}`
+	mock.getByID["t1q"] = `{"address":"t1q","state":"live","first_message":{"sent":true}}`
+	deps, out, stderr := testDeps(mock, map[string]string{
+		"HERDR_FLEET_CONFIG": emptyCfg,
+		"XDG_STATE_HOME":     t.TempDir(),
+	}, map[string]bool{"hc": true})
+
+	rc := Run(context.Background(), []string{"cycle", "t16", "--force", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("cycle rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+	}
+	var rec struct {
+		OldKept bool `json:"old_kept"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if rec.OldKept {
+		t.Fatalf("expected old_kept=false by default")
+	}
+	runIdx, connectIdx, killIdx, rmIdx := -1, -1, -1, -1
+	for i, c := range mock.calls {
+		if len(c) == 0 {
+			continue
+		}
+		switch c[0] {
+		case "run":
+			runIdx = i
+		case "connect":
+			connectIdx = i
+		case "kill":
+			killIdx = i
+		case "rm":
+			rmIdx = i
+		}
+	}
+	if !(runIdx >= 0 && connectIdx > runIdx && killIdx > connectIdx && rmIdx > killIdx) {
+		t.Fatalf("expected order run -> connect -> kill -> rm, got run=%d connect=%d kill=%d rm=%d calls=%v", runIdx, connectIdx, killIdx, rmIdx, mock.calls)
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(store.doc, &doc)
+	tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+	if tabs[0].(map[string]any)["id"] != "tab-orch" || tabs[2].(map[string]any)["id"] != "tab-worker" {
+		t.Fatalf("worker tab moved unexpectedly: %#v", tabs)
+	}
+	term := tabs[2].(map[string]any)["root"].(map[string]any)["children"].([]any)[0].(map[string]any)["content"].(map[string]any)["terminal"]
+	if term != "t1q" {
+		t.Fatalf("tabs[2] terminal = %v, want t1q", term)
+	}
+}
+
+func TestNew_OutliveParentDefaultAndOptOut(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+
+	t.Run("defaults to outlive-parent", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.runJSON = `{"address":"t5","name":"fl1-coder-1","state":"live"}`
+		mock.getByID["t5"] = `{"address":"t5","state":"live","first_message":{"sent":true}}`
+		deps, out, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "hello"}, deps); rc != 0 {
+			t.Fatalf("new rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+		}
+		if !strings.Contains(strings.Join(mock.findCall("run"), " "), "--outlive-parent") {
+			t.Fatalf("expected --outlive-parent by default, got %v", mock.findCall("run"))
+		}
+	})
+
+	t.Run("die-with-parent omits outlive-parent", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.runJSON = `{"address":"t6","name":"fl1-coder-1","state":"live"}`
+		mock.getByID["t6"] = `{"address":"t6","state":"live","first_message":{"sent":true}}`
+		deps, out, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--die-with-parent", "--", "hello"}, deps); rc != 0 {
+			t.Fatalf("new rc=%d out=%q stderr=%q", rc, out.String(), stderr.String())
+		}
+		if strings.Contains(strings.Join(mock.findCall("run"), " "), "--outlive-parent") {
+			t.Fatalf("did not expect --outlive-parent with --die-with-parent, got %v", mock.findCall("run"))
+		}
+	})
+}
+
+func TestEnvWithoutKey(t *testing.T) {
+	t.Parallel()
+	in := []string{"HC_TERMINAL_ID=t16", "HC_TERMINAL_SOCKET=/tmp/hc.sock", "PATH=/usr/bin"}
+	got := envWithoutKey(in, "HC_TERMINAL_ID")
+	if len(got) != 2 || got[0] != "HC_TERMINAL_SOCKET=/tmp/hc.sock" || got[1] != "PATH=/usr/bin" {
+		t.Fatalf("got %v, want HC_TERMINAL_ID stripped and HC_TERMINAL_SOCKET preserved", got)
+	}
 }

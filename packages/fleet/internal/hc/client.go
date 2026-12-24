@@ -10,11 +10,17 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Runner executes `hc` (or a test double) and separates stdout and stderr.
 type Runner interface {
 	Run(ctx context.Context, dir string, args ...string) (stdout, stderr []byte, exitCode int, err error)
+}
+
+// StdinRunner is an optional Runner extension that supplies stdin bytes.
+type StdinRunner interface {
+	RunWithInput(ctx context.Context, dir string, stdin []byte, args ...string) (stdout, stderr []byte, exitCode int, err error)
 }
 
 // ExecRunner invokes a binary from PATH using os/exec.
@@ -24,6 +30,11 @@ type ExecRunner struct {
 
 // Run executes the configured binary (default "hc") with args in dir.
 func (r ExecRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+	return r.RunWithInput(ctx, dir, nil, args...)
+}
+
+// RunWithInput executes the configured binary with stdin, args, and dir.
+func (r ExecRunner) RunWithInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	bin := r.Binary
 	if bin == "" {
 		bin = "hc"
@@ -31,6 +42,9 @@ func (r ExecRunner) Run(ctx context.Context, dir string, args ...string) ([]byte
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if dir != "" {
 		cmd.Dir = dir
+	}
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -138,6 +152,7 @@ type RunOptions struct {
 // Client provides typed access to `hc` subcommands.
 type Client struct {
 	runner Runner
+	rpcID  atomic.Int64
 }
 
 // New returns a Client backed by runner (or ExecRunner{"hc"} when nil).
@@ -148,8 +163,34 @@ func New(runner Runner) *Client {
 	return &Client{runner: runner}
 }
 
+func (c *Client) nextRPCID() int64 {
+	return c.rpcID.Add(1)
+}
+
 func (c *Client) call(ctx context.Context, args ...string) ([]byte, error) {
 	stdout, stderr, code, err := c.runner.Run(ctx, "", args...)
+	if err != nil {
+		return nil, fmt.Errorf("hc %s: %w", strings.Join(args, " "), err)
+	}
+	if code != 0 {
+		msg := strings.TrimSpace(string(stderr))
+		if msg == "" {
+			msg = strings.TrimSpace(string(stdout))
+		}
+		if msg == "" {
+			return nil, fmt.Errorf("hc %s failed with exit code %d", args[0], code)
+		}
+		return nil, fmt.Errorf("hc %s: %s", args[0], msg)
+	}
+	return stdout, nil
+}
+
+func (c *Client) callWithInput(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	sr, ok := c.runner.(StdinRunner)
+	if !ok {
+		return nil, fmt.Errorf("hc %s: runner does not support stdin input", strings.Join(args, " "))
+	}
+	stdout, stderr, code, err := sr.RunWithInput(ctx, "", stdin, args...)
 	if err != nil {
 		return nil, fmt.Errorf("hc %s: %w", strings.Join(args, " "), err)
 	}
