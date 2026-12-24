@@ -152,7 +152,7 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 
 	switch args[0] {
 	case "doctor":
-		return cmdDoctor(ctx, deps)
+		return cmdDoctor(ctx, args[1:], deps)
 	case "setup":
 		return cmdSetup(args[1:], deps)
 	case "hook":
@@ -216,7 +216,7 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `usage: fleet <command> [options]
 
-  doctor                         Check hc, core server, fleet-* templates, and harnesses
+  doctor [--fix]                 Check hc, core server, fleet-* templates, and harnesses
   setup [--dry-run] [--hooks-only] [--no-hooks]
                                  Link fleet-* templates into herdr-core and install
                                  orchestrator guard hooks into harness configs
@@ -309,7 +309,53 @@ cycle options:
 `)
 }
 
-func cmdDoctor(ctx context.Context, deps Deps) int {
+func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
+	fix := false
+	for _, arg := range args {
+		switch arg {
+		case "--fix":
+			fix = true
+		case "-h", "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet doctor [--fix]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "doctor: unknown option %q\n", arg)
+			return 2
+		}
+	}
+
+	if fix {
+		stateDir := config.StateDir(deps.Getenv)
+		movedLocks, err := lineage.MoveStaleLocks(stateDir)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "doctor --fix: stale locks: %v\n", err)
+			return 1
+		}
+		for _, p := range movedLocks {
+			_, _ = fmt.Fprintf(deps.Stdout, "doctor --fix: moved stale lock %s\n", p)
+		}
+
+		movedSockets := 0
+		sock := station.SocketPath(deps.Getenv)
+		if _, err := os.Stat(sock); err == nil {
+			if _, hErr := station.NewClient(sock).Health(ctx); hErr != nil {
+				dst := fmt.Sprintf("%s.stale.%d", sock, time.Now().UnixNano())
+				if rErr := os.Rename(sock, dst); rErr != nil {
+					_, _ = fmt.Fprintf(deps.Stderr, "doctor --fix: move dead socket %s: %v\n", sock, rErr)
+					return 1
+				}
+				movedSockets++
+				_, _ = fmt.Fprintf(deps.Stdout, "doctor --fix: moved dead socket %s\n", dst)
+			}
+		}
+
+		if len(movedLocks) == 0 && movedSockets == 0 {
+			_, _ = fmt.Fprintln(deps.Stdout, "doctor --fix: nothing to fix")
+		} else {
+			_, _ = fmt.Fprintf(deps.Stdout, "doctor --fix: moved %d stale lock(s), %d dead socket(s)\n", len(movedLocks), movedSockets)
+		}
+	}
+
 	if _, err := deps.LookPath("hc"); err != nil {
 		_, _ = fmt.Fprintln(deps.Stdout, "hc: missing (not on PATH)")
 		return 1

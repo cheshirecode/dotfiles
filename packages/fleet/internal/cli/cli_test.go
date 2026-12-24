@@ -3298,3 +3298,93 @@ func TestRun_RecordsAgyConversationBinding(t *testing.T) {
 		t.Fatalf("binding = %q, want conv-uuid-999", string(data))
 	}
 }
+
+func TestCmdDoctor_Fix(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unknown flag exits 2", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{
+			"XDG_STATE_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"doctor", "--bogus"}, deps); rc != 2 {
+			t.Fatalf("rc=%d, want 2 (stderr=%q)", rc, stderr.String())
+		}
+	})
+
+	t.Run("moves stale lock aside and exits 0", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		stateDir := filepath.Join(stateHome, "herdr-fleet")
+		unlock, err := lineage.Lock(stateDir, "lin-stale-doc")
+		if err != nil {
+			t.Fatalf("Lock() error: %v", err)
+		}
+		unlock()
+
+		cfgDir := filepath.Join(t.TempDir(), "herdr-fleet")
+		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(cfgDir, "config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"harness_order":["hc"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{
+			"XDG_STATE_HOME":     stateHome,
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"HOME":               t.TempDir(),
+		}, map[string]bool{"hc": true, "claude": true})
+		rc := Run(context.Background(), []string{"doctor", "--fix"}, deps)
+		if rc != 0 {
+			t.Fatalf("rc=%d, want 0 (out=%q stderr=%q)", rc, out.String(), stderr.String())
+		}
+		if !strings.Contains(out.String(), "moved 1 stale lock(s), 0 dead socket(s)") {
+			t.Errorf("unexpected output: %q", out.String())
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "lineage", "lin-stale-doc.lock")); !os.IsNotExist(err) {
+			t.Errorf("stale lock should have been moved aside, stat err=%v", err)
+		}
+	})
+
+	t.Run("never touches live station socket", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		stateDir := filepath.Join(stateHome, "herdr-fleet")
+		runtimeDir := t.TempDir()
+		sock := station.SocketPath(func(k string) string {
+			if k == "XDG_RUNTIME_DIR" {
+				return runtimeDir
+			}
+			return ""
+		})
+		srv := station.NewServer(station.ServerConfig{
+			SocketPath: sock,
+			StateDir:   stateDir,
+			HC:         hc.New(newMockHC()),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.Serve(ctx) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := station.NewClient(sock).Health(ctx); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		deps, out, _ := testDeps(newMockHC(), map[string]string{
+			"XDG_STATE_HOME":  stateHome,
+			"XDG_RUNTIME_DIR": runtimeDir,
+			"HOME":            t.TempDir(),
+		}, map[string]bool{"hc": true})
+		_ = Run(context.Background(), []string{"doctor", "--fix"}, deps)
+		if _, err := os.Stat(sock); err != nil {
+			t.Fatalf("live station socket must not be moved, stat err=%v (out=%q)", err, out.String())
+		}
+		cancel()
+		<-errCh
+	})
+}

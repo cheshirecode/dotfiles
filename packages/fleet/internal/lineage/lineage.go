@@ -195,3 +195,63 @@ func RecordCycle(stateDir, lineageID string, entry CycleEntry) error {
 	cleanup = false
 	return nil
 }
+
+// MoveStaleLocks scans <stateDir>/lineage for unheld *.lock files and moves
+// them non-destructively into <stateDir>/lineage/stale/<name>.<unix-ns>.
+// Actively held flock files are left untouched, and a missing lock directory
+// returns (nil, nil).
+//
+// Caveat: moving an unheld flock file can theoretically race a concurrent
+// Lock() opener between ReadDir and Rename; files are renamed aside rather
+// than deleted so no lock data is destroyed.
+func MoveStaleLocks(stateDir string) ([]string, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil, errors.New("lineage: empty state dir")
+	}
+	dir := filepath.Join(stateDir, "lineage")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lineage: read dir %s: %w", dir, err)
+	}
+
+	var moved []string
+	staleDir := filepath.Join(dir, "stale")
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+		lockPath := filepath.Join(dir, entry.Name())
+		f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return moved, fmt.Errorf("lineage: open lock %s: %w", lockPath, err)
+		}
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err != nil {
+			_ = f.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+				continue
+			}
+			return moved, fmt.Errorf("lineage: flock %s: %w", lockPath, err)
+		}
+		if err := os.MkdirAll(staleDir, 0o755); err != nil {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			return moved, fmt.Errorf("lineage: create stale dir %s: %w", staleDir, err)
+		}
+		dst := filepath.Join(staleDir, fmt.Sprintf("%s.%d", entry.Name(), time.Now().UnixNano()))
+		renameErr := os.Rename(lockPath, dst)
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		if renameErr != nil {
+			return moved, fmt.Errorf("lineage: move stale lock %s: %w", lockPath, renameErr)
+		}
+		moved = append(moved, dst)
+	}
+	return moved, nil
+}

@@ -275,6 +275,9 @@ func TestNoRawHCSendOutsideDeliver(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..")
 	var hits []string
+	scanned := 0
+	sawCLI := false
+	sawStation := false
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -285,6 +288,13 @@ func TestNoRawHCSendOutsideDeliver(t *testing.T) {
 		rel := filepath.ToSlash(path)
 		if rel == "../hc/deliver.go" || rel == "../hc/client.go" {
 			return nil
+		}
+		scanned++
+		if rel == "../cli/cli.go" {
+			sawCLI = true
+		}
+		if rel == "../station/station.go" {
+			sawStation = true
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -299,6 +309,9 @@ func TestNoRawHCSendOutsideDeliver(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
+	}
+	if scanned == 0 || !sawCLI || !sawStation {
+		t.Fatalf("inert guard: scanned=%d sawCLI=%v sawStation=%v", scanned, sawCLI, sawStation)
 	}
 	if len(hits) > 0 {
 		t.Fatalf("found raw .Send( calls outside internal/hc/deliver.go (route through Deliver):\n%s", strings.Join(hits, "\n"))

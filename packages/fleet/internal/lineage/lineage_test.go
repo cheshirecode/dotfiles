@@ -174,3 +174,50 @@ func TestRetiredAddresses(t *testing.T) {
 		t.Fatalf("RetiredAddresses(lin-ret) = %v, want {t1:true, t2:true}", got)
 	}
 }
+
+func TestMoveStaleLocks(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+
+	// Missing directory returns (nil, nil).
+	moved, err := MoveStaleLocks(stateDir)
+	if err != nil {
+		t.Fatalf("MoveStaleLocks(missing dir) unexpected error: %v", err)
+	}
+	if moved != nil {
+		t.Fatalf("MoveStaleLocks(missing dir) = %v, want nil", moved)
+	}
+
+	// Create an actively held lock and an unheld stale lock.
+	unlockHeld, err := Lock(stateDir, "lin-held")
+	if err != nil {
+		t.Fatalf("Lock(lin-held) error: %v", err)
+	}
+	defer unlockHeld()
+
+	unlockStale, err := Lock(stateDir, "lin-stale")
+	if err != nil {
+		t.Fatalf("Lock(lin-stale) error: %v", err)
+	}
+	unlockStale()
+
+	moved, err = MoveStaleLocks(stateDir)
+	if err != nil {
+		t.Fatalf("MoveStaleLocks() error: %v", err)
+	}
+	if len(moved) != 1 {
+		t.Fatalf("moved = %v, want 1 file", moved)
+	}
+	if !strings.Contains(filepath.ToSlash(moved[0]), "/lineage/stale/lin-stale.lock.") {
+		t.Errorf("moved[0] = %q, want under /lineage/stale/lin-stale.lock.*", moved[0])
+	}
+	if _, err := os.Stat(moved[0]); err != nil {
+		t.Errorf("moved destination missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "lineage", "lin-stale.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale lock should have been moved aside, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "lineage", "lin-held.lock")); err != nil {
+		t.Errorf("held lock must stay untouched, stat err = %v", err)
+	}
+}
