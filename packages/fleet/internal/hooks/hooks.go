@@ -1,0 +1,703 @@
+// Package hooks implements the fleet-orchestrator guard: a policy that blocks
+// hands-on file edits and mutating shell commands in fleet-orchestrator
+// sessions, per-harness pre-tool payload adapters, and an idempotent
+// multi-harness installer.
+package hooks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// LaneOrchestrator is the only lane the guard restricts.
+	LaneOrchestrator = "fleet-orchestrator"
+
+	// EnvAllowDirect bypasses the guard for the calling session.
+	EnvAllowDirect = "FLEET_ALLOW_DIRECT"
+	// EnvLane carries the session's resolved fleet lane (see agent.Exec).
+	EnvLane = "FLEET_LANE"
+	// EnvTerminalID carries the herdr terminal id inside fleet sessions.
+	EnvTerminalID = "HC_TERMINAL_ID"
+
+	// HookName identifies the guard hook group in installed configs.
+	HookName = "fleet-orchestrator-guard"
+
+	// DecisionAllow / DecisionDeny are the two policy verdicts.
+	DecisionAllow = "allow"
+	DecisionDeny  = "deny"
+)
+
+// Input is the harness-agnostic pre-tool call.
+type Input struct {
+	Tool string
+	Args map[string]any
+}
+
+// Decision is the policy verdict for one tool call.
+type Decision struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// PolicyEnv supplies environment lookups so evaluation is unit-testable.
+// LaneLookup optionally resolves the caller's lane via hc when FLEET_LANE is
+// unset; it must return "" when the lane cannot be determined.
+type PolicyEnv struct {
+	Getenv     func(string) string
+	LaneLookup func(ctx context.Context, termID string) (string, error)
+}
+
+// Evaluate applies the orchestrator guard policy to one tool call.
+//
+// Non-orchestrator sessions pass through with zero subprocesses: FLEET_LANE
+// settles it, and only an unset lane plus a set HC_TERMINAL_ID triggers the
+// optional hc lookup.
+func Evaluate(ctx context.Context, in Input, env PolicyEnv) Decision {
+	getenv := env.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	if getenv(EnvAllowDirect) == "1" {
+		return Decision{Decision: DecisionAllow}
+	}
+
+	lane := strings.TrimSpace(getenv(EnvLane))
+	if lane == "" {
+		if termID := strings.TrimSpace(getenv(EnvTerminalID)); termID != "" && env.LaneLookup != nil {
+			if resolved, err := env.LaneLookup(ctx, termID); err == nil {
+				lane = strings.TrimSpace(resolved)
+			}
+		}
+	}
+	if lane != LaneOrchestrator {
+		return Decision{Decision: DecisionAllow}
+	}
+
+	switch classifyTool(in.Tool) {
+	case kindEdit:
+		return evaluateEdit(in.Args)
+	case kindShell:
+		return evaluateShell(in.Args)
+	case kindUnknownTool:
+		return Decision{Decision: DecisionDeny, Reason: unparseablePayloadReason}
+	default:
+		return Decision{Decision: DecisionAllow}
+	}
+}
+
+const unparseablePayloadReason = "fleet-orchestrator guard: could not parse the tool name from this hook payload; failing closed for " + LaneOrchestrator + " sessions (set " + EnvAllowDirect + "=1 to override, or report this as a fleet bug)"
+
+func delegationHint() string {
+	return "orchestrator sessions must delegate hands-on work: spawn a lane session with `fleet new` or message one with `fleet send`. To bypass this guard, set " + EnvAllowDirect + "=1"
+}
+
+// Tool classification.
+
+type toolKind int
+
+const (
+	kindEdit toolKind = iota
+	kindShell
+	kindOther
+	kindUnknownTool
+)
+
+var editTools = map[string]bool{
+	"write_file":                true,
+	"edit_file":                 true,
+	"replace_file_content":      true,
+	"multi_replace_file_content": true,
+	"write_to_file":             true,
+	"write":                     true,
+	"edit":                      true,
+	"multiedit":                 true,
+	"notebookedit":              true,
+	"replace":                   true,
+	"patch":                     true,
+}
+
+var shellTools = map[string]bool{
+	"run_command":       true,
+	"bash":              true,
+	"run_shell_command": true,
+}
+
+func classifyTool(tool string) toolKind {
+	name := strings.ToLower(strings.TrimSpace(tool))
+	if name == "" {
+		return kindUnknownTool
+	}
+	switch {
+	case editTools[name]:
+		return kindEdit
+	case shellTools[name]:
+		return kindShell
+	default:
+		return kindOther
+	}
+}
+
+// Edit policy.
+
+func evaluateEdit(args map[string]any) Decision {
+	path := argPath(args)
+	if path == "" {
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: could not determine the target path of this file edit; failing closed. " + delegationHint(),
+		}
+	}
+	if pathAllowed(path) {
+		return Decision{Decision: DecisionAllow}
+	}
+	return Decision{
+		Decision: DecisionDeny,
+		Reason: fmt.Sprintf("fleet-orchestrator guard: direct edit of %q is blocked. %s", path, delegationHint()),
+	}
+}
+
+// pathAllowed reports whether an edit target is in a permitted scratch area:
+// /tmp, the fleet state directory, or an Antigravity brain directory.
+func pathAllowed(path string) bool {
+	p := filepath.Clean(path)
+	if p == "/tmp" || strings.HasPrefix(p, "/tmp/") {
+		return true
+	}
+	if strings.Contains(p, "/.local/state/herdr-fleet/") || strings.HasSuffix(p, "/.local/state/herdr-fleet") {
+		return true
+	}
+	if idx := strings.Index(p, "/.gemini/antigravity"); idx >= 0 {
+		rest := p[idx+len("/.gemini/antigravity"):]
+		// rest looks like "<suffix>/brain..." with the suffix (if any) not
+		// itself a path: e.g. "-1/brain/x" or "/brain/x".
+		if rest == "/brain" {
+			return true
+		}
+		if brainIdx := strings.Index(rest, "/brain/"); brainIdx >= 0 && !strings.Contains(rest[:brainIdx], "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// argPath extracts the edit target from common tool-argument spellings.
+func argPath(args map[string]any) string {
+	for _, key := range []string{
+		"file_path", "filePath",
+		"notebook_path", "notebookPath",
+		"target_file", "targetFile",
+		"path", "filename", "file",
+	} {
+		if v, ok := args[key]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// Shell policy.
+
+func evaluateShell(args map[string]any) Decision {
+	command := argCommand(args)
+	if command == "" {
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: could not parse the shell command from this hook payload; failing closed. " + delegationHint(),
+		}
+	}
+	if reason := checkSubstitution(command); reason != "" {
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: " + reason + ". " + delegationHint(),
+		}
+	}
+	for _, seg := range splitSegments(command) {
+		if allowed, reason := segmentAllowed(seg); !allowed {
+			return Decision{
+				Decision: DecisionDeny,
+				Reason:   "fleet-orchestrator guard: " + reason + ". " + delegationHint(),
+			}
+		}
+	}
+	return Decision{Decision: DecisionAllow}
+}
+
+// checkSubstitution denies command substitution ($(...), backticks) and
+// process substitution (<(...), >(...)) outside single quotes: their payload
+// executes and would be invisible to the per-segment allowlist. Inside double
+// quotes substitution still executes, so only single quotes are safe.
+// Backslash escapes are modeled like bash: outside single quotes (including
+// inside double quotes) a backslash makes the next byte literal, so \' is a
+// literal quote and never toggles the single-quote state.
+func checkSubstitution(cmd string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if inSingle {
+			continue
+		}
+		if c == '\\' {
+			i++ // escaped byte is literal (\' does not quote; \$ does not substitute)
+			continue
+		}
+		if c == '"' {
+			inDouble = !inDouble
+			continue
+		}
+		switch {
+		case !inDouble && c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
+			return "ANSI-C quoting $'...' is not allowed"
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			return "command substitution $(...) is not allowed"
+		case c == '`':
+			return "backtick command substitution is not allowed"
+		case (c == '<' || c == '>') && i+1 < len(cmd) && cmd[i+1] == '(':
+			return "process substitution is not allowed"
+		}
+	}
+	return ""
+}
+
+// argCommand extracts the command string from common shell-argument spellings.
+func argCommand(args map[string]any) string {
+	for _, key := range []string{
+		"command", "cmd", "script", "shell_command", "shellCommand",
+		"commandLine", "CommandLine",
+	} {
+		if v, ok := args[key]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+var approvedStandalone = map[string]bool{
+	"ls": true, "cat": true, "head": true, "tail": true, "wc": true,
+	"find": true, "grep": true, "rg": true, "zg": true, "which": true,
+	"pwd": true, "stat": true, "file": true, "test": true, "[": true,
+	"echo": true, "printf": true, "true": true, "false": true,
+}
+
+var knownDenials = map[string]string{
+	"hc":     "raw hc commands are not allowed here — orchestrate with fleet (new/send/report/await) instead",
+	"rm":     "file deletion is hands-on work",
+	"mv":     "file moves are hands-on work",
+	"cp":     "file copies are hands-on work",
+	"mkdir":  "file creation is hands-on work",
+	"touch":  "file creation is hands-on work",
+	"sed":    "in-place text editing (e.g. sed -i) is hands-on work",
+	"tee":    "writing files from the shell is hands-on work",
+	"chmod":  "permission changes are hands-on work",
+	"chown":  "ownership changes are hands-on work",
+	"ln":     "link creation is hands-on work",
+	"tar":    "archive mutation is hands-on work",
+	"curl":   "network fetches from the shell are hands-on work",
+	"wget":   "network fetches from the shell are hands-on work",
+	"gh":     "forge commands are hands-on work",
+	"go":     "build/test commands are hands-on work",
+	"npm":    "build/test commands are hands-on work",
+	"pnpm":   "build/test commands are hands-on work",
+	"yarn":   "build/test commands are hands-on work",
+	"pytest": "test commands are hands-on work",
+	"cargo":  "build/test commands are hands-on work",
+	"make":   "build commands are hands-on work",
+	"python": "script execution is hands-on work",
+	"python3": "script execution is hands-on work",
+	"pip":    "package mutation is hands-on work",
+	"ruff":   "lint/fix commands are hands-on work",
+	"shellcheck": "lint commands are hands-on work",
+}
+
+var gitReadOnly = map[string]bool{
+	"status": true, "diff": true, "log": true, "show": true,
+	"branch": true, "rev-parse": true,
+}
+
+var dockerReadOnly = map[string]bool{
+	"ps": true, "images": true, "inspect": true, "logs": true,
+}
+
+var findMutating = map[string]bool{
+	"-delete": true, "-exec": true, "-execdir": true, "-ok": true, "-okdir": true,
+	"-fprint": true, "-fprint0": true, "-fprintf": true, "-fls": true,
+}
+
+var gitBranchDenyFlags = map[string]bool{
+	"-d": true, "-D": true, "-m": true, "-M": true, "-c": true, "-C": true,
+	"-u": true, "--delete": true, "--move": true, "--copy": true,
+	"--set-upstream-to": true, "--unset-upstream": true,
+}
+
+var gitBranchReadOnlyFlags = map[string]bool{
+	"-a": true, "--all": true, "-r": true, "--remotes": true,
+	"-v": true, "-vv": true, "--list": true, "--show-current": true,
+	"--contains": true, "--merged": true, "--no-merged": true,
+	"--format": true, "--sort": true, "--points-at": true, "--color": true,
+}
+
+// gitBranchAllowed accepts only read-only `git branch` invocations: no
+// arguments at all (plain listing), read-only flags, or value-taking read-only
+// flags. A bare branch name creates a branch, so it is denied.
+func gitBranchAllowed(args []string) (bool, string) {
+	valueFlags := map[string]bool{
+		"--format": true, "--sort": true, "--contains": true,
+		"--merged": true, "--no-merged": true, "--points-at": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			if idx := strings.Index(a, "="); idx > 0 {
+				if gitBranchDenyFlags[a[:idx]] {
+					return false, fmt.Sprintf("git branch flag %q is mutating", a[:idx])
+				}
+				continue
+			}
+			if gitBranchDenyFlags[a] {
+				return false, fmt.Sprintf("git branch flag %q is mutating", a)
+			}
+			if !gitBranchReadOnlyFlags[a] {
+				return false, fmt.Sprintf("git branch flag %q is not on the read-only allowlist", a)
+			}
+			if valueFlags[a] && i+1 < len(args) {
+				i++ // consume the flag's value (a ref or format string)
+			}
+			continue
+		}
+		return false, fmt.Sprintf("git branch %q would create or modify a branch", a)
+	}
+	return true, ""
+}
+
+// segmentAllowed checks one chained/piped shell segment. It reports the raw
+// failing token in the reason so the deny message names the offending command.
+func segmentAllowed(seg string) (bool, string) {
+	if reason := checkRedirect(seg); reason != "" {
+		return false, reason
+	}
+	fields := strings.Fields(seg)
+	i := 0
+	for i < len(fields) && isEnvAssignment(fields[i]) {
+		i++
+	}
+	if i >= len(fields) {
+		return true, "" // empty segment or pure env assignment
+	}
+	name := filepath.Base(fields[i])
+	args := fields[i+1:]
+	switch name {
+	case "fleet":
+		return true, ""
+	case "git":
+		if len(args) == 0 {
+			return false, "git requires a read-only subcommand"
+		}
+		if !gitReadOnly[args[0]] {
+			return false, fmt.Sprintf("git subcommand %q is mutating or not read-only", args[0])
+		}
+		if args[0] == "branch" {
+			if allowed, reason := gitBranchAllowed(args[1:]); !allowed {
+				return false, reason
+			}
+		}
+		return true, ""
+	case "docker":
+		if len(args) > 0 && dockerReadOnly[args[0]] {
+			return true, ""
+		}
+		sub := "-"
+		if len(args) > 0 {
+			sub = args[0]
+		}
+		return false, fmt.Sprintf("docker subcommand %q is mutating or not read-only", sub)
+	case "find":
+		for _, a := range args {
+			if findMutating[a] {
+				return false, fmt.Sprintf("find primary %q mutates the filesystem", a)
+			}
+		}
+		return true, ""
+	}
+	if approvedStandalone[name] {
+		return true, ""
+	}
+	if hint, ok := knownDenials[name]; ok {
+		return false, fmt.Sprintf("command %q is not allowed: %s", name, hint)
+	}
+	return false, fmt.Sprintf("command %q is not on the orchestrator read-only allowlist", name)
+}
+
+func isEnvAssignment(field string) bool {
+	eq := strings.Index(field, "=")
+	return eq > 0 && !strings.ContainsAny(field[:eq], "/$")
+}
+
+// checkRedirect returns a non-empty deny reason when the segment redirects
+// output (>, >>, &>) anywhere outside /tmp (and /dev/null). File-descriptor
+// duplication (2>&1, 1>&2, >&2, >&-) redirects between fds and is allowed.
+func checkRedirect(seg string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(seg); i++ {
+		switch c := seg[i]; {
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case inSingle || inDouble:
+		case c == '\\':
+			// escaped byte is literal outside single quotes (\> does not
+			// redirect, \& does not split): skip it
+			i++
+		case c == '&' && i+1 < len(seg) && seg[i+1] == '>':
+			// &> or &>>: redirect stdout+stderr like > or >>
+			j := i + 2
+			if j < len(seg) && seg[j] == '>' {
+				j++
+			}
+			reason, next := validateRedirectTarget(seg, j)
+			if reason != "" {
+				return reason
+			}
+			i = next - 1
+		case c == '>':
+			j := i + 1
+			if j < len(seg) && seg[j] == '>' {
+				j++
+			}
+			if j < len(seg) && seg[j] == '&' {
+				// >&N / >&- : fd duplication, not a file redirect
+				k := j + 1
+				if k < len(seg) && seg[k] == '-' {
+					k++
+				}
+				for k < len(seg) && seg[k] >= '0' && seg[k] <= '9' {
+					k++
+				}
+				i = k - 1
+				continue
+			}
+			reason, next := validateRedirectTarget(seg, j)
+			if reason != "" {
+				return reason
+			}
+			i = next - 1
+		}
+	}
+	return ""
+}
+
+// validateRedirectTarget checks the redirect target starting at index start.
+// It returns a deny reason ("" when allowed) and the index just past the
+// target so the caller can keep scanning for further redirects.
+func validateRedirectTarget(seg string, start int) (string, int) {
+	rest := strings.TrimLeft(seg[start:], " \t")
+	if rest == "" {
+		return "output redirection without a target path", start
+	}
+	target := rest
+	end := strings.IndexAny(rest, " \t")
+	if end >= 0 {
+		target = rest[:end]
+	}
+	clean := strings.Trim(target, "'\"")
+	if clean == "/tmp" || strings.HasPrefix(clean, "/tmp/") || clean == "/dev/null" {
+		return "", start + (len(seg[start:]) - len(rest)) + len(target)
+	}
+	return fmt.Sprintf("output redirection to %q is not allowed (only /tmp)", target), start
+}
+
+// splitSegments splits a shell command on &&, ||, ;, |, &, and newlines
+// outside quotes. Redirect operators that contain & or | (&>, 2>&1, >&2) are
+// kept inside their segment for the redirect check instead of splitting.
+func splitSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	inSingle, inDouble, inANSI := false, false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case inANSI:
+			cur.WriteByte(c)
+			if c == '\\' && i+1 < len(cmd) {
+				i++
+				cur.WriteByte(cmd[i])
+			} else if c == '\'' {
+				inANSI = false
+			}
+		case inSingle:
+			cur.WriteByte(c)
+			if c == '\'' {
+				inSingle = false
+			}
+		case inDouble:
+			cur.WriteByte(c)
+			if c == '\\' && i+1 < len(cmd) {
+				i++
+				cur.WriteByte(cmd[i])
+			} else if c == '"' {
+				inDouble = false
+			}
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
+			inANSI = true
+			cur.WriteString("$'")
+			i++
+		case c == '\\' && i+1 < len(cmd):
+			// Outside single quotes an escaped byte is literal: \' does not
+			// quote, \& and \; do not separate. Inside single quotes the
+			// backslash is handled by the inSingle case above.
+			cur.WriteByte(c)
+			i++
+			cur.WriteByte(cmd[i])
+		case c == '\'':
+			inSingle = true
+			cur.WriteByte(c)
+		case c == '"':
+			inDouble = true
+			cur.WriteByte(c)
+		case c == '\n' || c == '\r':
+			// newline-separated statements are separate commands
+			segs = append(segs, cur.String())
+			cur.Reset()
+		case c == '&' && i+1 < len(cmd) && cmd[i+1] == '&':
+			segs = append(segs, cur.String())
+			cur.Reset()
+			i++
+		case c == '|' && i+1 < len(cmd) && cmd[i+1] == '|':
+			segs = append(segs, cur.String())
+			cur.Reset()
+			i++
+		case c == '&' && i+1 < len(cmd) && cmd[i+1] == '>':
+			// &> / &>> file redirect: keep for the redirect check
+			cur.WriteString("&>")
+			i++
+		case c == '&':
+			last := byte(0)
+			if s := cur.String(); len(s) > 0 {
+				last = s[len(s)-1]
+			}
+			if i+1 < len(cmd) && cmd[i+1] >= '0' && cmd[i+1] <= '9' && last == '>' {
+				// fd duplication (2>&1, >&2): part of the command
+				cur.WriteByte(c)
+				continue
+			}
+			segs = append(segs, cur.String())
+			cur.Reset()
+		case c == ';' || c == '|':
+			segs = append(segs, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	segs = append(segs, cur.String())
+
+	out := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		seg = strings.TrimSpace(seg)
+		if seg != "" {
+			out = append(out, seg)
+		}
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
+// Payload adapters.
+
+// ParseInput converts harness-specific pre-tool stdin JSON into Input.
+// Supported harnesses: agy (protojson camelCase toolCall), claude and gemini
+// (tool_name/tool_input), opencode (tool/args). Any payload shape that yields
+// no tool name produces an Input with an empty Tool, which Evaluate fails
+// closed on for orchestrator sessions.
+func ParseInput(harness string, raw []byte) (Input, error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return Input{}, nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return Input{}, fmt.Errorf("parse %s hook payload: %w", harness, err)
+	}
+	var tool string
+	var args map[string]any
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "agy":
+		call, _ := doc["toolCall"].(map[string]any)
+		tool, _ = call["name"].(string)
+		args = argsFromAny(call["args"])
+	case "claude", "gemini":
+		tool, _ = doc["tool_name"].(string)
+		args = argsFromAny(doc["tool_input"])
+	default: // opencode and tolerant fallbacks
+		tool = stringFromAny(doc["tool"], doc["tool_name"])
+		args = argsFromAny(firstOf(doc, "args", "tool_input", "arguments", "input"))
+	}
+	return Input{Tool: tool, Args: args}, nil
+}
+
+func firstOf(doc map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := doc[k]; ok {
+			return v
+		}
+	}
+	return nil
+}
+
+func stringFromAny(vals ...any) string {
+	for _, v := range vals {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// argsFromAny decodes an args payload that may arrive as an object or as a
+// JSON string (protojson Struct round-trips and some harness encodings).
+func argsFromAny(v any) map[string]any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return typed
+	case string:
+		var m map[string]any
+		if err := json.Unmarshal([]byte(typed), &m); err == nil {
+			return m
+		}
+	}
+	return map[string]any{}
+}
+
+// FormatOutput renders a Decision in the harness's expected JSON shape.
+func FormatOutput(harness string, d Decision) string {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "claude":
+		if d.Decision == DecisionDeny {
+			out := map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":            "PreToolUse",
+					"permissionDecision":       "deny",
+					"permissionDecisionReason": d.Reason,
+				},
+			}
+			b, _ := json.Marshal(out)
+			return string(b)
+		}
+		return "{}"
+	default: // agy, gemini, opencode
+		b, _ := json.Marshal(d)
+		return string(b)
+	}
+}

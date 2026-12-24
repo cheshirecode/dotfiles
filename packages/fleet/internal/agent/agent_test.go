@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -199,6 +200,50 @@ func TestWrapDirenv(t *testing.T) {
 			t.Fatalf("expected warning in stderr, got %q", stderr.String())
 		}
 	})
+}
+
+func TestExec_ExportsFleetLaneAndHarness(t *testing.T) {
+	t.Setenv("FLEET_LANE", "stale-lane")
+	t.Setenv("FLEET_HARNESS", "stale-harness")
+
+	var gotArgv0 string
+	var gotArgv []string
+	var gotEnvv []string
+	env := Env{
+		Getenv: func(string) string { return "" },
+		LookPath: func(name string) (string, error) {
+			return "/bin/" + name, nil
+		},
+		Exec: func(argv0 string, argv []string, envv []string) error {
+			gotArgv0, gotArgv, gotEnvv = argv0, argv, envv
+			return nil
+		},
+	}
+	resolved := Resolved{Harness: "claude", Lane: "fleet-orchestrator", Cmd: []string{"claude"}}
+	if err := Exec(context.Background(), resolved, env); err != nil {
+		t.Fatalf("Exec() error: %v", err)
+	}
+	if gotArgv0 != "/bin/claude" || !reflect.DeepEqual(gotArgv, []string{"claude"}) {
+		t.Fatalf("got argv0 %q argv %v", gotArgv0, gotArgv)
+	}
+	var laneVals, harnessVals []string
+	for _, entry := range gotEnvv {
+		switch {
+		case strings.HasPrefix(entry, "FLEET_LANE="):
+			laneVals = append(laneVals, strings.TrimPrefix(entry, "FLEET_LANE="))
+		case strings.HasPrefix(entry, "FLEET_HARNESS="):
+			harnessVals = append(harnessVals, strings.TrimPrefix(entry, "FLEET_HARNESS="))
+		}
+	}
+	if len(laneVals) != 1 || laneVals[0] != "fleet-orchestrator" {
+		t.Fatalf("FLEET_LANE entries %v, want exactly one fleet-orchestrator", laneVals)
+	}
+	if len(harnessVals) != 1 || harnessVals[0] != "claude" {
+		t.Fatalf("FLEET_HARNESS entries %v, want exactly one claude", harnessVals)
+	}
+	if !slices.Contains(gotEnvv, "PATH="+os.Getenv("PATH")) {
+		t.Fatalf("existing env vars must be preserved; missing PATH among %d entries", len(gotEnvv))
+	}
 }
 
 func TestFormatCommand_QuotesSpaces(t *testing.T) {

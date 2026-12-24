@@ -107,6 +107,19 @@ else
   echo "  warning: go not found on PATH — skipped building $BIN_DIR/fleet" >&2
 fi
 
+# Install the orchestrator guard hooks into harness configs (agy, claude,
+# gemini, opencode; codex is reported unsupported). Runs after the build so the
+# installed fleet binary is the one the hooks invoke. Dry-run only prints the
+# plan: executing a possibly stale installed binary could abort the script
+# under set -e before the symlink cleanup below runs.
+if [[ $DRY_RUN -eq 1 ]]; then
+  echo "  [dry-run] $BIN_DIR/fleet setup --hooks-only"
+elif [[ -x "$BIN_DIR/fleet" ]]; then
+  "$BIN_DIR/fleet" setup --hooks-only
+else
+  echo "  warning: fleet binary missing at $BIN_DIR/fleet — skipped harness hook install" >&2
+fi
+
 # Clean up superseded bash symlinks if they still point into this repo.
 remove_old_symlink "$REPO_ROOT/bin/herdr-fleet" "$BIN_DIR/herdr-fleet"
 remove_old_symlink "$REPO_ROOT/bin/herdr-agent" "$BIN_DIR/herdr-agent"

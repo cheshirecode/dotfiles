@@ -1,0 +1,410 @@
+package hooks
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Check states: ok (guard installed), absent (not installed), broken (config
+// exists but is invalid or hostile to merging), unsupported (no hook API).
+const (
+	StateOK          = "ok"
+	StateAbsent      = "absent"
+	StateBroken      = "broken"
+	StateUnsupported = "unsupported"
+)
+
+// Options configures Check and Install. Home must be set explicitly (tests use
+// t.TempDir()); Install refuses to guess.
+type Options struct {
+	Home   string
+	DryRun bool
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// CheckResult is the four-state per-harness hook status.
+type CheckResult struct {
+	Harness string `json:"harness"`
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+// Harnesses lists the harnesses the installer knows about, in install order.
+func Harnesses() []string {
+	return []string{"agy", "claude", "gemini", "opencode", "codex"}
+}
+
+type jsonSpec struct {
+	harness string
+	relPath string
+	topKeys []string // nested path to the hook-entry array
+	matcher string
+	command string
+}
+
+var jsonSpecs = []jsonSpec{
+	{
+		harness: "agy",
+		relPath: filepath.Join(".gemini", "config", "hooks.json"),
+		// Antigravity hooks.json keys each hook group by name, mapping to its
+		// event configuration (agy-customizations/docs/hooks.md):
+		// {"fleet-orchestrator-guard": {"PreToolUse": [...]}}.
+		topKeys: []string{"fleet-orchestrator-guard", "PreToolUse"},
+		matcher: "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+		command: "fleet hook pre-tool --harness agy",
+	},
+	{
+		harness: "claude",
+		relPath: filepath.Join(".claude", "settings.json"),
+		topKeys: []string{"hooks", "PreToolUse"},
+		matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash",
+		command: "fleet hook pre-tool --harness claude",
+	},
+	{
+		harness: "gemini",
+		relPath: filepath.Join(".gemini", "settings.json"),
+		topKeys: []string{"hooks", "BeforeTool"},
+		matcher: "write_file|replace|run_shell_command",
+		command: "fleet hook pre-tool --harness gemini",
+	},
+}
+
+var opencodeRelPath = filepath.Join(".config", "opencode", "plugins", "fleet-orchestrator-guard.js")
+const opencodeCommand = "fleet hook pre-tool --harness opencode"
+
+func (o *Options) out() io.Writer {
+	if o.Stdout == nil {
+		return io.Discard
+	}
+	return o.Stdout
+}
+
+func configPath(home, rel string) string {
+	return filepath.Join(home, rel)
+}
+
+// Check reports the four-state hook status for every harness. It only reads
+// files, never spawns subprocesses. An unset Home is an error so diagnostics
+// cannot silently probe the wrong machine's home.
+func Check(opts Options) ([]CheckResult, error) {
+	if opts.Home == "" {
+		return nil, fmt.Errorf("hooks: HOME is unset; cannot locate harness configs")
+	}
+	results := make([]CheckResult, 0, len(Harnesses()))
+	for _, spec := range jsonSpecs {
+		results = append(results, checkJSON(opts, spec))
+	}
+	results = append(results, checkOpencode(opts))
+	results = append(results, CheckResult{
+		Harness: "codex",
+		State:   StateUnsupported,
+		Detail:  "codex CLI has no pre-tool blocking hook API; guard not installable (report unsupported, not skipped silently)",
+	})
+	return results, nil
+}
+
+func checkJSON(opts Options, spec jsonSpec) CheckResult {
+	path := configPath(opts.Home, spec.relPath)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return CheckResult{Harness: spec.harness, State: StateAbsent, Detail: "not installed (config missing)", Path: path}
+	}
+	if err != nil {
+		return CheckResult{Harness: spec.harness, State: StateBroken, Detail: err.Error(), Path: path}
+	}
+	state, detail := inspectJSON(raw, spec)
+	return CheckResult{Harness: spec.harness, State: state, Detail: detail, Path: path}
+}
+
+func inspectJSON(raw []byte, spec jsonSpec) (string, string) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return StateBroken, fmt.Sprintf("invalid JSON: %v", err)
+	}
+	arr, state, detail := hookArray(doc, spec.topKeys)
+	if arr == nil {
+		return state, detail
+	}
+	if entryPresent(arr, spec.command) {
+		return StateOK, "guard entry installed"
+	}
+	return StateAbsent, "config exists but guard entry missing (run fleet setup)"
+}
+
+// hookArray navigates topKeys to the hook-entry array. Missing intermediate
+// keys are tolerated (absent); a non-object intermediate or non-array final
+// key is broken.
+func hookArray(doc map[string]any, topKeys []string) ([]any, string, string) {
+	var cur any = doc
+	for i, key := range topKeys {
+		obj, ok := cur.(map[string]any)
+		if !ok {
+			return nil, StateBroken, fmt.Sprintf("config key %q is not an object", strings.Join(topKeys[:i], "."))
+		}
+		next, exists := obj[key]
+		if !exists {
+			return nil, StateAbsent, "hook array missing"
+		}
+		if i == len(topKeys)-1 {
+			arr, ok := next.([]any)
+			if !ok {
+				return nil, StateBroken, fmt.Sprintf("config key %q is not an array", strings.Join(topKeys, "."))
+			}
+			return arr, "", ""
+		}
+		cur = next
+	}
+	return nil, StateBroken, "unreachable"
+}
+
+func entryPresent(arr []any, command string) bool {
+	for _, el := range arr {
+		obj, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		hooks, ok := obj["hooks"].([]any)
+		if !ok {
+			continue
+		}
+		for _, h := range hooks {
+			hookObj, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, ok := hookObj["command"].(string); ok && cmd == command {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkOpencode(opts Options) CheckResult {
+	path := configPath(opts.Home, opencodeRelPath)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return CheckResult{Harness: "opencode", State: StateAbsent, Detail: "not installed (plugin missing)", Path: path}
+	}
+	if err != nil {
+		return CheckResult{Harness: "opencode", State: StateBroken, Detail: err.Error(), Path: path}
+	}
+	if strings.Contains(string(raw), opencodeCommand) {
+		return CheckResult{Harness: "opencode", State: StateOK, Detail: "guard plugin installed", Path: path}
+	}
+	return CheckResult{Harness: "opencode", State: StateBroken, Detail: "plugin file exists but is not the fleet guard (refusing to clobber)", Path: path}
+}
+
+// Install idempotently merges the guard hook into each supported harness
+// config. It is non-destructive: existing user settings and hook entries are
+// preserved, broken configs abort instead of being overwritten, and dry-run
+// prints planned changes without mutating files.
+func Install(opts Options) error {
+	if opts.Home == "" {
+		return fmt.Errorf("hooks: HOME is unset; refusing to guess an install location")
+	}
+	for _, spec := range jsonSpecs {
+		if err := installJSON(opts, spec); err != nil {
+			return err
+		}
+	}
+	if err := installOpencode(opts); err != nil {
+		return err
+	}
+	if opts.Stderr != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "hooks: codex unsupported (no pre-tool blocking hook API in Codex CLI) - not installed\n")
+	}
+	return nil
+}
+
+func installJSON(opts Options, spec jsonSpec) error {
+	path := configPath(opts.Home, spec.relPath)
+	res := checkJSON(opts, spec)
+	switch res.State {
+	case StateOK:
+		_, _ = fmt.Fprintf(opts.out(), "hooks: %s ok (already installed: %s)\n", spec.harness, path)
+		return nil
+	case StateBroken:
+		return fmt.Errorf("hooks: %s: %s (%s) - fix or remove it first", spec.harness, res.State, res.Detail)
+	}
+
+	var doc map[string]any
+	if _, statErr := os.Stat(path); statErr == nil {
+		// Config exists; merge into it to preserve user settings. Decided by
+		// file existence, never by a human-readable detail string.
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("hooks: %s: read %s: %w", spec.harness, path, err)
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("hooks: %s: invalid JSON in %s: %w", spec.harness, path, err)
+		}
+	} else {
+		doc = map[string]any{}
+	}
+
+	arr, state, _ := hookArray(doc, spec.topKeys)
+	switch state {
+	case StateBroken:
+		return fmt.Errorf("hooks: %s: %s in %s - refusing to overwrite", spec.harness, state, path)
+	case StateAbsent:
+		if err := ensureArray(doc, spec.topKeys); err != nil {
+			return fmt.Errorf("hooks: %s: %w", spec.harness, err)
+		}
+		arr, _, _ = hookArray(doc, spec.topKeys)
+	}
+	arr = append(arr, guardEntry(spec.matcher, spec.command))
+	if err := setArray(doc, spec.topKeys, arr); err != nil {
+		return fmt.Errorf("hooks: %s: %w", spec.harness, err)
+	}
+
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("hooks: %s: encode: %w", spec.harness, err)
+	}
+	out = append(out, '\n')
+	return writeConfig(opts, spec.harness, path, out)
+}
+
+func ensureArray(doc map[string]any, topKeys []string) error {
+	cur := doc
+	for i, key := range topKeys {
+		if i == len(topKeys)-1 {
+			cur[key] = []any{}
+			return nil
+		}
+		next, ok := cur[key].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			cur[key] = next
+		}
+		cur = next
+	}
+	return nil
+}
+
+func setArray(doc map[string]any, topKeys []string, arr []any) error {
+	cur := doc
+	for i, key := range topKeys {
+		if i == len(topKeys)-1 {
+			cur[key] = arr
+			return nil
+		}
+		cur = cur[key].(map[string]any)
+	}
+	return nil
+}
+
+func guardEntry(matcher, command string) map[string]any {
+	return map[string]any{
+		"matcher": matcher,
+		"hooks": []any{
+			map[string]any{
+				"type":    "command",
+				"command": command,
+			},
+		},
+	}
+}
+
+const opencodePlugin = `// fleet-orchestrator-guard: blocks direct hands-on tool calls in
+// fleet-orchestrator sessions by delegating the verdict to
+// ` + "`fleet hook pre-tool --harness opencode`" + `. Installed by ` + "`fleet setup`" + `.
+import { execFileSync } from "node:child_process";
+
+const GUARDED_TOOLS = new Set(["write", "edit", "patch", "multiedit", "bash"]);
+
+export const FleetOrchestratorGuard = async () => ({
+	"tool.execute.before": async (input, output) => {
+		// Invoke the guard when the lane is known-orchestrator, or when the lane
+		// is unset but we are inside a herdr terminal (let the hook resolve the
+		// lane via hc, matching the fail-open-to-hook behavior of the other
+		// harnesses).
+		const lane = process.env.FLEET_LANE ?? "";
+		if (lane !== "fleet-orchestrator" && (lane || !process.env.HC_TERMINAL_ID)) return;
+		const tool = String(input?.tool ?? "");
+		if (!GUARDED_TOOLS.has(tool)) return;
+		const payload = JSON.stringify({ tool, args: output?.args ?? {} });
+		let out;
+		try {
+			out = execFileSync("fleet", ["hook", "pre-tool", "--harness", "opencode"], {
+				input: payload,
+				encoding: "utf8",
+			});
+		} catch (err) {
+			throw new Error(` + "`fleet-orchestrator-guard: fleet hook pre-tool failed: ${err}`" + `);
+		}
+		let decision;
+		try {
+			decision = JSON.parse(out);
+		} catch {
+			throw new Error(` + "`fleet-orchestrator-guard: unparseable fleet hook output: ${out}`" + `);
+		}
+		if (decision && decision.decision === "deny") {
+			throw new Error(` + "`fleet-orchestrator-guard: ${decision.reason ?? \"denied by orchestrator guard\"}`" + `);
+		}
+	},
+});
+`
+
+func installOpencode(opts Options) error {
+	path := configPath(opts.Home, opencodeRelPath)
+	res := checkOpencode(opts)
+	switch res.State {
+	case StateOK:
+		_, _ = fmt.Fprintf(opts.out(), "hooks: opencode ok (already installed: %s)\n", path)
+		return nil
+	case StateBroken:
+		return fmt.Errorf("hooks: opencode: %s (%s) - fix or remove it first", res.State, res.Detail)
+	}
+	return writeConfig(opts, "opencode", path, []byte(opencodePlugin))
+}
+
+// writeConfig prints the dry-run plan or atomically writes temp+rename.
+func writeConfig(opts Options, harness, path string, data []byte) error {
+	if opts.DryRun {
+		_, _ = fmt.Fprintf(opts.out(), "hooks: [dry-run] %s: would write %s\n", harness, path)
+		return nil
+	}
+	perm := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("hooks: %s: create %s: %w", harness, dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".fleet-hook-*.tmp")
+	if err != nil {
+		return fmt.Errorf("hooks: %s: temp file: %w", harness, err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("hooks: %s: write temp: %w", harness, err)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return fmt.Errorf("hooks: %s: chmod temp: %w", harness, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("hooks: %s: close temp: %w", harness, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("hooks: %s: rename into place: %w", harness, err)
+	}
+	tmpName = ""
+	_, _ = fmt.Fprintf(opts.out(), "hooks: %s installed %s\n", harness, path)
+	return nil
+}

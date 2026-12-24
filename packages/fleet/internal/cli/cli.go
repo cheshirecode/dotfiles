@@ -24,6 +24,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/brief"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/hooks"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/merge"
@@ -55,14 +56,14 @@ var shortLaneAliases = map[string]string{
 
 // Deps supplies host dependencies for unit-testable CLI execution.
 type Deps struct {
-	Client   *hc.Client
-	Stdin    io.Reader
-	Stdout   io.Writer
-	Stderr   io.Writer
-	Getenv   func(string) string
-	Getwd    func() (string, error)
-	LookPath func(string) (string, error)
-	Sleep    func(time.Duration)
+	Client         *hc.Client
+	Stdin          io.Reader
+	Stdout         io.Writer
+	Stderr         io.Writer
+	Getenv         func(string) string
+	Getwd          func() (string, error)
+	LookPath       func(string) (string, error)
+	Sleep          func(time.Duration)
 	AgentEnv       agent.Env
 	Worktree       func(ctx context.Context, cwd, treeRoot, name string) (string, error)
 	WorktreeAttach func(ctx context.Context, path string) (string, error)
@@ -149,6 +150,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdDoctor(ctx, deps)
 	case "setup":
 		return cmdSetup(args[1:], deps)
+	case "hook":
+		return cmdHook(ctx, args[1:], deps)
 	case "new":
 		return cmdNew(ctx, args[1:], deps)
 	case "ls":
@@ -205,7 +208,11 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `usage: fleet <command> [options]
 
   doctor                         Check hc, core server, fleet-* templates, and harnesses
-  setup [--dry-run]              Link fleet-* templates into herdr-core
+  setup [--dry-run] [--hooks-only] [--no-hooks]
+                                 Link fleet-* templates into herdr-core and install
+                                 orchestrator guard hooks into harness configs
+  hook pre-tool --harness NAME   Read a pre-tool call on stdin and emit the guard's
+                                 harness-specific JSON verdict (fleet-orchestrator guard)
   new [opts] [-- TASK...]        Start a lane session with atomic fleet.* labels
   ls [--all] [--json]            List fleet sessions (fl* names, fleet.* labels)
   get NAME                       Print one session's full JSON record
@@ -393,12 +400,37 @@ func cmdDoctor(ctx context.Context, deps Deps) int {
 		}
 	}
 
+	hookSummary := ""
+	hookRes, hookErr := hooks.Check(hooks.Options{Home: deps.Getenv("HOME")})
+	if hookErr != nil {
+		_, _ = fmt.Fprintf(deps.Stdout, "hooks: unknown (%v)\n", hookErr)
+		hookSummary = "; hooks: unknown"
+	} else {
+		okHooks := 0
+		for _, hr := range hookRes {
+			switch hr.State {
+			case hooks.StateOK:
+				okHooks++
+			case hooks.StateUnsupported:
+				_, _ = fmt.Fprintf(deps.Stdout, "hooks: %s unsupported (%s)\n", hr.Harness, hr.Detail)
+			case hooks.StateAbsent:
+				_, _ = fmt.Fprintf(deps.Stdout, "hooks: %s absent: %s (run fleet setup)\n", hr.Harness, hr.Detail)
+			default:
+				_, _ = fmt.Fprintf(deps.Stdout, "hooks: %s broken: %s\n", hr.Harness, hr.Detail)
+				rc = 1
+			}
+		}
+		if okHooks > 0 {
+			hookSummary = fmt.Sprintf("; hooks: ok (%d)", okHooks)
+		}
+	}
+
 	if rc == 0 {
 		ver := status.Version
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, hookSummary)
 	}
 	return rc
 }
@@ -432,17 +464,31 @@ func harnessCandidates(cfg *config.Config, getenv func(string) string) []string 
 
 func cmdSetup(args []string, deps Deps) int {
 	dryRun := false
+	hooksOnly := false
+	noHooks := false
 	for _, arg := range args {
 		switch arg {
 		case "--dry-run":
 			dryRun = true
+		case "--hooks-only":
+			hooksOnly = true
+		case "--no-hooks":
+			noHooks = true
 		case "-h", "--help":
-			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet setup [--dry-run]")
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet setup [--dry-run] [--hooks-only] [--no-hooks]")
 			return 0
 		default:
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: setup: unknown option %s\n", arg)
 			return 2
 		}
+	}
+	if hooksOnly && noHooks {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: setup: --hooks-only and --no-hooks are mutually exclusive")
+		return 2
+	}
+
+	if hooksOnly {
+		return cmdSetupHooks(dryRun, deps)
 	}
 
 	srcDir := findTemplateSource(deps)
@@ -471,6 +517,95 @@ func cmdSetup(args []string, deps Deps) int {
 			return 1
 		}
 	}
+
+	if !noHooks {
+		return cmdSetupHooks(dryRun, deps)
+	}
+	return 0
+}
+
+// cmdSetupHooks installs the fleet-orchestrator guard hooks into harness
+// configs (see internal/hooks). HOME must be set: the installer refuses to
+// guess an install location rather than silently touching the wrong machine.
+func cmdSetupHooks(dryRun bool, deps Deps) int {
+	home := deps.Getenv("HOME")
+	if home == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: setup: hooks: HOME is unset; cannot locate harness configs (skipped, reported not silently)")
+		return 1
+	}
+	if err := hooks.Install(hooks.Options{
+		Home:   home,
+		DryRun: dryRun,
+		Stdout: deps.Stdout,
+		Stderr: deps.Stderr,
+	}); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: setup: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// cmdHook implements `fleet hook pre-tool --harness NAME`: it reads one
+// harness-specific pre-tool payload from stdin, evaluates the
+// fleet-orchestrator guard policy, and emits the harness's expected JSON
+// verdict on stdout.
+func cmdHook(ctx context.Context, args []string, deps Deps) int {
+	if len(args) < 1 || args[0] == "-h" || args[0] == "--help" {
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet hook pre-tool --harness agy|claude|gemini|opencode (payload on stdin)")
+		return 0
+	}
+	if args[0] != "pre-tool" {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: unknown subcommand %q (expected pre-tool)\n", args[0])
+		return 2
+	}
+
+	harness := ""
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--harness":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: %v\n", err)
+				return 2
+			}
+			harness, i = v, next
+		case strings.HasPrefix(arg, "--harness="):
+			harness = strings.TrimPrefix(arg, "--harness=")
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: unknown option %s\n", arg)
+			return 2
+		}
+	}
+	if strings.TrimSpace(harness) == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: hook: --harness is required")
+		return 2
+	}
+
+	raw, err := io.ReadAll(deps.Stdin)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: read stdin: %v\n", err)
+		return 1
+	}
+	input, parseErr := hooks.ParseInput(harness, raw)
+	if parseErr != nil {
+		// Fail closed for orchestrator lanes by feeding an unparseable Input
+		// through the normal policy path instead of erroring out (a hook that
+		// exits non-zero is treated differently by some harnesses).
+		input = hooks.Input{}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: hook: %v\n", parseErr)
+	}
+	decision := hooks.Evaluate(ctx, input, hooks.PolicyEnv{
+		Getenv: deps.Getenv,
+		LaneLookup: func(ctx context.Context, termID string) (string, error) {
+			term, _, err := deps.Client.Get(ctx, termID)
+			if err != nil {
+				return "", err
+			}
+			return term.Labels["fleet.lane"], nil
+		},
+	})
+	_, _ = fmt.Fprintln(deps.Stdout, hooks.FormatOutput(harness, decision))
 	return 0
 }
 
@@ -530,26 +665,26 @@ func linkFile(src, dst string, dryRun bool, out io.Writer) error {
 }
 
 type newOptions struct {
-	lane            string
-	harness         string
-	model           string
-	briefPath       string
-	worklogCtxPath  string
-	lineage         string
-	space           string
-	noSpace         bool
-	name            string
-	cwd             string
-	on              string
-	parent          string
-	worktree        bool
-	outlive         bool
-	labels          []string
-	genCap          int
-	maxTabs         int
-	hasMax          bool
-	jsonOut         bool
-	taskWords       []string
+	lane           string
+	harness        string
+	model          string
+	briefPath      string
+	worklogCtxPath string
+	lineage        string
+	space          string
+	noSpace        bool
+	name           string
+	cwd            string
+	on             string
+	parent         string
+	worktree       bool
+	outlive        bool
+	labels         []string
+	genCap         int
+	maxTabs        int
+	hasMax         bool
+	jsonOut        bool
+	taskWords      []string
 }
 
 func parseNewArgs(args []string) (newOptions, error) {

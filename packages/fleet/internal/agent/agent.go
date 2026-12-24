@@ -335,7 +335,27 @@ func Exec(ctx context.Context, resolved Resolved, env Env) error {
 	if err != nil {
 		return fmt.Errorf("locate %s: %w", argv[0], err)
 	}
-	return env.Exec(argv0, argv, os.Environ())
+	return env.Exec(argv0, argv, withFleetEnv(os.Environ(), resolved))
+}
+
+// withFleetEnv exports FLEET_LANE and FLEET_HARNESS (overwriting any inherited
+// values) so child-side guard hooks can identify the session's lane and
+// harness without another hc round-trip.
+func withFleetEnv(environ []string, resolved Resolved) []string {
+	out := make([]string, 0, len(environ)+2)
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, "FLEET_LANE=") || strings.HasPrefix(entry, "FLEET_HARNESS=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	if resolved.Lane != "" {
+		out = append(out, "FLEET_LANE="+resolved.Lane)
+	}
+	if resolved.Harness != "" {
+		out = append(out, "FLEET_HARNESS="+resolved.Harness)
+	}
+	return out
 }
 
 func scrubDirenvEnv(environ []string) []string {

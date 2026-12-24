@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +15,10 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/agent"
-	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/bridge"
+	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/hooks"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/station"
@@ -416,6 +418,7 @@ func TestListReportStopCloseAndSetup(t *testing.T) {
 		deps, out, _ := testDeps(newMockHC(), map[string]string{
 			"HERDR_TEMPLATE_SRC": src,
 			"HERDR_TEMPLATE_DIR": dst,
+			"HOME":               filepath.Join(base, "home"),
 		}, map[string]bool{})
 
 		if rc := Run(context.Background(), []string{"setup", "--dry-run"}, deps); rc != 0 {
@@ -429,8 +432,10 @@ func TestListReportStopCloseAndSetup(t *testing.T) {
 			t.Fatalf("setup rc=%d", rc)
 		}
 		out.Reset()
-		if rc := Run(context.Background(), []string{"setup"}, deps); rc != 0 || out.Len() != 0 {
-			t.Fatalf("second setup should be idempotent, rc=%d out=%q", rc, out.String())
+		// Hooks install prints their own status lines every run; idempotence
+		// for the template half means no further "linked template" lines.
+		if rc := Run(context.Background(), []string{"setup"}, deps); rc != 0 || strings.Contains(out.String(), "linked template") {
+			t.Fatalf("second setup should link nothing new, rc=%d out=%q", rc, out.String())
 		}
 	})
 }
@@ -2328,4 +2333,234 @@ func TestEnvWithoutKey(t *testing.T) {
 	if len(got) != 2 || got[0] != "HC_TERMINAL_SOCKET=/tmp/hc.sock" || got[1] != "PATH=/usr/bin" {
 		t.Fatalf("got %v, want HC_TERMINAL_ID stripped and HC_TERMINAL_SOCKET preserved", got)
 	}
+}
+
+func runHookCLI(t *testing.T, payload, harness string, envMap map[string]string, mock *mockHC) (int, string, string) {
+	t.Helper()
+	deps, stdout, stderr := testDeps(mock, envMap, map[string]bool{"hc": true})
+	deps.Stdin = strings.NewReader(payload)
+	rc := Run(context.Background(), []string{"hook", "pre-tool", "--harness", harness}, deps)
+	return rc, stdout.String(), stderr.String()
+}
+
+func TestHookPreToolCLI(t *testing.T) {
+	t.Parallel()
+	orchEnv := func(extra map[string]string) map[string]string {
+		env := map[string]string{"FLEET_LANE": "fleet-orchestrator"}
+		for k, v := range extra {
+			env[k] = v
+		}
+		return env
+	}
+
+	t.Run("claude deny renders hookSpecificOutput", func(t *testing.T) {
+		t.Parallel()
+		rc, out, _ := runHookCLI(t, `{"tool_name":"Edit","tool_input":{"file_path":"/repo/x.go"}}`, "claude", orchEnv(nil), newMockHC())
+		if rc != 0 {
+			t.Fatalf("rc=%d", rc)
+		}
+		if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "fleet new") {
+			t.Fatalf("out = %s", out)
+		}
+	})
+
+	t.Run("claude allow renders empty object", func(t *testing.T) {
+		t.Parallel()
+		rc, out, _ := runHookCLI(t, `{"tool_name":"Write","tool_input":{"file_path":"/tmp/scratch.md"}}`, "claude", orchEnv(nil), newMockHC())
+		if rc != 0 || strings.TrimSpace(out) != "{}" {
+			t.Fatalf("rc=%d out=%q", rc, out)
+		}
+	})
+
+	t.Run("agy protojson payload deny", func(t *testing.T) {
+		t.Parallel()
+		payload := `{"toolCall":{"name":"edit_file","args":{"filePath":"/repo/a.go"}}}`
+		rc, out, _ := runHookCLI(t, payload, "agy", orchEnv(nil), newMockHC())
+		if rc != 0 || !strings.Contains(out, `"decision":"deny"`) {
+			t.Fatalf("rc=%d out=%s", rc, out)
+		}
+	})
+
+	t.Run("gemini payload deny for mutating git", func(t *testing.T) {
+		t.Parallel()
+		payload := `{"tool_name":"run_shell_command","tool_input":{"command":"git push origin main"}}`
+		rc, out, _ := runHookCLI(t, payload, "gemini", orchEnv(nil), newMockHC())
+		if rc != 0 || !strings.Contains(out, `"decision":"deny"`) {
+			t.Fatalf("rc=%d out=%s", rc, out)
+		}
+	})
+
+	t.Run("opencode payload allow for non-orchestrator lane", func(t *testing.T) {
+		t.Parallel()
+		payload := `{"tool":"write","args":{"file_path":"/repo/x"}}`
+		rc, out, _ := runHookCLI(t, payload, "opencode", map[string]string{"FLEET_LANE": "fleet-coder"}, newMockHC())
+		if rc != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Fatalf("rc=%d out=%s", rc, out)
+		}
+	})
+
+	t.Run("lane resolved via hc lookup when FLEET_LANE unset", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t9"] = `{"address":"t9","labels":{"fleet.lane":"fleet-orchestrator"}}`
+		rc, out, _ := runHookCLI(t, `{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}`, "claude", map[string]string{"HC_TERMINAL_ID": "t9"}, mock)
+		if rc != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) {
+			t.Fatalf("rc=%d out=%s", rc, out)
+		}
+	})
+
+	t.Run("unparseable payload in orchestrator fails closed", func(t *testing.T) {
+		t.Parallel()
+		rc, out, _ := runHookCLI(t, `{not-json`, "claude", orchEnv(nil), newMockHC())
+		if rc != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) {
+			t.Fatalf("rc=%d out=%s", rc, out)
+		}
+	})
+
+	t.Run("missing harness flag errors", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		deps.Stdin = strings.NewReader(`{}`)
+		if rc := Run(context.Background(), []string{"hook", "pre-tool"}, deps); rc != 2 {
+			t.Fatalf("rc=%d stderr=%s", rc, stderr.String())
+		}
+	})
+}
+
+func TestSetupHooksOnly(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dry-run writes nothing, real install writes configs idempotently", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{"HOME": home}, map[string]bool{})
+
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only", "--dry-run"}, deps); rc != 0 {
+			t.Fatalf("dry-run rc=%d stderr=%s", rc, stderr.String())
+		}
+		if _, err := os.Stat(home); err != nil {
+			t.Fatal(err)
+		}
+		if entries, _ := os.ReadDir(home); len(entries) != 0 {
+			t.Fatalf("dry-run created files under HOME")
+		}
+		if !strings.Contains(out.String(), "dry-run") {
+			t.Fatalf("dry-run output = %q", out.String())
+		}
+
+		out.Reset()
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+			t.Fatalf("install rc=%d stderr=%s", rc, stderr.String())
+		}
+		raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatalf("claude settings: %v", err)
+		}
+		if !strings.Contains(string(raw), "fleet hook pre-tool --harness claude") {
+			t.Fatalf("guard entry missing: %s", raw)
+		}
+
+		out.Reset()
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 || !strings.Contains(out.String(), "already installed") {
+			t.Fatalf("second install rc=%d out=%q stderr=%s", rc, out.String(), stderr.String())
+		}
+	})
+
+	t.Run("hooks-only skips template sourcing", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{"HOME": home}, map[string]bool{})
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+			t.Fatalf("rc=%d stderr=%s", rc, stderr.String())
+		}
+	})
+
+	t.Run("conflicting flags rejected", func(t *testing.T) {
+		t.Parallel()
+		deps, _, _ := testDeps(newMockHC(), map[string]string{"HOME": t.TempDir()}, map[string]bool{})
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only", "--no-hooks"}, deps); rc != 2 {
+			t.Fatalf("rc=%d", rc)
+		}
+	})
+
+	t.Run("unset HOME reported not guessed", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 1 {
+			t.Fatalf("rc=%d", rc)
+		}
+		if !strings.Contains(stderr.String(), "HOME is unset") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+}
+
+func TestDoctorHookStatus(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+
+	t.Run("absent reported without failing doctor", func(t *testing.T) {
+		t.Parallel()
+		deps, out, _ := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HOME":               t.TempDir(),
+		}, map[string]bool{"hc": true, "claude": true})
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+			t.Fatalf("doctor rc=%d, out=%s", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "hooks: agy absent") || !strings.Contains(out.String(), "hooks: codex unsupported") {
+			t.Fatalf("out = %s", out.String())
+		}
+	})
+
+	t.Run("ok hooks summarized, codex unsupported never fails", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		if err := hooks.Install(hooks.Options{Home: home, Stdout: io.Discard, Stderr: io.Discard}); err != nil {
+			t.Fatalf("hooks.Install: %v", err)
+		}
+		deps, out, _ := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HOME":               home,
+		}, map[string]bool{"hc": true, "claude": true})
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+			t.Fatalf("doctor rc=%d, out=%s", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "; hooks: ok (4)") {
+			t.Fatalf("out = %s", out.String())
+		}
+	})
+
+	t.Run("broken hook config fails doctor", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		claudeDir := filepath.Join(home, ".claude")
+		if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		deps, out, _ := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HOME":               home,
+		}, map[string]bool{"hc": true, "claude": true})
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+			t.Fatalf("doctor rc=%d, want 1, out=%s", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "hooks: claude broken") {
+			t.Fatalf("out = %s", out.String())
+		}
+	})
+
+	t.Run("unset HOME reported as unknown without failing", func(t *testing.T) {
+		t.Parallel()
+		deps, out, _ := testDeps(newMockHC(), map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true, "claude": true})
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+			t.Fatalf("doctor rc=%d, out=%s", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "hooks: unknown") {
+			t.Fatalf("out = %s", out.String())
+		}
+	})
 }
