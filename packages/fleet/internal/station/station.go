@@ -143,6 +143,7 @@ type Peer struct {
 	DieWithParent bool   `json:"die_with_parent,omitempty"`
 	State         string `json:"state,omitempty"`
 	Status        string `json:"status,omitempty"`
+	PID           int    `json:"pid,omitempty"`
 }
 
 // DeriveLifecycle returns "bound", "legacy-bound", or "independent" per ADR-0014.
@@ -180,6 +181,7 @@ type BudgetSnapshot struct {
 	Lifecycle      string           `json:"lifecycle,omitempty"`
 	Status         string           `json:"status,omitempty"`
 	Telemetry      telemetry.Result `json:"telemetry"`
+	PID            int              `json:"pid,omitempty"`
 	NextEligibleAt *time.Time       `json:"next_eligible_at,omitempty"`
 	BackoffStep    int              `json:"backoff_step,omitempty"`
 	BusyUntil      *time.Time       `json:"busy_until,omitempty"`
@@ -459,6 +461,7 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 			DieWithParent: dwp,
 			State:         t.State,
 			Status:        status,
+			PID:           detail.PID,
 		})
 	}
 	return peers, nil
@@ -517,6 +520,13 @@ type ServerOptions struct {
 	CycleFunc      func(ctx context.Context, addr string) error
 	StateDir       string
 	Now            func() time.Time
+	// ActiveWorkProbe, when set, holds auto-cycling while a non-trivial tool
+	// subprocess is alive under the terminal PID.
+	ActiveWorkProbe ActiveWorkProbe
+	// StormGuard, when set, latches lineages after DefaultStormLimit
+	// respawns inside the sliding window and refuses further auto-cycles
+	// until an explicit ClearStorm waiver.
+	StormGuard *StormGuard
 }
 
 // ServerConfig configures a station Server.
@@ -545,6 +555,8 @@ type Server struct {
 	budgetMu       sync.Mutex
 	cycleInFlight  map[string]bool
 	respawnStates  map[string]RespawnState
+	workProbe      ActiveWorkProbe
+	storm          *StormGuard
 }
 
 // NewServer constructs a station Server.
@@ -587,6 +599,8 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:            http.NewServeMux(),
 		cycleInFlight:  map[string]bool{},
 		respawnStates:  map[string]RespawnState{},
+		workProbe:      cfg.Options.ActiveWorkProbe,
+		storm:          cfg.Options.StormGuard,
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -834,6 +848,7 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			Lifecycle:      DeriveLifecycle(detail.Labels, detail.DiesWithParent()),
 			Status:         status,
 			Telemetry:      res,
+			PID:            detail.PID,
 			NextEligibleAt: st.NextEligibleAt,
 			BackoffStep:    st.BackoffStep,
 			BusyUntil:      st.BusyUntil,
@@ -917,7 +932,7 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 			continue
 		}
 
-		s.tryAutoCycle(ctx, snap.Address, key, now)
+		s.tryAutoCycle(ctx, snap.Address, key, now, snap.PID)
 	}
 	return nil
 }
@@ -991,12 +1006,14 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 }
 
 func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) bool {
+	// ADR-0014 review F1: every unverifiable path fails CLOSED (reports live
+	// bound children and defers the auto-cycle) instead of failing open.
 	if s.hc == nil || ownerAddr == "" {
-		return false
+		return true
 	}
 	terms, err := s.hc.List(ctx, false)
 	if err != nil {
-		return false
+		return true
 	}
 	for _, t := range terms {
 		if t.Address == ownerAddr {
@@ -1004,9 +1021,12 @@ func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) boo
 		}
 		detail := t
 		if detail.Parent == "" || (detail.Parent == ownerAddr && detail.Labels["fleet.lifecycle"] == "") {
-			if full, _, err := s.hc.Get(ctx, t.Address); err == nil {
-				detail = full
+			full, _, getErr := s.hc.Get(ctx, t.Address)
+			if getErr != nil {
+				// Cannot classify this child; assume a live bound child.
+				return true
 			}
+			detail = full
 		}
 		if detail.Parent == ownerAddr && DeriveLifecycle(detail.Labels, detail.DiesWithParent()) == "bound" {
 			return true
@@ -1055,10 +1075,25 @@ func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []Budge
 	}
 }
 
-func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time) {
+func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int) {
 	// ADR-0014 §3: dedicated pre-check for live bound children skips
-	// auto-cycling without incrementing ADR-0010 respawn backoff.
+	// auto-cycling without incrementing ADR-0010 respawn backoff. Fails
+	// closed (defers the cycle) when verification is impossible.
 	if s.hasLiveBoundChildren(ctx, addr) {
+		return
+	}
+	// Active work hold: a resting tab running a non-trivial tool subprocess
+	// is never auto-cycled. A probe without a process view (error or
+	// NoProcessView) cannot verify activity and defers to the status-based
+	// gate above rather than disabling auto-respawn outright.
+	if s.workProbe != nil && pid > 0 {
+		if res, err := s.workProbe.Probe(pid); err == nil && res == WorkRunning {
+			return
+		}
+	}
+	// Storm guard: a lineage that hit the sliding-window respawn limit is
+	// stopped and never auto-expires until an explicit ClearStorm waiver.
+	if s.storm != nil && !s.storm.Allow(key) {
 		return
 	}
 	s.budgetMu.Lock()
@@ -1070,6 +1105,9 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	s.budgetMu.Unlock()
 
 	err := s.cycleFunc(ctx, addr)
+	if s.storm != nil {
+		s.storm.Record(key, now)
+	}
 
 	s.budgetMu.Lock()
 	defer s.budgetMu.Unlock()
@@ -1208,12 +1246,12 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 			if peer, ok := ResolvePeer(peers, target); ok && peer.Address != "" {
 				if req.Force {
 					cycleTriggered = true
-					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC())
+					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), peer.PID)
 				} else if snaps, err := s.collectBudgets(r.Context()); err == nil {
 					for _, snap := range snaps {
 						if snap.Address == peer.Address && snap.Telemetry.NeedsCycle {
 							cycleTriggered = true
-							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC())
+							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), snap.PID)
 							break
 						}
 					}

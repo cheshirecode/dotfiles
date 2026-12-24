@@ -26,6 +26,38 @@ type fakeRunner struct {
 	sent     [][2]string
 	readByID map[string]string
 	sendErr  error
+	failGet  map[string]bool
+	failList bool
+	// cycleRecord/cycled record CycleFunc invocations for fail-closed tests.
+	cycleRecord *sync.Mutex
+	cycled      []string
+}
+
+func (f *fakeRunner) recordCycle(addr string) {
+	if f.cycleRecord == nil {
+		return
+	}
+	f.cycleRecord.Lock()
+	f.cycled = append(f.cycled, addr)
+	f.cycleRecord.Unlock()
+}
+
+func (f *fakeRunner) cycledList() []string {
+	if f.cycleRecord == nil {
+		return nil
+	}
+	f.cycleRecord.Lock()
+	defer f.cycleRecord.Unlock()
+	return append([]string(nil), f.cycled...)
+}
+
+func (f *fakeRunner) resetCycles() {
+	if f.cycleRecord == nil {
+		return
+	}
+	f.cycleRecord.Lock()
+	f.cycled = nil
+	f.cycleRecord.Unlock()
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
@@ -36,6 +68,9 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, [
 	}
 	switch args[0] {
 	case "ls":
+		if f.failList {
+			return nil, []byte("fake list failure"), 1, nil
+		}
 		list := f.terms
 		for _, a := range args[1:] {
 			if a == "--all" && len(f.allTerms) > 0 {
@@ -47,6 +82,9 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, [
 		return b, nil, 0, err
 	case "get":
 		target := args[1]
+		if f.failGet[target] {
+			return nil, []byte(errFakeGet.Error()), 1, nil
+		}
 		for _, term := range append(append([]hc.Terminal(nil), f.terms...), f.allTerms...) {
 			if term.Address == target || term.Name == target {
 				b, err := json.Marshal(term)
