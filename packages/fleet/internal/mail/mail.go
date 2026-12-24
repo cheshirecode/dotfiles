@@ -44,6 +44,20 @@ func Path(stateDir, lineageID string) (string, error) {
 	return filepath.Join(stateDir, "mail", id+".jsonl"), nil
 }
 
+// Remove deletes a lineage's mailbox file and lock file if present. Missing
+// mailboxes are ignored cleanly (returns nil).
+func Remove(stateDir, lineageID string) error {
+	mboxPath, err := Path(stateDir, lineageID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(mboxPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("mail: remove mailbox %s: %w", mboxPath, err)
+	}
+	_ = os.Remove(mboxPath + ".lock")
+	return nil
+}
+
 // Append appends msg to the lineage's durable JSONL mailbox under an exclusive
 // per-mailbox flock. Empty ID and CreatedAt fields are populated automatically.
 func Append(stateDir, lineageID string, msg Message) (Message, error) {

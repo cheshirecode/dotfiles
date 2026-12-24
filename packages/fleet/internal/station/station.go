@@ -139,8 +139,24 @@ type Peer struct {
 	Lane          string `json:"lane,omitempty"`
 	Harness       string `json:"harness,omitempty"`
 	Space         string `json:"space,omitempty"`
+	Lifecycle     string `json:"lifecycle,omitempty"`
+	DieWithParent bool   `json:"die_with_parent,omitempty"`
 	State         string `json:"state,omitempty"`
 	Status        string `json:"status,omitempty"`
+}
+
+// DeriveLifecycle returns "bound", "legacy-bound", or "independent" per ADR-0014.
+func DeriveLifecycle(labels map[string]string, dieWithParent bool) string {
+	switch strings.ToLower(strings.TrimSpace(labels["fleet.lifecycle"])) {
+	case "bound":
+		return "bound"
+	case "independent":
+		return "independent"
+	}
+	if dieWithParent {
+		return "legacy-bound"
+	}
+	return "independent"
 }
 
 // HealthResponse is returned by GET /health.
@@ -161,6 +177,7 @@ type BudgetSnapshot struct {
 	Address        string           `json:"address"`
 	Name           string           `json:"name"`
 	Lineage        string           `json:"lineage,omitempty"`
+	Lifecycle      string           `json:"lifecycle,omitempty"`
 	Status         string           `json:"status,omitempty"`
 	Telemetry      telemetry.Result `json:"telemetry"`
 	NextEligibleAt *time.Time       `json:"next_eligible_at,omitempty"`
@@ -233,10 +250,11 @@ type AckRequest struct {
 
 // PeersOptions configures directory filtering for Client.Peers and FilterPeers.
 type PeersOptions struct {
-	Caller string
-	All    bool
-	Role   string
-	Query  string
+	Caller    string
+	All       bool
+	Role      string
+	Lifecycle string
+	Query     string
 }
 
 // RuntimeDir returns ${XDG_RUNTIME_DIR:-/tmp}/herdr-fleet, falling back to
@@ -335,6 +353,9 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 }
 
 func isChildPeer(child, parent Peer) bool {
+	if child.Lifecycle == "bound" && parent.Address != "" && child.Parent == parent.Address {
+		return true
+	}
 	if child.ParentLineage != "" {
 		key := parent.Lineage
 		if key == "" {
@@ -346,19 +367,24 @@ func isChildPeer(child, parent Peer) bool {
 }
 
 func sameLogicalParent(a, b Peer) bool {
+	if a.Lifecycle == "bound" && b.Lifecycle == "bound" && a.Parent != "" && a.Parent == b.Parent {
+		return true
+	}
 	if a.ParentLineage != "" || b.ParentLineage != "" {
 		return a.ParentLineage != "" && a.ParentLineage == b.ParentLineage
 	}
 	return a.Parent != "" && a.Parent == b.Parent
 }
 
-// FilterPeers applies scope, optional role (lane or short lane), and optional
+// FilterPeers applies scope, optional role (lane or short lane), optional
+// lifecycle ("independent", "bound", "legacy-bound"), and optional
 // case-insensitive query filters across peers.
 func FilterPeers(peers []Peer, opts PeersOptions) []Peer {
 	scoped := FilterScope(peers, opts.Caller, opts.All)
 	role := strings.ToLower(strings.TrimSpace(opts.Role))
+	lifecycle := strings.ToLower(strings.TrimSpace(opts.Lifecycle))
 	query := strings.ToLower(strings.TrimSpace(opts.Query))
-	if role == "" && query == "" {
+	if role == "" && lifecycle == "" && query == "" {
 		return scoped
 	}
 
@@ -370,6 +396,9 @@ func FilterPeers(peers []Peer, opts PeersOptions) []Peer {
 			if laneLower != role && shortLane != role {
 				continue
 			}
+		}
+		if lifecycle != "" && strings.ToLower(p.Lifecycle) != lifecycle {
+			continue
 		}
 		if query != "" && !peerMatchesQuery(p, query) {
 			continue
@@ -415,6 +444,7 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 			t.State = detail.State
 		}
 		status := peerStatus(detail)
+		dwp := detail.DiesWithParent()
 		peers = append(peers, Peer{
 			Address:       t.Address,
 			Name:          t.Name,
@@ -425,6 +455,8 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 			Lane:          labels["fleet.lane"],
 			Harness:       labels["fleet.harness"],
 			Space:         labels["herdr.space"],
+			Lifecycle:     DeriveLifecycle(labels, dwp),
+			DieWithParent: dwp,
 			State:         t.State,
 			Status:        status,
 		})
@@ -799,6 +831,7 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			Address:        detail.Address,
 			Name:           detail.Name,
 			Lineage:        detail.Labels["fleet.lineage"],
+			Lifecycle:      DeriveLifecycle(detail.Labels, detail.DiesWithParent()),
 			Status:         status,
 			Telemetry:      res,
 			NextEligibleAt: st.NextEligibleAt,
@@ -824,10 +857,15 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.reapClosedBoundMailboxes(ctx, snaps)
 	now := s.nowFunc().UTC()
 	retiredCache := map[string]map[string]bool{}
 	for _, snap := range snaps {
 		if snap.Address == "" {
+			continue
+		}
+		// ADR-0014: bound sub-agents are ephemeral and never auto-cycled.
+		if snap.Lifecycle == "bound" {
 			continue
 		}
 		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
@@ -952,7 +990,77 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 	})
 }
 
+func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) bool {
+	if s.hc == nil || ownerAddr == "" {
+		return false
+	}
+	terms, err := s.hc.List(ctx, false)
+	if err != nil {
+		return false
+	}
+	for _, t := range terms {
+		if t.Address == ownerAddr {
+			continue
+		}
+		detail := t
+		if detail.Parent == "" || (detail.Parent == ownerAddr && detail.Labels["fleet.lifecycle"] == "") {
+			if full, _, err := s.hc.Get(ctx, t.Address); err == nil {
+				detail = full
+			}
+		}
+		if detail.Parent == ownerAddr && DeriveLifecycle(detail.Labels, detail.DiesWithParent()) == "bound" {
+			return true
+		}
+	}
+	return false
+}
+
+// reapClosedBoundMailboxes prunes ephemeral mailboxes for bound sub-agents
+// that are no longer live (ADR-0014 §4).
+func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []BudgetSnapshot) {
+	if s.stateDir == "" || s.hc == nil {
+		return
+	}
+	liveBound := map[string]bool{}
+	for _, snap := range liveSnaps {
+		if snap.Lifecycle == "bound" && snap.Lineage != "" {
+			liveBound[snap.Lineage] = true
+		}
+	}
+	allTerms, err := s.hc.List(ctx, true)
+	if err != nil {
+		return
+	}
+	for _, t := range allTerms {
+		if strings.EqualFold(t.State, "live") {
+			continue
+		}
+		detail := t
+		if detail.Labels["fleet.lifecycle"] == "" && t.Address != "" {
+			if full, _, getErr := s.hc.Get(ctx, t.Address); getErr == nil {
+				detail = full
+			}
+		}
+		if DeriveLifecycle(detail.Labels, detail.DiesWithParent()) != "bound" {
+			continue
+		}
+		lin := detail.Labels["fleet.lineage"]
+		if lin == "" {
+			lin = detail.Name
+		}
+		if lin == "" || liveBound[lin] {
+			continue
+		}
+		_ = mail.Remove(s.stateDir, lin)
+	}
+}
+
 func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time) {
+	// ADR-0014 §3: dedicated pre-check for live bound children skips
+	// auto-cycling without incrementing ADR-0010 respawn backoff.
+	if s.hasLiveBoundChildren(ctx, addr) {
+		return
+	}
 	s.budgetMu.Lock()
 	if s.cycleInFlight[addr] {
 		s.budgetMu.Unlock()
@@ -1048,10 +1156,11 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	allFlag := parseBoolQuery(q.Get("all"))
 	filtered := FilterPeers(peers, PeersOptions{
-		Caller: q.Get("caller"),
-		All:    allFlag,
-		Role:   q.Get("role"),
-		Query:  q.Get("query"),
+		Caller:    q.Get("caller"),
+		All:       allFlag,
+		Role:      q.Get("role"),
+		Lifecycle: q.Get("lifecycle"),
+		Query:     q.Get("query"),
 	})
 	writeJSON(w, http.StatusOK, PeersResponse{Peers: filtered})
 }
@@ -1345,6 +1454,9 @@ func (c *Client) Peers(ctx context.Context, opts PeersOptions) ([]Peer, error) {
 	}
 	if opts.Role != "" {
 		q.Set("role", opts.Role)
+	}
+	if opts.Lifecycle != "" {
+		q.Set("lifecycle", opts.Lifecycle)
 	}
 	if opts.Query != "" {
 		q.Set("query", opts.Query)

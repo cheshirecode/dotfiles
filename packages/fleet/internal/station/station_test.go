@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type fakeRunner struct {
 	mu       sync.Mutex
 	terms    []hc.Terminal
+	allTerms []hc.Terminal
 	sent     [][2]string
 	readByID map[string]string
 	sendErr  error
@@ -34,11 +36,18 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args ...string) ([]byte, [
 	}
 	switch args[0] {
 	case "ls":
-		b, err := json.Marshal(map[string]any{"terminals": f.terms})
+		list := f.terms
+		for _, a := range args[1:] {
+			if a == "--all" && len(f.allTerms) > 0 {
+				list = append(append([]hc.Terminal(nil), f.terms...), f.allTerms...)
+				break
+			}
+		}
+		b, err := json.Marshal(map[string]any{"terminals": list})
 		return b, nil, 0, err
 	case "get":
 		target := args[1]
-		for _, term := range f.terms {
+		for _, term := range append(append([]hc.Terminal(nil), f.terms...), f.allTerms...) {
 			if term.Address == target || term.Name == target {
 				b, err := json.Marshal(term)
 				return b, nil, 0, err
@@ -967,6 +976,137 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Serve() error: %v", err)
 	}
+}
+
+func TestADR0014_StationLifecycleAndAutoRespawn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DeriveLifecycle distinguishes independent, bound, and legacy-bound", func(t *testing.T) {
+		t.Parallel()
+		if got := DeriveLifecycle(map[string]string{"fleet.lifecycle": "bound"}, true); got != "bound" {
+			t.Fatalf("got %q, want bound", got)
+		}
+		if got := DeriveLifecycle(map[string]string{"fleet.lifecycle": "independent"}, false); got != "independent" {
+			t.Fatalf("got %q, want independent", got)
+		}
+		if got := DeriveLifecycle(map[string]string{}, true); got != "legacy-bound" {
+			t.Fatalf("got %q, want legacy-bound", got)
+		}
+		if got := DeriveLifecycle(map[string]string{}, false); got != "independent" {
+			t.Fatalf("got %q, want independent", got)
+		}
+	})
+
+	t.Run("FilterScope and FilterPeers handle bound hierarchy and lifecycle filter", func(t *testing.T) {
+		t.Parallel()
+		peers := []Peer{
+			{Address: "tOwner", Name: "fl0-orchestrator-1", Lineage: "lin-owner", Lifecycle: "independent"},
+			{Address: "tInd", Name: "fl1-coder-1", ParentLineage: "lin-owner", Lineage: "lin-ind", Lifecycle: "independent"},
+			{Address: "tB1", Name: "fl1-coder-2", Parent: "tOwner", ParentLineage: "lin-owner", Lineage: "lin-b1", Lifecycle: "bound", DieWithParent: true},
+			{Address: "tB2", Name: "fl1-reviewer-1", Parent: "tOwner", ParentLineage: "lin-owner", Lineage: "lin-b2", Lifecycle: "bound", DieWithParent: true},
+		}
+		ownerView := FilterScope(peers, "tOwner", false)
+		if len(ownerView) != 3 {
+			t.Fatalf("owner view len=%d, want 3 (ind + 2 bound): %+v", len(ownerView), ownerView)
+		}
+		boundOnly := FilterPeers(peers, PeersOptions{All: true, Lifecycle: "bound"})
+		if len(boundOnly) != 2 {
+			t.Fatalf("bound filter len=%d, want 2: %+v", len(boundOnly), boundOnly)
+		}
+		workerView := FilterScope(peers, "tB1", false)
+		hasOwner, hasSibling := false, false
+		for _, p := range workerView {
+			if p.Address == "tOwner" {
+				hasOwner = true
+			}
+			if p.Address == "tB2" {
+				hasSibling = true
+			}
+		}
+		if !hasOwner || !hasSibling {
+			t.Fatalf("bound worker view missing owner/sibling: %+v", workerView)
+		}
+	})
+
+	t.Run("CheckBudgets skips bound child, defers owner without backoff, reaps closed bound mailbox", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		closedMbox, err := mail.Path(stateDir, "lin-closed-bound")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(closedMbox), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(closedMbox, []byte(`{"id":"m1","from":"x","to":"lin-closed-bound","body":"bye"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dwpTrue := true
+		now := time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
+		runner := &fakeRunner{
+			terms: []hc.Terminal{
+				{
+					Address: "tOwner",
+					Name:    "fl0-orchestrator-1",
+					State:   "live",
+					Status:  &hc.Status{State: "idle"},
+					Labels:  map[string]string{"fleet": "1", "fleet.lineage": "lin-owner", "fleet.lifecycle": "independent", "fleet.harness": "opencode"},
+				},
+				{
+					Address:       "tBound",
+					Name:          "fl1-coder-1",
+					State:         "live",
+					Parent:        "tOwner",
+					DieWithParent: &dwpTrue,
+					Status:        &hc.Status{State: "idle"},
+					Labels:        map[string]string{"fleet": "1", "fleet.lineage": "lin-bound", "fleet.lifecycle": "bound", "fleet.harness": "opencode"},
+				},
+			},
+			allTerms: []hc.Terminal{
+				{
+					Address:       "tClosed",
+					Name:          "fl1-coder-9",
+					State:         "finished",
+					Parent:        "tOwner",
+					DieWithParent: &dwpTrue,
+					Labels:        map[string]string{"fleet": "1", "fleet.lineage": "lin-closed-bound", "fleet.lifecycle": "bound"},
+				},
+			},
+			readByID: map[string]string{
+				"tOwner": "180.0K (18%)",
+				"tBound": "180.0K (18%)",
+			},
+		}
+		var cycled []string
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(runner),
+			StateDir: stateDir,
+			Options: ServerOptions{
+				AutoRespawn:   true,
+				RespawnTokens: 150000,
+				Now:           func() time.Time { return now },
+				CycleFunc: func(_ context.Context, addr string) error {
+					cycled = append(cycled, addr)
+					return nil
+				},
+			},
+		})
+		if err := srv.CheckBudgets(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(cycled) != 0 {
+			t.Fatalf("expected neither owner nor bound child cycled, got %v", cycled)
+		}
+		srv.budgetMu.Lock()
+		ownerState := srv.respawnStates["lin-owner"]
+		srv.budgetMu.Unlock()
+		if ownerState.BackoffStep != 0 || ownerState.NextEligibleAt != nil {
+			t.Fatalf("owner backoff must not increment when deferred by live bound child: %+v", ownerState)
+		}
+		if _, statErr := os.Stat(closedMbox); !os.IsNotExist(statErr) {
+			t.Fatalf("expected closed bound mailbox %s pruned, err=%v", closedMbox, statErr)
+		}
+	})
 }
 
 func TestCheckBudgets_RecordsLastErrorOnCycleFailure(t *testing.T) {

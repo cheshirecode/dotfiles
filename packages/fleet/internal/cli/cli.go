@@ -236,8 +236,9 @@ func printUsage(w io.Writer) {
                                  Read durable mailbox messages
   mail ack <id> [--lineage ID] [--json]
                                  Acknowledge a mailbox message
-  who [--all] [--json]           List peers scoped to caller's subtree (or --all)
-  discover [query] [--role NAME] [--json]
+  who [--all] [--lifecycle MODE] [--json]
+                                 List peers scoped to caller's subtree (or --all)
+  discover [query] [--role NAME] [--lifecycle MODE] [--json]
                                  Cross-subtree peer discovery directory query
   ready-to-cycle [--note TEXT] [--worklog-slug SLUG] [--force] [--json]
                                  Notify station this session is safe to respawn
@@ -273,7 +274,8 @@ new options:
   --parent ID           Bind child to this terminal
   --worktree            Create git worktree under $HERDR_FLEET_TREES/<repo>/<name>
   --outlive             Keep running when parent ends (default; compat flag)
-  --die-with-parent     Terminate when parent ends
+  --bound, --die-with-parent
+                        Bind lifecycle to live owner terminal (exit 2/3 if missing/not live)
   --label K=V           Extra hc label (repeatable)
   --gen-cap N           Refuse spawning at this depth (default 2, exit 3)
   --max-tabs N          Refuse spawning when live fleet count >= N (exit 3)
@@ -822,7 +824,7 @@ func parseNewArgs(args []string) (newOptions, error) {
 			opts.worktree = true
 		case "--outlive":
 			opts.outlive = true
-		case "--die-with-parent":
+		case "--bound", "--die-with-parent":
 			opts.outlive = false
 		case "--json":
 			opts.jsonOut = true
@@ -872,6 +874,30 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	gen, parentSpace, parentLineage := parentContext(ctx, opts.parent, deps)
+	if !opts.outlive {
+		ownerTarget := strings.TrimSpace(opts.parent)
+		if ownerTarget == "" {
+			ownerTarget = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+		}
+		if ownerTarget == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "new: refused: --bound/--die-with-parent requires a live owner terminal (--parent or $HC_TERMINAL_ID)")
+			return 2
+		}
+		ownerTerm, _, ownerErr := deps.Client.Get(ctx, ownerTarget)
+		if ownerErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: owner terminal %s is not resolvable: %v\n", ownerTarget, ownerErr)
+			return 3
+		}
+		if ownerTerm.State != "" && !strings.EqualFold(ownerTerm.State, "live") {
+			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: owner terminal %s is not live (state=%s)\n", ownerTarget, ownerTerm.State)
+			return 3
+		}
+		if ownerTerm.Address != "" {
+			opts.parent = ownerTerm.Address
+		} else {
+			opts.parent = ownerTarget
+		}
+	}
 	if gen >= opts.genCap {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: generation %d reached cap %d — children of children stop here\n", gen, opts.genCap)
 		return 3
@@ -956,11 +982,16 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if lineage == "" {
 		lineage = name
 	}
+	lifecycleLabel := "independent"
+	if !opts.outlive {
+		lifecycleLabel = "bound"
+	}
 	labels := []string{
 		"fleet=1",
 		fmt.Sprintf("fleet.gen=%d", nextGen),
 		"fleet.lane=" + lane,
 		"fleet.lineage=" + lineage,
+		"fleet.lifecycle=" + lifecycleLabel,
 	}
 	if harness != "" {
 		labels = append(labels, "fleet.harness="+harness)
@@ -1148,7 +1179,9 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 
 	type enriched struct {
 		hc.Terminal
-		FleetLabels map[string]string `json:"fleet_labels"`
+		FleetLabels   map[string]string `json:"fleet_labels"`
+		Lifecycle     string            `json:"lifecycle,omitempty"`
+		DieWithParent bool              `json:"die_with_parent,omitempty"`
 	}
 	fleetTerms := []enriched{}
 	for _, t := range terms {
@@ -1156,12 +1189,16 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 			continue
 		}
 		labels := map[string]string{}
+		dwp := t.DiesWithParent()
 		if detail, _, err := deps.Client.Get(ctx, t.Address); err == nil {
 			labels = detail.Labels
+			dwp = detail.DiesWithParent()
 		}
 		fleetTerms = append(fleetTerms, enriched{
-			Terminal:    t,
-			FleetLabels: labels,
+			Terminal:      t,
+			FleetLabels:   labels,
+			Lifecycle:     station.DeriveLifecycle(labels, dwp),
+			DieWithParent: dwp,
 		})
 	}
 
@@ -1177,8 +1214,9 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 		l := t.FleetLabels
 		_, _ = fmt.Fprintf(
 			tw,
-			"%s\t%s\tgen %s\t%s\t%s\t%s\t%s\t%s\n",
+			"%s%s\t%s\tgen %s\t%s\t%s\t%s\t%s\t%s\n",
 			dashOr(t.Name),
+			lifecycleTag(t.Lifecycle),
 			dashOr(t.Address),
 			dashOr(l["fleet.gen"]),
 			dashOr(l["fleet.lane"]),
@@ -1334,7 +1372,20 @@ type treeNode struct {
 	Gen           string `json:"gen,omitempty"`
 	Lane          string `json:"lane,omitempty"`
 	Harness       string `json:"harness,omitempty"`
+	Lifecycle     string `json:"lifecycle,omitempty"`
+	DieWithParent bool   `json:"die_with_parent,omitempty"`
 	State         string `json:"state"`
+}
+
+func lifecycleTag(lc string) string {
+	switch lc {
+	case "bound":
+		return " [bound]"
+	case "legacy-bound":
+		return " [legacy-bound]"
+	default:
+		return ""
+	}
 }
 
 func cmdTree(ctx context.Context, args []string, deps Deps) int {
@@ -1378,6 +1429,9 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 			n.Gen = detail.Labels["fleet.gen"]
 			n.Lane = detail.Labels["fleet.lane"]
 			n.Harness = detail.Labels["fleet.harness"]
+			dwp := detail.DiesWithParent()
+			n.DieWithParent = dwp
+			n.Lifecycle = station.DeriveLifecycle(detail.Labels, dwp)
 		}
 		nodes = append(nodes, n)
 		byAddr[n.Address] = n
@@ -1419,10 +1473,11 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 		indent := strings.Repeat("  ", depth)
 		_, _ = fmt.Fprintf(
 			deps.Stdout,
-			"%s%s (%s) lineage=%s gen=%s lane=%s harness=%s state=%s\n",
+			"%s%s (%s)%s lineage=%s gen=%s lane=%s harness=%s state=%s\n",
 			indent,
 			dashOr(n.Name),
 			dashOr(n.Address),
+			lifecycleTag(n.Lifecycle),
 			dashOr(n.Lineage),
 			dashOr(n.Gen),
 			dashOr(n.Lane),
@@ -1632,31 +1687,36 @@ func liveChildrenOf(ctx context.Context, terms []hc.Terminal, parentAddr, parent
 	return children
 }
 
-func dieWithParentChildren(ctx context.Context, terms []hc.Terminal, targetAddr, excludeAddr string, deps Deps) ([]hc.Terminal, error) {
+// dieWithParentChildren partitions live die_with_parent:true children into
+// intentional bound (fleet.lifecycle=bound) and legacy-bound (unset/other).
+func dieWithParentChildren(ctx context.Context, terms []hc.Terminal, targetAddr, excludeAddr string, deps Deps) (bound, legacy []hc.Terminal, err error) {
 	if targetAddr == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var depsFound []hc.Terminal
 	for _, t := range terms {
 		if t.Address == targetAddr || (excludeAddr != "" && t.Address == excludeAddr) {
 			continue
 		}
 		detail := t
-		if detail.Parent == "" || (detail.Parent == targetAddr && detail.DieWithParent == nil) {
+		if detail.Parent == "" || (detail.Parent == targetAddr && (detail.DieWithParent == nil || detail.Labels["fleet.lifecycle"] == "")) {
 			if detail.Address == "" {
-				return nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (missing address)", dashOr(detail.Name))
+				return nil, nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (missing address)", dashOr(detail.Name))
 			}
-			full, _, err := deps.Client.Get(ctx, detail.Address)
-			if err != nil {
-				return nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (%s): %w", dashOr(detail.Name), detail.Address, err)
+			full, _, getErr := deps.Client.Get(ctx, detail.Address)
+			if getErr != nil {
+				return nil, nil, fmt.Errorf("cannot verify die_with_parent status for live terminal %s (%s): %w", dashOr(detail.Name), detail.Address, getErr)
 			}
 			detail = full
 		}
 		if detail.Parent == targetAddr && detail.DiesWithParent() {
-			depsFound = append(depsFound, detail)
+			if station.DeriveLifecycle(detail.Labels, true) == "bound" {
+				bound = append(bound, detail)
+			} else {
+				legacy = append(legacy, detail)
+			}
 		}
 	}
-	return depsFound, nil
+	return bound, legacy, nil
 }
 
 func formatTermList(terms []hc.Terminal) string {
@@ -1810,6 +1870,17 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	cwd := term.Cwd
 	if cwd == "" {
 		cwd = wtPath
+	}
+
+	// ADR-0014 §3: bound sub-agents are ephemeral and non-cyclable.
+	if station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound" {
+		_, _ = fmt.Fprintf(
+			deps.Stderr,
+			"cycle: refused: %s (%s) has fleet.lifecycle=bound and cannot be cycled (use independent lifecycle for cyclable sessions)\n",
+			dashOr(term.Name),
+			dashOr(oldAddr),
+		)
+		return 3
 	}
 
 	if !opts.force && !isCycleSafeStatus(term) {
@@ -1987,18 +2058,28 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	// Pre-flight cascade-kill guard BEFORE spawning replacement, recording cycle,
 	// or sending mail so refusals never leak duplicate live terminals or emit false notices.
 	if !keepOld && !opts.cascade {
-		dependents, depErr := dieWithParentChildren(ctx, liveTerms, oldAddr, "", deps)
+		boundDeps, legacyDeps, depErr := dieWithParentChildren(ctx, liveTerms, oldAddr, "", deps)
 		if depErr != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "cycle: refused to kill %s: %v (pass --keep-old or --cascade)\n", oldAddr, depErr)
 			return 3
 		}
-		if len(dependents) > 0 {
+		if len(boundDeps) > 0 {
+			_, _ = fmt.Fprintf(
+				deps.Stderr,
+				"cycle: refused to kill %s: live bound children depend on %s: %s (pass --keep-old or --cascade)\n",
+				oldAddr,
+				oldAddr,
+				formatTermList(boundDeps),
+			)
+			return 3
+		}
+		if len(legacyDeps) > 0 {
 			_, _ = fmt.Fprintf(
 				deps.Stderr,
 				"cycle: refused to kill %s: live die_with_parent children depend on %s: %s (pass --keep-old or --cascade)\n",
 				oldAddr,
 				oldAddr,
-				formatTermList(dependents),
+				formatTermList(legacyDeps),
 			)
 			return 3
 		}
@@ -2213,33 +2294,46 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	liveTerms, listErr := deps.Client.List(ctx, false)
+	var boundChildren []hc.Terminal
 	if listErr != nil {
 		if !cascade {
 			_, _ = fmt.Fprintf(deps.Stderr, "close: refused: cannot list live terminals to verify die_with_parent dependents of %s: %v (pass --cascade to override)\n", targetAddr, listErr)
 			return 3
 		}
 	} else {
+		boundDeps, legacyDeps, depErr := dieWithParentChildren(ctx, liveTerms, targetAddr, "", deps)
 		if !cascade {
-			dependents, depErr := dieWithParentChildren(ctx, liveTerms, targetAddr, "", deps)
 			if depErr != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "close: refused: %v (pass --cascade to override)\n", depErr)
 				return 3
 			}
-			if len(dependents) > 0 {
+			if len(legacyDeps) > 0 {
 				_, _ = fmt.Fprintf(
 					deps.Stderr,
 					"close: refused: %s has live die_with_parent children: %s (pass --cascade to terminate them too)\n",
 					targetAddr,
-					formatTermList(dependents),
+					formatTermList(legacyDeps),
 				)
 				return 3
 			}
+		}
+		boundChildren = boundDeps
+		boundByAddr := map[string]bool{}
+		for _, bc := range boundChildren {
+			boundByAddr[bc.Address] = true
+		}
+		if len(boundChildren) > 0 {
+			_, _ = fmt.Fprintf(deps.Stderr, "close: tearing down bound children of %s: %s\n", targetAddr, formatTermList(boundChildren))
 		}
 		fromLin := targetLineage
 		if fromLin == "" {
 			fromLin = targetAddr
 		}
 		for _, child := range liveChildrenOf(ctx, liveTerms, targetAddr, targetLineage, deps) {
+			if boundByAddr[child.Address] || station.DeriveLifecycle(child.Labels, child.DiesWithParent()) == "bound" {
+				// ADR-0014 §2: skip closure mail to bound children being torn down with their owner.
+				continue
+			}
 			toLin := childLineageKey(child)
 			msg := fmt.Sprintf("parent lineage %s (%s) closed", fromLin, targetAddr)
 			if mailErr := notifyLineageMail(ctx, fromLin, toLin, msg, deps); mailErr != nil {
@@ -2254,6 +2348,16 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	if err := deps.Client.Remove(ctx, target); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
 		return 1
+	}
+	// ADR-0014 §4: prune ephemeral mailboxes of closed bound sessions.
+	stateDir := config.StateDir(deps.Getenv)
+	if getErr == nil && station.DeriveLifecycle(detail.Labels, detail.DiesWithParent()) == "bound" && targetLineage != "" {
+		_ = mail.Remove(stateDir, targetLineage)
+	}
+	for _, bc := range boundChildren {
+		if lin := childLineageKey(bc); lin != "" {
+			_ = mail.Remove(stateDir, lin)
+		}
 	}
 	return 0
 }
@@ -2274,7 +2378,10 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		return 3
 	}
 	target := term.Parent
-	if parentLin := term.Labels["fleet.parent_lineage"]; parentLin != "" {
+	isBound := station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound"
+	// ADR-0014 §2: bound sessions resolve term.Parent first, falling back to
+	// fleet.parent_lineage only when term.Parent is empty.
+	if parentLin := term.Labels["fleet.parent_lineage"]; parentLin != "" && (!isBound || target == "") {
 		liveTerms, listErr := deps.Client.List(ctx, false)
 		if listErr != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", listErr)
@@ -2927,12 +3034,23 @@ func cmdMailAck(ctx context.Context, args []string, deps Deps) int {
 
 func cmdWho(ctx context.Context, args []string, deps Deps) int {
 	all := false
+	lifecycle := ""
 	jsonOut := false
-	for _, arg := range args {
-		switch arg {
-		case "--all":
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--all":
 			all = true
-		case "--json":
+		case arg == "--lifecycle":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: who: %v\n", err)
+				return 2
+			}
+			lifecycle, i = v, next
+		case strings.HasPrefix(arg, "--lifecycle="):
+			lifecycle = strings.TrimPrefix(arg, "--lifecycle=")
+		case arg == "--json":
 			jsonOut = true
 		default:
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: who: unknown option %s\n", arg)
@@ -2941,8 +3059,9 @@ func cmdWho(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	opts := station.PeersOptions{
-		Caller: deps.Getenv("HC_TERMINAL_ID"),
-		All:    all,
+		Caller:    deps.Getenv("HC_TERMINAL_ID"),
+		All:       all,
+		Lifecycle: lifecycle,
 	}
 	peers, err := fetchPeers(ctx, opts, deps)
 	if err != nil {
@@ -2955,6 +3074,7 @@ func cmdWho(ctx context.Context, args []string, deps Deps) int {
 
 func cmdDiscover(ctx context.Context, args []string, deps Deps) int {
 	role := ""
+	lifecycle := ""
 	jsonOut := false
 	pos := []string{}
 	for i := 0; i < len(args); i++ {
@@ -2969,6 +3089,15 @@ func cmdDiscover(ctx context.Context, args []string, deps Deps) int {
 			role, i = v, next
 		case strings.HasPrefix(arg, "--role="):
 			role = strings.TrimPrefix(arg, "--role=")
+		case arg == "--lifecycle":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: discover: %v\n", err)
+				return 2
+			}
+			lifecycle, i = v, next
+		case strings.HasPrefix(arg, "--lifecycle="):
+			lifecycle = strings.TrimPrefix(arg, "--lifecycle=")
 		case arg == "--json":
 			jsonOut = true
 		case strings.HasPrefix(arg, "-"):
@@ -2980,9 +3109,10 @@ func cmdDiscover(ctx context.Context, args []string, deps Deps) int {
 	}
 	query := strings.Join(pos, " ")
 	opts := station.PeersOptions{
-		All:   true,
-		Role:  role,
-		Query: query,
+		All:       true,
+		Role:      role,
+		Lifecycle: lifecycle,
+		Query:     query,
 	}
 	peers, err := fetchPeers(ctx, opts, deps)
 	if err != nil {
@@ -3020,8 +3150,9 @@ func writePeers(w io.Writer, peers []station.Peer, jsonOut bool) {
 	for _, p := range peers {
 		_, _ = fmt.Fprintf(
 			tw,
-			"%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			"%s%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			dashOr(p.Name),
+			lifecycleTag(p.Lifecycle),
 			dashOr(p.Address),
 			dashOr(p.Parent),
 			dashOr(p.Lineage),
