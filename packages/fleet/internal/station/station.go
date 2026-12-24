@@ -109,6 +109,17 @@ type RespawnState struct {
 	BusyReason     string     `json:"busy_reason,omitempty"`
 	ReadyFlag      bool       `json:"ready_flag,omitempty"`
 	WarnedAt       *time.Time `json:"warned_at,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+}
+
+const maxLastErrorLen = 240
+
+func truncateLastError(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > maxLastErrorLen {
+		return s[:maxLastErrorLen]
+	}
+	return s
 }
 
 // ErrUnavailable indicates the station Unix-socket daemon is not running or unreachable.
@@ -157,6 +168,7 @@ type BudgetSnapshot struct {
 	BusyReason     string           `json:"busy_reason,omitempty"`
 	ReadyFlag      bool             `json:"ready_flag,omitempty"`
 	WarnedAt       *time.Time       `json:"warned_at,omitempty"`
+	LastError      string           `json:"last_error,omitempty"`
 }
 
 // ReadyRequest is the JSON body accepted by POST /respawn/ready.
@@ -758,6 +770,7 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			BusyReason:     st.BusyReason,
 			ReadyFlag:      st.ReadyFlag,
 			WarnedAt:       st.WarnedAt,
+			LastError:      st.LastError,
 		})
 	}
 	return snaps, nil
@@ -842,10 +855,11 @@ func (s *Server) resetRespawnOnHealthy(key string, now time.Time) {
 		return
 	}
 	changed := false
-	if st.BackoffStep != 0 || st.NextEligibleAt != nil || st.WarnedAt != nil {
+	if st.BackoffStep != 0 || st.NextEligibleAt != nil || st.WarnedAt != nil || st.LastError != "" {
 		st.BackoffStep = 0
 		st.NextEligibleAt = nil
 		st.WarnedAt = nil
+		st.LastError = ""
 		changed = true
 	}
 	if st.BusyUntil != nil && !now.Before(*st.BusyUntil) {
@@ -925,6 +939,7 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	st.NextEligibleAt = &next
 	st.BackoffStep++
 	st.ReadyFlag = false
+	st.LastError = truncateLastError(err.Error())
 	s.respawnStates[key] = st
 	s.saveRespawnStatesLocked()
 }

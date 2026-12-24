@@ -1574,3 +1574,95 @@ func TestCmdDoctor_HarnessMemoryFilesOverCap(t *testing.T) {
 		t.Fatalf("expected memory unknown message, got %s", out.String())
 	}
 }
+
+func TestCmdCycle_UnnamedTerminalAllocatesFleetName(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "empty.cfg")
+
+	t.Run("dry-run allocates fleet name for unnamed gen0 terminal", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","name":"","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-t16","fleet.harness":"opencode"}}`
+		mock.lsJSON = `{"terminals":[{"address":"t16","name":"","state":"live"}]}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"cycle", "t16", "--force", "--dry-run", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("dry-run rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var rec struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatalf("unmarshal json %q: %v", out.String(), err)
+		}
+		if rec.Name == "t16" || !strings.HasPrefix(rec.Name, "fl0-orchestrator-") {
+			t.Fatalf("dry-run allocated name = %q, want prefix fl0-orchestrator- (never t16)", rec.Name)
+		}
+	})
+
+	t.Run("live cycle allocates fleet name for unnamed gen0 terminal", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","name":"","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-t16","fleet.harness":"agy"}}`
+		mock.lsJSON = `{"terminals":[{"address":"t16","name":"","state":"live"}]}`
+		mock.runJSON = `{"address":"t20","name":"fl0-orchestrator-1","state":"live"}`
+		mock.getByID["t20"] = `{"address":"t20","state":"live","first_message":{"sent":true}}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"cycle", "t16", "--force", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("live cycle rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var rec struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatalf("unmarshal json %q: %v", out.String(), err)
+		}
+		if rec.Name == "t16" || !strings.HasPrefix(rec.Name, "fl0-orchestrator-") {
+			t.Fatalf("live cycle allocated name = %q, want prefix fl0-orchestrator- (never t16)", rec.Name)
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if strings.Contains(runArgs, "--name t16") || !strings.Contains(runArgs, "--name "+rec.Name) {
+			t.Fatalf("hc run args %q should contain --name %s and never --name t16", runArgs, rec.Name)
+		}
+	})
+
+	t.Run("live non-spawnFirst cycle allocates fleet name for unnamed gen1 terminal", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t16"] = `{"address":"t16","name":"","cwd":"/repo","status":{"state":"idle"},"labels":{"fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-t16-g1","fleet.harness":"agy"}}`
+		mock.lsJSON = `{"terminals":[{"address":"t16","name":"","state":"live"}]}`
+		mock.runJSON = `{"address":"t21","name":"fl1-coder-1","state":"live"}`
+		mock.getByID["t21"] = `{"address":"t21","state":"live","first_message":{"sent":true}}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"cycle", "t16", "--force", "--json"}, deps)
+		if rc != 0 {
+			t.Fatalf("live non-spawnFirst cycle rc=%d, out=%q, stderr=%q", rc, out.String(), stderr.String())
+		}
+		var rec struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatalf("unmarshal json %q: %v", out.String(), err)
+		}
+		if rec.Name == "t16" || !strings.HasPrefix(rec.Name, "fl1-coder-") {
+			t.Fatalf("non-spawnFirst cycle allocated name = %q, want prefix fl1-coder- (never t16)", rec.Name)
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if strings.Contains(runArgs, "--name t16") || !strings.Contains(runArgs, "--name "+rec.Name) {
+			t.Fatalf("hc run args %q should contain --name %s and never --name t16", runArgs, rec.Name)
+		}
+	})
+}

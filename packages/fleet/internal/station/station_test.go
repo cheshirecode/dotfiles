@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -922,5 +924,123 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Serve() error: %v", err)
+	}
+}
+
+func TestCheckBudgets_RecordsLastErrorOnCycleFailure(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 23, 16, 0, 0, 0, time.UTC)
+	runner := &fakeRunner{
+		terms: []hc.Terminal{{
+			Address: "t16",
+			Name:    "fl0-orchestrator-1",
+			State:   "live",
+			Status:  &hc.Status{State: "idle"},
+			Labels: map[string]string{
+				"fleet":         "1",
+				"fleet.lineage": "lin-err",
+				"fleet.harness": "opencode",
+			},
+		}},
+		readByID: map[string]string{"t16": "180.0K (18%)"},
+	}
+
+	var mu sync.Mutex
+	var cycleErr error = errors.New("  hc run failed: " + strings.Repeat("x", 260) + "  ")
+	srv := NewServer(ServerConfig{
+		HC:       hc.New(runner),
+		StateDir: t.TempDir(),
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			Now:           func() time.Time { return now },
+			CycleFunc: func(_ context.Context, _ string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				return cycleErr
+			},
+		},
+	})
+
+	getBudgetRow := func(t *testing.T) struct {
+		Address     string `json:"address"`
+		BackoffStep int    `json:"backoff_step"`
+		LastError   string `json:"last_error"`
+	} {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/budgets", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /budgets status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var rows []struct {
+			Address     string `json:"address"`
+			BackoffStep int    `json:"backoff_step"`
+			LastError   string `json:"last_error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("unmarshal /budgets: %v body=%s", err, rec.Body.String())
+		}
+		if len(rows) != 1 {
+			t.Fatalf("GET /budgets len=%d, want 1", len(rows))
+		}
+		return rows[0]
+	}
+
+	// 1. Cycle failure records trimmed, capped (<= 240 chars) last_error in GET /budgets.
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets() error: %v", err)
+	}
+	row := getBudgetRow(t)
+	if row.BackoffStep != 1 {
+		t.Fatalf("BackoffStep = %d, want 1", row.BackoffStep)
+	}
+	if row.LastError == "" {
+		t.Fatalf("expected non-empty last_error in GET /budgets after cycle failure, got %+v", row)
+	}
+	if !strings.HasPrefix(row.LastError, "hc run failed: ") {
+		t.Fatalf("last_error should be trimmed and start with 'hc run failed: ', got %q", row.LastError)
+	}
+	if len(row.LastError) > 240 {
+		t.Fatalf("last_error len=%d exceeds 240 chars", len(row.LastError))
+	}
+
+	// 2. Below-threshold reset clears last_error.
+	runner.mu.Lock()
+	runner.readByID["t16"] = "20.0K (2%)"
+	runner.mu.Unlock()
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets() reset error: %v", err)
+	}
+	row = getBudgetRow(t)
+	if row.LastError != "" || row.BackoffStep != 0 {
+		t.Fatalf("expected last_error cleared and backoff reset, got %+v", row)
+	}
+
+	// 3. Re-fail then succeed clears last_error.
+	runner.mu.Lock()
+	runner.readByID["t16"] = "180.0K (18%)"
+	runner.mu.Unlock()
+	mu.Lock()
+	cycleErr = errors.New("temporary failure")
+	mu.Unlock()
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets() fail #2 error: %v", err)
+	}
+	if row = getBudgetRow(t); row.LastError != "temporary failure" {
+		t.Fatalf("expected last_error='temporary failure', got %q", row.LastError)
+	}
+
+	now = now.Add(60 * time.Second)
+	mu.Lock()
+	cycleErr = nil
+	mu.Unlock()
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets() success error: %v", err)
+	}
+	row = getBudgetRow(t)
+	if row.LastError != "" || row.BackoffStep != 0 {
+		t.Fatalf("expected last_error cleared on success, got %+v", row)
 	}
 }

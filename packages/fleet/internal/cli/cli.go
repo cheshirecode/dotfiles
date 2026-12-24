@@ -1560,11 +1560,12 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	var dryRunChildren []hc.Terminal
+	needsFleetName := term.Name == "" || repName == oldAddr || !isFleetName(repName)
 	if opts.dryRun {
 		if list, listErr := deps.Client.List(ctx, false); listErr == nil {
 			dryRunChildren = liveChildrenOf(list, oldAddr)
 			keepOld := opts.keepOld || oldAddr == selfAddr || len(dryRunChildren) > 0
-			if keepOld && (repName == "" || nameCollides(repName, list)) {
+			if needsFleetName || (keepOld && (repName == "" || nameCollides(repName, list))) {
 				repName = nextName(gen, shortLane, list)
 			}
 		}
@@ -1690,7 +1691,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	keepOld := opts.keepOld || (selfAddr != "" && oldAddr == selfAddr) || hasLiveChildren
 	spawnFirst := keepOld || gen == 0
 
-	if spawnFirst && (repName == "" || nameCollides(repName, liveTerms)) {
+	if needsFleetName || (spawnFirst && (repName == "" || nameCollides(repName, liveTerms))) {
 		repName = nextName(gen, shortLane, liveTerms)
 	}
 	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
