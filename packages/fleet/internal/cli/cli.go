@@ -629,10 +629,32 @@ func findTemplateSource(deps Deps) string {
 			filepath.Join(exeDir, "..", "templates"),
 			filepath.Join(exeDir, "..", "share", "fleet", "templates"),
 		)
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != exe {
+			resolvedDir := filepath.Dir(resolved)
+			candidates = append(candidates,
+				filepath.Join(resolvedDir, "..", "templates"),
+				filepath.Join(resolvedDir, "..", "share", "fleet", "templates"),
+			)
+		}
 	}
 	for _, dir := range candidates {
 		if isDir(dir) {
 			return dir
+		}
+	}
+	// Fallback when invoked outside the dotfiles repo: if templates were
+	// already linked into TemplateDir (e.g. by bin/install-herdr.sh), reuse
+	// the symlink target's parent directory. Skip self-links when a template
+	// is a regular file inside TemplateDir itself, and fail closed when empty.
+	tmplDir := config.TemplateDir(deps.Getenv)
+	if matches, err := filepath.Glob(filepath.Join(tmplDir, "fleet-*.md")); err == nil {
+		for _, m := range matches {
+			if target, err := filepath.EvalSymlinks(m); err == nil {
+				targetDir := filepath.Dir(target)
+				if isDir(targetDir) && filepath.Clean(targetDir) != filepath.Clean(tmplDir) {
+					return targetDir
+				}
+			}
 		}
 	}
 	return ""
@@ -896,12 +918,13 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	shortLane := strings.TrimPrefix(lane, "fleet-")
+	nextGen := gen + 1
 	name := opts.name
 	if name == "" {
-		name = nextName(gen, shortLane, liveTerms)
+		name = nextName(nextGen, shortLane, liveTerms)
 	}
 	if !isFleetName(name) {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: custom names must start with %s<gen digit> (e.g. %s%d-task)\n", namePrefix, namePrefix, gen)
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: custom names must start with %s<gen digit> (e.g. %s%d-task)\n", namePrefix, namePrefix, nextGen)
 		return 2
 	}
 
@@ -933,7 +956,6 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if lineage == "" {
 		lineage = name
 	}
-	nextGen := gen + 1
 	labels := []string{
 		"fleet=1",
 		fmt.Sprintf("fleet.gen=%d", nextGen),

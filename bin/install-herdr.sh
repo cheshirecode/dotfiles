@@ -97,10 +97,10 @@ done
 # Build and install the Go fleet CLI.
 if command -v go >/dev/null 2>&1; then
   if [[ $DRY_RUN -eq 1 ]]; then
-    echo "  [dry-run] go build -o $BIN_DIR/fleet ./cmd/fleet (in $FLEET_DIR)"
+    echo "  [dry-run] go build -buildvcs=false -o $BIN_DIR/fleet ./cmd/fleet (in $FLEET_DIR)"
   else
     mkdir -p "$BIN_DIR"
-    ( cd "$FLEET_DIR" && go build -o "$BIN_DIR/fleet" ./cmd/fleet )
+    ( cd "$FLEET_DIR" && go build -buildvcs=false -o "$BIN_DIR/fleet" ./cmd/fleet )
     echo "  built binary: $BIN_DIR/fleet"
   fi
 else

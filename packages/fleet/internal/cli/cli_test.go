@@ -2564,3 +2564,124 @@ func TestDoctorHookStatus(t *testing.T) {
 		}
 	})
 }
+
+func TestSetup_TemplateSourceFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("outside repo falls back to symlinked source in template dir", func(t *testing.T) {
+		t.Parallel()
+		srcDir := filepath.Join(t.TempDir(), "dotfiles", "packages", "fleet", "templates")
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		srcFile := filepath.Join(srcDir, "fleet-coder.md")
+		if err := os.WriteFile(srcFile, []byte("# coder\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		home := t.TempDir()
+		tmplDir := filepath.Join(home, ".config", "herdr-core", "templates")
+		if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(srcFile, filepath.Join(tmplDir, "fleet-coder.md")); err != nil {
+			t.Fatal(err)
+		}
+		outsideCwd := t.TempDir()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{
+			"HOME":            home,
+			"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		}, map[string]bool{"hc": true})
+		deps.Getwd = func() (string, error) { return outsideCwd, nil }
+
+		if rc := Run(context.Background(), []string{"setup", "--no-hooks"}, deps); rc != 0 {
+			t.Fatalf("setup rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+	})
+
+	t.Run("fails closed when no template source exists anywhere", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		outsideCwd := t.TempDir()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{
+			"HOME":            home,
+			"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		}, map[string]bool{"hc": true})
+		deps.Getwd = func() (string, error) { return outsideCwd, nil }
+
+		if rc := Run(context.Background(), []string{"setup", "--no-hooks"}, deps); rc != 1 {
+			t.Fatalf("setup rc=%d, want 1 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "templates directory not found") {
+			t.Fatalf("stderr = %q, want templates directory not found", stderr.String())
+		}
+	})
+
+	t.Run("skips regular files in template dir to avoid self-linking", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		tmplDir := filepath.Join(home, ".config", "herdr-core", "templates")
+		if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmplDir, "fleet-coder.md"), []byte("# regular\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outsideCwd := t.TempDir()
+		deps, _, stderr := testDeps(newMockHC(), map[string]string{
+			"HOME":            home,
+			"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		}, map[string]bool{"hc": true})
+		deps.Getwd = func() (string, error) { return outsideCwd, nil }
+
+		if rc := Run(context.Background(), []string{"setup", "--no-hooks"}, deps); rc != 1 {
+			t.Fatalf("setup rc=%d, want 1 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "templates directory not found") {
+			t.Fatalf("stderr = %q, want templates directory not found", stderr.String())
+		}
+	})
+}
+
+func TestNew_AutoNameMatchesNextGen(t *testing.T) {
+	t.Parallel()
+	emptyCfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(emptyCfg, []byte("DEFAULT_HARNESS=opencode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		parentGen string
+		wantName  string
+		wantGen   string
+	}{
+		{name: "child of gen0 is named fl1-coder-1", parentGen: "0", wantName: "fl1-coder-1", wantGen: "1"},
+		{name: "child of gen1 is named fl2-coder-1", parentGen: "1", wantName: "fl2-coder-1", wantGen: "2"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mock := newMockHC()
+			mock.getByID["t1"] = `{"address":"t1","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"` + tc.parentGen + `","fleet.lineage":"lin-parent"}}`
+			mock.lsJSON = `{"terminals":[{"address":"t1","name":"fl0-orchestrator-1","state":"live"}]}`
+			mock.runJSON = `{"address":"t2","name":"` + tc.wantName + `","state":"live"}`
+			mock.getByID["t2"] = `{"address":"t2","name":"` + tc.wantName + `","state":"live","first_message":{"sent":true}}`
+			deps, _, stderr := testDeps(mock, map[string]string{
+				"HERDR_FLEET_CONFIG": emptyCfg,
+				"HC_TERMINAL_ID":     "t1",
+			}, map[string]bool{"hc": true, "opencode": true})
+
+			if rc := Run(context.Background(), []string{"new", "--role", "coder", "--", "task"}, deps); rc != 0 {
+				t.Fatalf("new rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+			}
+			runArgs := strings.Join(mock.findCall("run"), " ")
+			if !strings.Contains(runArgs, "--name "+tc.wantName) {
+				t.Fatalf("hc run args = %q, want --name %s", runArgs, tc.wantName)
+			}
+			if !strings.Contains(runArgs, "--label fleet.gen="+tc.wantGen) {
+				t.Fatalf("hc run args = %q, want --label fleet.gen=%s", runArgs, tc.wantGen)
+			}
+		})
+	}
+}
