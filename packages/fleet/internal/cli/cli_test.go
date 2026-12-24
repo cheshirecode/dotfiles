@@ -2699,7 +2699,10 @@ func TestADR0014_BoundLifecycles(t *testing.T) {
 		mock := newMockHC()
 		mock.runJSON = `{"address":"t2","name":"fl1-coder-1","state":"live"}`
 		mock.getByID["t2"] = `{"address":"t2","name":"fl1-coder-1","state":"live","first_message":{"sent":true}}`
-		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true, "opencode": true})
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true, "opencode": true})
 		if rc := Run(context.Background(), []string{"new", "--role", "coder", "--", "task"}, deps); rc != 0 {
 			t.Fatalf("rc=%d stderr=%q", rc, stderr.String())
 		}
@@ -2712,7 +2715,10 @@ func TestADR0014_BoundLifecycles(t *testing.T) {
 	t.Run("new --bound fails closed without owner (exit 2) or non-live owner (exit 3)", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
-		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true, "opencode": true})
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true, "opencode": true})
 		if rc := Run(context.Background(), []string{"new", "--bound", "--role", "coder", "--", "task"}, deps); rc != 2 {
 			t.Fatalf("missing owner rc=%d, want 2 (stderr=%q)", rc, stderr.String())
 		}
@@ -2808,7 +2814,10 @@ func TestADR0014_BoundLifecycles(t *testing.T) {
 			{"address":"tOwner","name":"fl0-orchestrator-1","state":"live"},
 			{"address":"tBound","name":"fl1-coder-1","state":"live","parent":"tOwner","die_with_parent":true}
 		]}`
-		deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true, "opencode": true})
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true, "opencode": true})
 		if rc := Run(context.Background(), []string{"cycle", "tBound", "--force"}, deps); rc != 3 {
 			t.Fatalf("cycle bound child rc=%d, want 3 (stderr=%q)", rc, stderr.String())
 		}
@@ -3165,6 +3174,106 @@ func TestTabNaming_NewCycleAndLayoutRename(t *testing.T) {
 		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
 		if tabs[0].(map[string]any)["name"] != "docker-setup" {
 			t.Fatalf("non-LLM tab name = %v, want docker-setup", tabs[0].(map[string]any)["name"])
+		}
+	})
+}
+
+func TestCmdRun(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("DEFAULT_HARNESS=opencode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("missing command returns exit 2", func(t *testing.T) {
+		t.Parallel()
+		deps, _, _ := testDeps(newMockHC(), map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--tab-name", "tests"}, deps); rc != 2 {
+			t.Fatalf("rc=%d, want 2", rc)
+		}
+		if rc := Run(context.Background(), []string{"run", "--"}, deps); rc != 2 {
+			t.Fatalf("empty after -- rc=%d, want 2", rc)
+		}
+	})
+
+	t.Run("explicit --tab-name sets tab, labels fleet.kind=cmd, omits fleet=1", func(t *testing.T) {
+		t.Parallel()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-c","name":"","root":{"id":"rc","type":"row","children":[{"id":"pc","type":"block","content":{"terminal":"t30"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.getByID["t0"] = `{"address":"t0","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lineage":"orchestrator","herdr.space":"sp1"}}`
+		mock.runJSON = `{"address":"t30","name":"unit-tests","state":"live"}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"HC_TERMINAL_ID":     "t0",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--tab-name", "unit tests", "--name", "unit-tests", "--cwd", "/repo", "--", "go", "test", "./..."}, deps); rc != 0 {
+			t.Fatalf("rc=%d stderr=%q", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		for _, want := range []string{"--label fleet.kind=cmd", "--label herdr.space=sp1", "--label fleet.parent_lineage=orchestrator", "--cwd /repo", "--no-parent", "--outlive-parent", "-- go test ./..."} {
+			if !strings.Contains(runArgs, want) {
+				t.Fatalf("missing %q in %q", want, runArgs)
+			}
+		}
+		if strings.Contains(runArgs, "--label fleet=1") {
+			t.Fatalf("command tab must not carry fleet=1: %q", runArgs)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(store.doc, &doc)
+		tabs := doc["spaces"].([]any)[0].(map[string]any)["tabs"].([]any)
+		if tabs[0].(map[string]any)["name"] != "unit tests" {
+			t.Fatalf("tab name = %v, want unit tests", tabs[0].(map[string]any)["name"])
+		}
+	})
+
+	t.Run("default derived tab name and --json output", func(t *testing.T) {
+		t.Parallel()
+		store := newFakeDocStore(`{"spaces":[{"id":"sp1","tabs":[{"id":"tab-d","name":"","root":{"id":"rd","type":"row","children":[{"id":"pd","type":"block","content":{"terminal":"t31"}}]}}]}]}`, 1)
+		mock := newMockHC()
+		mock.connectFn = store.handle
+		mock.runJSON = `{"address":"t31","name":"docker","state":"live"}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--space", "sp1", "--json", "--", "/usr/bin/docker", "compose", "up"}, deps); rc != 0 {
+			t.Fatalf("rc=%d stderr=%q", rc, stderr.String())
+		}
+		var rec struct {
+			Address string `json:"address"`
+			TabName string `json:"tab_name"`
+			Command string `json:"command"`
+			Space   string `json:"space"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatalf("unmarshal json: %v (%s)", err, out.String())
+		}
+		if rec.Address != "t31" || rec.TabName != "docker compose" || rec.Space != "sp1" || rec.Command != "/usr/bin/docker compose up" {
+			t.Fatalf("unexpected record: %+v", rec)
+		}
+	})
+
+	t.Run("--no-space omits herdr.space and skips SetTabName", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t0"] = `{"address":"t0","name":"fl0-orchestrator-1","state":"live","labels":{"herdr.space":"sp1"}}`
+		mock.runJSON = `{"address":"t32","name":"bg","state":"live"}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"HC_TERMINAL_ID":     "t0",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--no-space", "--", "sleep", "5"}, deps); rc != 0 {
+			t.Fatalf("rc=%d stderr=%q", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if strings.Contains(runArgs, "herdr.space") {
+			t.Fatalf("did not expect herdr.space with --no-space: %q", runArgs)
+		}
+		if mock.countCmd("connect") != 0 {
+			t.Fatalf("did not expect connect/SetTabName with --no-space, calls=%v", mock.calls)
 		}
 	})
 }

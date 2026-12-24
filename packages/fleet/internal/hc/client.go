@@ -157,6 +157,19 @@ type RunOptions struct {
 	Task          string
 }
 
+// CommandOptions configures `hc run --bg --json ... -- <argv...>` for a raw
+// non-LLM command terminal.
+type CommandOptions struct {
+	Name          string
+	Cwd           string
+	On            string
+	Parent        string
+	NoParent      bool
+	OutliveParent bool
+	Labels        []string
+	Argv          []string
+}
+
 // Client provides typed access to `hc` subcommands.
 type Client struct {
 	runner Runner
@@ -316,6 +329,50 @@ func (c *Client) Run(ctx context.Context, opts RunOptions) (Terminal, error) {
 	var term Terminal
 	if err := json.Unmarshal(out, &term); err != nil {
 		return Terminal{}, fmt.Errorf("parse run response: %w", err)
+	}
+	if term.Labels == nil {
+		term.Labels = map[string]string{}
+	}
+	return term, nil
+}
+
+// StartCommand starts a raw non-LLM command in a background terminal via
+// `hc run --bg --json ... -- <argv...>`.
+func (c *Client) StartCommand(ctx context.Context, opts CommandOptions) (Terminal, error) {
+	if len(opts.Argv) == 0 {
+		return Terminal{}, errors.New("hc start command: empty argv")
+	}
+	args := []string{"run", "--bg", "--json"}
+	if opts.Name != "" {
+		args = append(args, "--name", opts.Name)
+	}
+	for _, lbl := range opts.Labels {
+		args = append(args, "--label", lbl)
+	}
+	if opts.Cwd != "" {
+		args = append(args, "--cwd", opts.Cwd)
+	}
+	if opts.On != "" {
+		args = append(args, "--on", opts.On)
+	}
+	if opts.NoParent {
+		args = append(args, "--no-parent")
+	} else if opts.Parent != "" {
+		args = append(args, "--parent", opts.Parent)
+	}
+	if opts.OutliveParent {
+		args = append(args, "--outlive-parent")
+	}
+	args = append(args, "--")
+	args = append(args, opts.Argv...)
+
+	out, err := c.call(ctx, args...)
+	if err != nil {
+		return Terminal{}, err
+	}
+	var term Terminal
+	if err := json.Unmarshal(out, &term); err != nil {
+		return Terminal{}, fmt.Errorf("parse start command response: %w", err)
 	}
 	if term.Labels == nil {
 		term.Labels = map[string]string{}

@@ -155,6 +155,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdHook(ctx, args[1:], deps)
 	case "new":
 		return cmdNew(ctx, args[1:], deps)
+	case "run":
+		return cmdRun(ctx, args[1:], deps)
 	case "ls":
 		return cmdList(ctx, args[1:], deps)
 	case "get":
@@ -217,6 +219,7 @@ func printUsage(w io.Writer) {
   hook pre-tool --harness NAME   Read a pre-tool call on stdin and emit the guard's
                                  harness-specific JSON verdict (fleet-orchestrator guard)
   new [opts] [-- TASK...]        Start a lane session with atomic fleet.* labels
+  run [opts] -- CMD [ARGS...]    Start a named non-LLM command tab in Herdr (fleet.kind=cmd)
   ls [--all] [--json]            List fleet sessions (fl* names, fleet.* labels)
   get NAME                       Print one session's full JSON record
   read NAME [--lines N]          Print session screen/history
@@ -1198,6 +1201,212 @@ func settleAndDeliver(ctx context.Context, addr, harness string, cfg *config.Con
 		return "", false
 	}
 	return "fallback", true
+}
+
+func defaultCommandTabName(argv []string) string {
+	if len(argv) == 0 {
+		return "cmd"
+	}
+	bin := filepath.Base(strings.TrimSpace(argv[0]))
+	if bin == "" || bin == "." || bin == "/" {
+		bin = "cmd"
+	}
+	second := ""
+	for _, tok := range argv[1:] {
+		t := strings.TrimSpace(tok)
+		if t == "" || strings.HasPrefix(t, "-") {
+			continue
+		}
+		second = t
+		break
+	}
+	if second == "" && len(argv) > 1 {
+		second = strings.TrimSpace(argv[1])
+	}
+	name := bin
+	if second != "" {
+		name = bin + " " + second
+	}
+	if len(name) > 32 {
+		name = strings.TrimSpace(name[:32])
+	}
+	return name
+}
+
+func cmdRun(ctx context.Context, args []string, deps Deps) int {
+	var (
+		tabName string
+		name    string
+		cwd     string
+		space   string
+		noSpace bool
+		on      string
+		labels  []string
+		jsonOut bool
+		argv    []string
+	)
+	hasDoubleDash := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			argv = append([]string{}, args[i+1:]...)
+			hasDoubleDash = true
+			break
+		}
+		switch {
+		case arg == "--tab-name":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			tabName, i = v, next
+		case strings.HasPrefix(arg, "--tab-name="):
+			tabName = strings.TrimPrefix(arg, "--tab-name=")
+		case arg == "--name":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			name, i = v, next
+		case strings.HasPrefix(arg, "--name="):
+			name = strings.TrimPrefix(arg, "--name=")
+		case arg == "--cwd":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			cwd, i = v, next
+		case strings.HasPrefix(arg, "--cwd="):
+			cwd = strings.TrimPrefix(arg, "--cwd=")
+		case arg == "--space":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			space, i = v, next
+		case strings.HasPrefix(arg, "--space="):
+			space = strings.TrimPrefix(arg, "--space=")
+		case arg == "--no-space":
+			noSpace = true
+		case arg == "--on":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			on, i = v, next
+		case strings.HasPrefix(arg, "--on="):
+			on = strings.TrimPrefix(arg, "--on=")
+		case arg == "--label":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			labels = append(labels, v)
+			i = next
+		case strings.HasPrefix(arg, "--label="):
+			labels = append(labels, strings.TrimPrefix(arg, "--label="))
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h", arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: unknown option %s (put command after --)\n", arg)
+			return 2
+		}
+	}
+	if !hasDoubleDash || len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: run: usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>")
+		return 2
+	}
+
+	_, parentSpace, parentLineage := parentContext(ctx, "", deps)
+	resolvedSpace := ""
+	if !noSpace {
+		if strings.TrimSpace(space) != "" {
+			resolvedSpace = strings.TrimSpace(space)
+		} else if !hasLabelKey(labels, "herdr.space") {
+			resolvedSpace = parentSpace
+		}
+	}
+	resolvedCwd := strings.TrimSpace(cwd)
+	if resolvedCwd == "" {
+		if wd, err := deps.Getwd(); err == nil {
+			resolvedCwd = wd
+		}
+	}
+
+	// Non-LLM command tabs carry fleet.kind=cmd and MUST NOT carry fleet=1 so
+	// they do not count toward LLM --max-tabs or get treated as LLM sessions.
+	runLabels := make([]string, 0, len(labels)+3)
+	if !hasLabelKey(labels, "fleet.kind") {
+		runLabels = append(runLabels, "fleet.kind=cmd")
+	}
+	if resolvedSpace != "" && !hasLabelKey(labels, "herdr.space") {
+		runLabels = append(runLabels, "herdr.space="+resolvedSpace)
+	}
+	if parentLineage != "" && !hasLabelKey(labels, "fleet.parent_lineage") {
+		runLabels = append(runLabels, "fleet.parent_lineage="+parentLineage)
+	}
+	runLabels = append(runLabels, labels...)
+
+	resolvedTabName := strings.TrimSpace(tabName)
+	if resolvedTabName == "" {
+		resolvedTabName = defaultCommandTabName(argv)
+	}
+
+	term, err := deps.Client.StartCommand(ctx, hc.CommandOptions{
+		Name:          strings.TrimSpace(name),
+		Cwd:           resolvedCwd,
+		On:            strings.TrimSpace(on),
+		NoParent:      true,
+		OutliveParent: true,
+		Labels:        runLabels,
+		Argv:          argv,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+		return 1
+	}
+	if term.Address == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: run: hc run returned no terminal address")
+		return 1
+	}
+
+	if resolvedSpace != "" {
+		if _, nameErr := hc.SetTabName(ctx, deps.Client, resolvedSpace, term.Address, func(string) string { return resolvedTabName }); nameErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: warning: failed to name tab for %s in space %s: %v\n", term.Address, resolvedSpace, nameErr)
+		}
+	}
+
+	cmdStr := strings.Join(argv, " ")
+	if jsonOut {
+		rec := struct {
+			Address string `json:"address"`
+			Name    string `json:"name,omitempty"`
+			TabName string `json:"tab_name"`
+			Command string `json:"command"`
+			Cwd     string `json:"cwd,omitempty"`
+			Space   string `json:"space,omitempty"`
+		}{
+			Address: term.Address,
+			Name:    term.Name,
+			TabName: resolvedTabName,
+			Command: cmdStr,
+			Cwd:     resolvedCwd,
+			Space:   resolvedSpace,
+		}
+		_ = json.NewEncoder(deps.Stdout).Encode(rec)
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "started %s (%s) tab=%q cmd=%q\n", dashOr(term.Name), term.Address, resolvedTabName, cmdStr)
+	return 0
 }
 
 func cmdList(ctx context.Context, args []string, deps Deps) int {

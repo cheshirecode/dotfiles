@@ -276,3 +276,45 @@ func TestClient_Label(t *testing.T) {
 		t.Fatalf("got args %v, want %v", fr.calls[0].args, want)
 	}
 }
+
+func TestClient_StartCommand(t *testing.T) {
+	t.Parallel()
+	fr := &fakeRunner{
+		reply: func(_ []string) ([]byte, []byte, int, error) {
+			return []byte(`{"address":"t50","name":"tests","state":"live"}`), nil, 0, nil
+		},
+	}
+	if _, err := New(fr).StartCommand(context.Background(), CommandOptions{}); err == nil {
+		t.Fatal("expected error for empty argv")
+	}
+	term, err := New(fr).StartCommand(context.Background(), CommandOptions{
+		Name:          "tests",
+		Cwd:           "/repo",
+		On:            "box2",
+		NoParent:      true,
+		OutliveParent: true,
+		Labels:        []string{"fleet.kind=cmd", "herdr.space=sp1"},
+		Argv:          []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("StartCommand() unexpected error: %v", err)
+	}
+	if term.Address != "t50" {
+		t.Fatalf("Address = %q, want t50", term.Address)
+	}
+	want := []string{
+		"run", "--bg", "--json",
+		"--name", "tests",
+		"--label", "fleet.kind=cmd",
+		"--label", "herdr.space=sp1",
+		"--cwd", "/repo",
+		"--on", "box2",
+		"--no-parent",
+		"--outlive-parent",
+		"--",
+		"go", "test", "./...",
+	}
+	if !reflect.DeepEqual(fr.calls[0].args, want) {
+		t.Fatalf("got args %v\nwant %v", fr.calls[0].args, want)
+	}
+}
