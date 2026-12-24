@@ -152,7 +152,7 @@ func evalWith(t *testing.T, in Input, envMap map[string]string, lookup func(ctx 
 
 func TestEvaluate_Passthrough(t *testing.T) {
 	t.Parallel()
-	writeHome := Input{Tool: "Write", Args: map[string]any{"file_path": "/home/x/repo/main.go"}}
+	writeHome := Input{Tool: "Write", Args: map[string]any{"file_path": "/srv/x/repo/main.go"}}
 
 	t.Run("FLEET_ALLOW_DIRECT=1 bypasses guard", func(t *testing.T) {
 		t.Parallel()
@@ -243,9 +243,9 @@ func TestEvaluate_OrchestratorEdits(t *testing.T) {
 		allow bool
 	}{
 		{name: "tmp file", tool: "write_file", args: map[string]any{"file_path": "/tmp/scratch/x.md"}, allow: true},
-		{name: "fleet state dir", tool: "write", args: map[string]any{"file_path": "/home/x/.local/state/herdr-fleet/bridge/lin.md"}, allow: true},
-		{name: "antigravity brain", tool: "edit_file", args: map[string]any{"filePath": "/home/x/.gemini/antigravity-1/brain/notes.md"}, allow: true},
-		{name: "repo file denied", tool: "edit_file", args: map[string]any{"filePath": "/home/x/repo/main.go"}, allow: false},
+		{name: "fleet state dir", tool: "write", args: map[string]any{"file_path": "/srv/x/.local/state/herdr-fleet/bridge/lin.md"}, allow: true},
+		{name: "antigravity brain", tool: "edit_file", args: map[string]any{"filePath": "/srv/x/.gemini/antigravity-1/brain/notes.md"}, allow: true},
+		{name: "repo file denied", tool: "edit_file", args: map[string]any{"filePath": "/srv/x/repo/main.go"}, allow: false},
 		{name: "notebook denied", tool: "NotebookEdit", args: map[string]any{"notebook_path": "/repo/n.ipynb"}, allow: false},
 		{name: "tmp outside", tool: "edit", args: map[string]any{"path": "/var/tmp/evil"}, allow: false},
 		{name: "missing path fails closed", tool: "edit", args: map[string]any{"old_string": "a"}, allow: false},
@@ -531,18 +531,18 @@ func TestPathAllowed(t *testing.T) {
 	allowed := []string{
 		"/tmp/x",
 		"/tmp",
-		"/home/u/.local/state/herdr-fleet/bridge/lin.md",
-		"/home/u/.local/state/herdr-fleet",
-		"/home/u/.gemini/antigravity-1/brain/notes.md",
-		"/home/u/.gemini/antigravity/brain/x",
+		"/srv/u/.local/state/herdr-fleet/bridge/lin.md",
+		"/srv/u/.local/state/herdr-fleet",
+		"/srv/u/.gemini/antigravity-1/brain/notes.md",
+		"/srv/u/.gemini/antigravity/brain/x",
 	}
 	denied := []string{
 		"/var/tmp/x",
 		"/tmpx/y",
-		"/home/u/.local/state/other/x",
-		"/home/u/.gemini/antigravity-1/notbrain/x",
+		"/srv/u/.local/state/other/x",
+		"/srv/u/.gemini/antigravity-1/notbrain/x",
 		"repo/main.go",
-		"/home/u/.local/state/herdr-fleetx/y",
+		"/srv/u/.local/state/herdr-fleetx/y",
 	}
 	for _, p := range allowed {
 		if !pathAllowed(p) {
