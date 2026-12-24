@@ -15,9 +15,9 @@ In addition, prior measurements (`herdr-mod`, eight blocked dispatches) showed t
 3. Preserve pairing-header discipline in lane templates: each `fleet-<role>.md` explicitly states its counterpart role and policy delta (`never commit`).
 4. Embed the report contract in every launched task:
    `Report when done or stuck: fleet report "<result or blocker>". Write long findings to a file and send its path.`
-5. `fleet report` resolves the caller's `parent` from `hc get $HC_TERMINAL_ID --json` and sends via `hc send`. Calling `fleet report` from a parentless terminal fails clearly with exit code `3`.
+5. `fleet report` resolves the caller's parent via `fleet.parent_lineage` (matched to the unique live non-retired terminal carrying that `fleet.lineage`), falling back to `hc get $HC_TERMINAL_ID --json` `parent` only when `fleet.parent_lineage` is unset. Calling `fleet report` when no live parent (or ambiguous live parents) exists fails clearly with exit code `3`.
 6. Optionally enforce concurrent session caps via `--max-tabs <N>` (from flag or `MAX_TABS` config) at launch time, failing before spawning when the limit of live `fl*` terminals is reached.
-7. Children die with their parent unless explicitly spawned with `--outlive`.
+7. Sessions have independent lifecycles by default (`hc run --no-parent --outlive-parent`); `--die-with-parent` is explicit opt-in only. Logical parent-child hierarchy lives in `fleet.parent_lineage` labels, and `fleet close` / `fleet cycle` fail closed (exit `3`) before killing a terminal that still has live `die_with_parent: true` children.
 
 ## Alternatives and consequences
 

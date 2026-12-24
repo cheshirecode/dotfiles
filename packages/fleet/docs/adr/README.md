@@ -16,6 +16,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md) | Non-disruptive respawn backoff and ready protocol | Accepted |
 | [0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) | Worklog-paired respawn and 3 KB bridge memory cap | Accepted |
 | [0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) | Optimistic batch merge queue for multi-session worktrees | Accepted |
+| [0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) | Ephemeral sessions, independent lifecycles, and lineage-keyed hierarchy | Accepted |
 
 ## Format
 
