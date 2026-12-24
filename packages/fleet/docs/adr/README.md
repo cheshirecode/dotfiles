@@ -17,6 +17,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) | Worklog-paired respawn and 3 KB bridge memory cap | Accepted |
 | [0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) | Optimistic batch merge queue for multi-session worktrees | Accepted |
 | [0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) | Ephemeral sessions, independent lifecycles, and lineage-keyed hierarchy | Accepted |
+| [0014](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md) | Bound lifecycles for on-demand sub-agents and common registry reporting | Accepted |
 
 ## Format
 
