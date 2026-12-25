@@ -246,5 +246,96 @@ git -C "$CLEAN" "${PUBID[@]}" commit -q --allow-empty -m clean14
 ( cd "$CLEAN" && bash "$TMP/bin/leak-guard.sh" --range HEAD~1..HEAD >/dev/null 2>&1 ); rc=$?
 [ "$rc" = 0 ] || note "--range rejected an empty commit by the public identity (rc=$rc)"
 
+# 15. The LOCAL LOGIN NAME must block in leak shapes: the runtime user is a
+#     personal identifier the same way a home path is. The guard resolves it
+#     itself (getpass), so the fixtures are composed from `id -un` -- a
+#     spelled-out literal would leak a real name into this tracked file and
+#     make it fail its own guard. If the guard passes the bare login through
+#     --stdin, the login is one of its deliberate exclusions (placeholder or
+#     common-word login): say SKIP out loud rather than passing silently --
+#     but only when the guard actually HAS username rules. A guard without
+#     them must fall through and fail the shape cases below (red), not skip.
+LUSER="$(id -un)"
+LUSER_CAP="$(printf '%s' "$LUSER" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+SKIP_USER_SHAPES=0
+if printf 'probe %s\n' "$LUSER" | bash bin/leak-guard.sh --stdin >/dev/null 2>&1; then
+  if grep -q 'LOCAL_USER' bin/leak-guard.sh; then
+    SKIP_USER_SHAPES=1
+    echo "SKIP: username-shape cases (guard excludes login '$LUSER' by design)"
+  else
+    echo "WARN: guard passed the bare login and has no LOCAL_USER rules; the shape cases below must fail (red)"
+  fi
+fi
+if [ "$SKIP_USER_SHAPES" = 0 ]; then
+  user_shapes=(
+    "cd /home/$LUSER"
+    "source ~/$LUSER/.rc"
+    "Claude and Codex ran on ${LUSER_CAP}'s box"
+    "attach resume-$LUSER-full.pdf"
+    "ping $LUSER about the key"
+  )
+  for shape in "${user_shapes[@]}"; do
+    git reset -q
+    printf '%s\n' "$shape" > luser.md; git add luser.md
+    git commit -q -m "luser-case" 2>/dev/null
+    if committed luser-case; then
+      note "committed a local-username leak shape: $shape"
+      git reset -q --hard HEAD~1 2>/dev/null
+    fi
+  done
+
+  # ...and the placeholder forms must NOT block, in the same run. A guard
+  # that blocks every example is as useless as one that blocks nothing.
+  git reset -q
+  cat > benign-user.md <<'BENIGN_USER'
+the placeholder user, username and yourname stay legal in examples
+/home/user and /home/username are the intended way to write an example
+BENIGN_USER
+  git add benign-user.md
+  git commit -q -m "benign-user-case" 2>/dev/null
+  committed benign-user-case || note "blocked placeholder usernames, the correct example form"
+fi
+
+# 16. A 33-character Google Drive file ID must block in a Drive/asset
+#     context, and must NOT block outside one or inside a longer token: the
+#     alphabet and length also fit base64 and other opaque tokens, so the
+#     Drive words on the line are the classifier, not a carve-out. Fixtures
+#     are composed -- a written-out 33-character token would trip the guard
+#     on this very file.
+DID="$(printf 'X%.0s' $(seq 1 33))"
+LONGTOK="$(printf 'X%.0s' $(seq 1 40))"
+drive_shapes=(
+  "Drive file ID $DID"
+  "fetch https://drive.google.com/file/d/$DID/view"
+  "gdrive-mcp asset $DID"
+)
+for shape in "${drive_shapes[@]}"; do
+  git reset -q
+  printf '%s\n' "$shape" > driveid.md; git add driveid.md
+  git commit -q -m "driveid-case" 2>/dev/null
+  if committed driveid-case; then
+    note "committed a Drive file ID in a Drive/asset context: $shape"
+    git reset -q --hard HEAD~1 2>/dev/null
+  fi
+done
+git reset -q
+cat > benign-drive.md <<BENIGN_DRIVE
+token $DID is just an opaque token in this line
+sha $LONGTOK is longer than a file id even in a Drive sentence
+BENIGN_DRIVE
+git add benign-drive.md
+git commit -q -m "benign-drive-case" 2>/dev/null
+committed benign-drive-case || note "blocked an opaque 33/40-char token with no file-id shape"
+
+# 17. --tree scans TRACKED files only; untracked files are invisible to it by
+#     design (the suite gate must not fail on scratch). The header documents
+#     it; this pins the behavior and the --stdin escape hatch, and leaves the
+#     fixture tree free of tracked leaks so the --tree pass means something.
+git reset -q
+git rm -qf --ignore-unmatch by.md tracked.md rc-dirty.md >/dev/null 2>&1
+printf 'PATH=/home/someuser/bin\n' > untracked-leak.md   # pragma: allowlist owner
+bin/leak-guard.sh --tree >/dev/null 2>&1 || note "--tree flagged or could not run when only an untracked leak exists"
+printf 'PATH=/home/someuser/bin\n' | bin/leak-guard.sh --stdin >/dev/null 2>&1 && note "--stdin passed the same leak --tree must skip"   # pragma: allowlist owner
+
 [ "$fails" -eq 0 ] || exit 1
-echo "ok: leak guard blocks identifiers, real home paths and org-shaped ambiguous names, allows placeholders and English/keyword uses, honours the bypass"
+echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass"

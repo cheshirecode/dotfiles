@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Reject work identifiers and hardcoded home paths.
+# Reject work identifiers, personal usernames, hardcoded home paths, and
+# Drive file IDs.
 #
-#   --tree     scan tracked files (suite gate)
+#   --tree     scan tracked files only; untracked files are skipped, by
+#              design (the suite gate must not fail on scratch). Scan
+#              proposed untracked text with --stdin.
 #   --staged   scan staged added lines (commit gate)
 #   --authors  scan author/committer headers on the refs of every remote not
 #              marked remote.<name>.dotfiles-private (suite gate). The private
@@ -94,6 +97,46 @@ PLACEHOLDERS = {"user", "username", "yourusername", "youruser", "yourname",
 HOME_RE = re.compile(r"/(?:Users|home)/([A-Za-z0-9_.-]+)/")
 OWNER_RE = re.compile("|".join(OWNERS), re.I)
 
+# The local login name is a personal identifier the same way a home path is:
+# possessive prose, a tilde expansion, a personal filename. It is resolved at
+# runtime, never hardcoded, so the guard carries no account literal and a
+# fixture composes it from `id -un`. A free-standing word match floods when
+# the login is a common word or a ubiquitous service account ("root" hits
+# chroot and git root, "runner" is every CI checkout), so the anchored shapes
+# below always apply and the bare word is added only for distinctive names.
+# That is classification, not filtering: the common login is not exempt, it
+# is matched in the shapes that identify a person.
+try:
+    import getpass
+    LOCAL_USER = (getpass.getuser() or "").strip().lower()
+except Exception:
+    LOCAL_USER = ""
+COMMON_LOGINS = {"root", "admin", "administrator", "daemon", "bin", "sys",
+                 "sync", "nobody", "www-data", "sshd", "guest", "test",
+                 "runner", "buildbot", "jenkins", "vagrant", "docker",
+                 "ubuntu", "ec2-user", "circleci", "gitlab-runner", "coder"}
+LOCAL_USER_RES = []
+if LOCAL_USER and LOCAL_USER not in PLACEHOLDERS:
+    _esc = re.escape(LOCAL_USER)
+    if LOCAL_USER not in COMMON_LOGINS:
+        LOCAL_USER_RES.append(re.compile(rf"\b{_esc}\b", re.I))  # bare word
+    LOCAL_USER_RES += [
+        # /home/<user> without the trailing slash the generic HOME_RE wants:
+        # a bare `cd /home/<user>` was invisible before.
+        re.compile(rf"/(?:Users|home)/{_esc}(?![\w/-])", re.I),
+        re.compile(rf"(?<![\w~])~{_esc}(?![\w-])", re.I),  # ~<user>/...
+        re.compile(rf"\b{_esc}['\u2019]s\b", re.I),  # <user>'s box
+        # resume-<user>-full.pdf: the name inside a filename-shaped token.
+        re.compile(rf"[\w.-]*\b{_esc}\b[\w.-]*\.[A-Za-z0-9]{{1,5}}(?!\w)",
+                   re.I),
+    ]
+
+# Google Drive file IDs: 33 characters of [A-Za-z0-9_-]. That alphabet and
+# length also fit base64 segments and other opaque tokens, so the token alone
+# would flood -- the Drive/asset words on the same line are the classifier.
+DRIVE_CTX_RE = re.compile(r"drive|file[_ ]?id|asset", re.I)
+DRIVE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])")
+
 # Commit identities allowed in this history. An ALLOWLIST, deliberately, where
 # the content rules above are denylists: any address that is not this project's
 # noreply is a leak, so a new employer is caught without being added to a list.
@@ -129,7 +172,16 @@ def offenders_in(where, line):
         if (who.lower() not in PLACEHOLDERS and not who.startswith("<")
                 and not who.startswith(".")):
             out.append(f"{where}: hardcoded home path {m.group(0)!r}")
-    return out
+    if DRIVE_CTX_RE.search(line):
+        m = DRIVE_ID_RE.search(line)
+        if m:
+            out.append(f"{where}: Drive file ID {m.group(0)!r}")
+    for rx in LOCAL_USER_RES:
+        m = rx.search(line)
+        if m:
+            out.append(f"{where}: local username {m.group(0)!r}")
+            break
+    return list(dict.fromkeys(out))
 
 found = []
 MODE = os.environ["MODE"]
