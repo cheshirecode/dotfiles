@@ -1,0 +1,576 @@
+package board
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func mustOpen(t *testing.T) (*Board, string) {
+	t.Helper()
+	dir := t.TempDir()
+	b, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dir, err)
+	}
+	return b, dir
+}
+
+func TestOpenEmptyStateDir(t *testing.T) {
+	b, dir := mustOpen(t)
+	cards, err := b.List(Filter{})
+	if err != nil {
+		t.Fatalf("List empty board: %v", err)
+	}
+	if len(cards) != 0 {
+		t.Fatalf("expected 0 cards, got %d", len(cards))
+	}
+	// board.json must exist and have schema_version == SchemaVersion.
+	data, err := os.ReadFile(filepath.Join(dir, SnapshotFilename))
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	var snap Snapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if snap.SchemaVersion != SchemaVersion {
+		t.Fatalf("expected schema_version %d, got %d", SchemaVersion, snap.SchemaVersion)
+	}
+}
+
+func TestOpenInvalidStateDir(t *testing.T) {
+	if _, err := Open(""); err == nil {
+		t.Fatal("expected error for empty stateDir")
+	} else {
+		var verr *ValidationError
+		if !errors.As(err, &verr) {
+			t.Fatalf("expected *ValidationError, got %T: %v", err, err)
+		}
+	}
+}
+
+func TestCRUDAndDefaults(t *testing.T) {
+	b, dir := mustOpen(t)
+
+	c1, err := b.Add(Card{
+		Title:        "Wire board CLI",
+		Swimlane:     SwimlaneBoardPlanning,
+		Impact:       4,
+		OwnerLineage: "fl1-coder",
+		ADRRef:       "ADR-0026",
+		WorklogSlug:  "fleet-board-mvp",
+		Blockers:     []string{"waiting on Wave 12"},
+	})
+	if err != nil {
+		t.Fatalf("Add c1: %v", err)
+	}
+	if c1.ID != "b-0001" {
+		t.Fatalf("expected auto ID b-0001, got %q", c1.ID)
+	}
+	if c1.Column != ColumnBacklog {
+		t.Fatalf("expected default column %q, got %q", ColumnBacklog, c1.Column)
+	}
+	if c1.Priority != PriorityP2 {
+		t.Fatalf("expected default priority %q, got %q", PriorityP2, c1.Priority)
+	}
+	if c1.CreatedAt.IsZero() || c1.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero timestamps: created=%v updated=%v", c1.CreatedAt, c1.UpdatedAt)
+	}
+
+	// Duplicate explicit ID must fail with ErrDuplicate.
+	if _, err := b.Add(Card{
+		ID:       c1.ID,
+		Title:    "Duplicate",
+		Swimlane: SwimlaneBoardPlanning,
+		Priority: PriorityP1,
+		Impact:   3,
+	}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("expected ErrDuplicate, got %v", err)
+	}
+
+	// Move c1 -> ready.
+	moved, err := b.Move(c1.ID, ColumnReady)
+	if err != nil {
+		t.Fatalf("Move c1: %v", err)
+	}
+	if moved.Column != ColumnReady {
+		t.Fatalf("expected column %q, got %q", ColumnReady, moved.Column)
+	}
+	if moved.UpdatedAt.Before(c1.UpdatedAt) {
+		t.Fatalf("expected UpdatedAt >= previous: %v < %v", moved.UpdatedAt, c1.UpdatedAt)
+	}
+
+	// Update selected fields via Patch without clobbering others.
+	newPrio := PriorityP0
+	newImpact := 5
+	emptyBlockers := []string{}
+	newDeps := []string{"b-0000"}
+	updated, err := b.Update(c1.ID, Patch{
+		Priority:  &newPrio,
+		Impact:    &newImpact,
+		Blockers:  &emptyBlockers,
+		DependsOn: &newDeps,
+	})
+	if err != nil {
+		t.Fatalf("Update c1: %v", err)
+	}
+	if updated.Priority != PriorityP0 || updated.Impact != 5 || len(updated.Blockers) != 0 {
+		t.Fatalf("unexpected updated card: %+v", updated)
+	}
+	if updated.Title != c1.Title || updated.ADRRef != c1.ADRRef || updated.WorklogSlug != c1.WorklogSlug {
+		t.Fatalf("patch clobbered untouched fields: %+v", updated)
+	}
+	if len(updated.DependsOn) != 1 || updated.DependsOn[0] != "b-0000" {
+		t.Fatalf("expected depends_on [b-0000], got %v", updated.DependsOn)
+	}
+
+	// Verify caller mutating returned slice does not mutate persisted snapshot.
+	updated.DependsOn[0] = "mutated"
+	listed, err := b.List(Filter{Swimlane: SwimlaneBoardPlanning, Column: ColumnReady, OwnerLineage: "fl1-coder"})
+	if err != nil {
+		t.Fatalf("List filtered: %v", err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("expected 1 card, got %d", len(listed))
+	}
+	if listed[0].DependsOn[0] != "b-0000" {
+		t.Fatalf("slice mutation leaked into snapshot: %v", listed[0].DependsOn)
+	}
+
+	// Unknown ID on Move and Update must return ErrNotFound.
+	if _, err := b.Move("b-9999", ColumnDone); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Move unknown: expected ErrNotFound, got %v", err)
+	}
+	if _, err := b.Update("b-9999", Patch{Title: strPtr("x")}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Update unknown: expected ErrNotFound, got %v", err)
+	}
+
+	// Event log must contain 3 valid NDJSON lines (add, move, update).
+	raw, err := os.ReadFile(filepath.Join(dir, LogFilename))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 NDJSON events, got %d", len(lines))
+	}
+	wantOps := []string{"add", "move", "update"}
+	for i, line := range lines {
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("unmarshal event %d: %v", i, err)
+		}
+		if ev.Op != wantOps[i] {
+			t.Fatalf("event %d op: want %q, got %q", i, wantOps[i], ev.Op)
+		}
+		if ev.SchemaVersion != SchemaVersion {
+			t.Fatalf("event %d schema_version: want %d, got %d", i, SchemaVersion, ev.SchemaVersion)
+		}
+		if ev.EventID == "" || ev.CardID != c1.ID || ev.TS.IsZero() {
+			t.Fatalf("event %d missing required fields: %+v", i, ev)
+		}
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	b, _ := mustOpen(t)
+
+	invalidCards := []struct {
+		name  string
+		card  Card
+		field string
+	}{
+		{
+			name:  "empty title",
+			card:  Card{Swimlane: SwimlaneStationCore, Priority: PriorityP1, Impact: 3},
+			field: "title",
+		},
+		{
+			name:  "invalid swimlane",
+			card:  Card{Title: "bad lane", Swimlane: "nope", Priority: PriorityP1, Impact: 3},
+			field: "swimlane",
+		},
+		{
+			name:  "invalid column",
+			card:  Card{Title: "bad col", Swimlane: SwimlaneStationCore, Column: "archive", Priority: PriorityP1, Impact: 3},
+			field: "column",
+		},
+		{
+			name:  "invalid priority",
+			card:  Card{Title: "bad prio", Swimlane: SwimlaneStationCore, Priority: "P3", Impact: 3},
+			field: "priority",
+		},
+		{
+			name:  "impact too low",
+			card:  Card{Title: "impact 0", Swimlane: SwimlaneStationCore, Priority: PriorityP1, Impact: 0},
+			field: "impact",
+		},
+		{
+			name:  "impact too high",
+			card:  Card{Title: "impact 6", Swimlane: SwimlaneStationCore, Priority: PriorityP1, Impact: 6},
+			field: "impact",
+		},
+	}
+
+	for _, tc := range invalidCards {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := b.Add(tc.card)
+			var verr *ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("expected *ValidationError for %s, got %T: %v", tc.name, err, err)
+			}
+			if verr.Field != tc.field {
+				t.Fatalf("expected error field %q, got %q", tc.field, verr.Field)
+			}
+		})
+	}
+
+	good, err := b.Add(Card{Title: "valid", Swimlane: SwimlaneUpdatesDX, Priority: PriorityP1, Impact: 3})
+	if err != nil {
+		t.Fatalf("Add valid: %v", err)
+	}
+
+	if _, err := b.Move(good.ID, "invalid-col"); !isValidationField(err, "column") {
+		t.Fatalf("Move invalid column: got %v", err)
+	}
+	if _, err := b.Update(good.ID, Patch{Swimlane: strPtr("bad")}); !isValidationField(err, "swimlane") {
+		t.Fatalf("Update invalid swimlane: got %v", err)
+	}
+	if _, err := b.Update(good.ID, Patch{Priority: strPtr("P9")}); !isValidationField(err, "priority") {
+		t.Fatalf("Update invalid priority: got %v", err)
+	}
+	if _, err := b.Update(good.ID, Patch{Impact: intPtr(0)}); !isValidationField(err, "impact") {
+		t.Fatalf("Update invalid impact: got %v", err)
+	}
+	if _, err := b.Update(good.ID, Patch{Title: strPtr("   ")}); !isValidationField(err, "title") {
+		t.Fatalf("Update empty title: got %v", err)
+	}
+	if _, err := b.List(Filter{Swimlane: "bad"}); !isValidationField(err, "swimlane") {
+		t.Fatalf("List invalid swimlane: got %v", err)
+	}
+	if _, err := b.List(Filter{Column: "bad"}); !isValidationField(err, "column") {
+		t.Fatalf("List invalid column: got %v", err)
+	}
+	if _, err := b.List(Filter{Priority: "bad"}); !isValidationField(err, "priority") {
+		t.Fatalf("List invalid priority: got %v", err)
+	}
+	if _, _, err := b.Next("bad"); !isValidationField(err, "swimlane") {
+		t.Fatalf("Next invalid swimlane: got %v", err)
+	}
+}
+
+func TestNextDeterministicOrderingAndDependencies(t *testing.T) {
+	b, _ := mustOpen(t)
+	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	add := func(id, lane, col, prio string, impact int, offset time.Duration, deps ...string) {
+		t.Helper()
+		_, err := b.Add(Card{
+			ID:        id,
+			Title:     "card " + id,
+			Swimlane:  lane,
+			Column:    col,
+			Priority:  prio,
+			Impact:    impact,
+			DependsOn: deps,
+			CreatedAt: base.Add(offset),
+		})
+		if err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+	}
+
+	// Dependency card in progress (blocks dep-ready).
+	add("dep-wip", SwimlaneStationCore, ColumnInProgress, PriorityP0, 5, 0)
+	// Done dependency card (unblocks unblocked-ready).
+	add("dep-done", SwimlaneStationCore, ColumnDone, PriorityP2, 1, time.Minute)
+	// Blocked by unmet dep -> must be skipped by Next().
+	add("b-blocked", SwimlaneStationCore, ColumnReady, PriorityP0, 5, 2*time.Minute, "dep-wip")
+	// Backlog card -> must be skipped by Next().
+	add("b-backlog", SwimlaneStationCore, ColumnBacklog, PriorityP0, 5, 3*time.Minute)
+	// P1 card in station-core.
+	add("b-p1-hi", SwimlaneStationCore, ColumnReady, PriorityP1, 5, 4*time.Minute)
+	// Two P0 cards with different impact.
+	add("b-p0-i3", SwimlaneStationCore, ColumnReady, PriorityP0, 3, 5*time.Minute)
+	add("b-p0-i5-new", SwimlaneStationCore, ColumnReady, PriorityP0, 5, 7*time.Minute, "dep-done")
+	add("b-p0-i5-old", SwimlaneStationCore, ColumnReady, PriorityP0, 5, 6*time.Minute, "dep-done")
+	// Different swimlane card.
+	add("d-p0-i5", SwimlaneDashboard, ColumnReady, PriorityP0, 5, 1*time.Minute)
+
+	// Swimlane-specific Next on dashboard.
+	got, ok, err := b.Next(SwimlaneDashboard)
+	if err != nil || !ok || got.ID != "d-p0-i5" {
+		t.Fatalf("Next(dashboard): got=(%s,%v,%v), want d-p0-i5", got.ID, ok, err)
+	}
+
+	// Swimlane-specific Next on empty swimlane returns ok=false.
+	if _, ok, err := b.Next(SwimlaneRoutingCost); err != nil || ok {
+		t.Fatalf("Next(routing-cost): expected (false, nil), got (%v, %v)", ok, err)
+	}
+
+	// Global Next picks d-p0-i5 (oldest P0 impact 5 across all lanes).
+	got, ok, err = b.Next("")
+	if err != nil || !ok || got.ID != "d-p0-i5" {
+		t.Fatalf("Next(all): got=(%s,%v,%v), want d-p0-i5", got.ID, ok, err)
+	}
+
+	// station-core order: b-p0-i5-old -> b-p0-i5-new -> b-p0-i3 -> b-p1-hi.
+	wantOrder := []string{"b-p0-i5-old", "b-p0-i5-new", "b-p0-i3", "b-p1-hi"}
+	for _, wantID := range wantOrder {
+		got, ok, err := b.Next(SwimlaneStationCore)
+		if err != nil || !ok || got.ID != wantID {
+			t.Fatalf("Next(station-core): got=(%s,%v,%v), want %s", got.ID, ok, err, wantID)
+		}
+		if _, err := b.Move(got.ID, ColumnInProgress); err != nil {
+			t.Fatalf("Move %s: %v", got.ID, err)
+		}
+	}
+
+	// Still blocked because dep-wip is not done.
+	if got, ok, err := b.Next(SwimlaneStationCore); err != nil || ok {
+		t.Fatalf("expected no ready card while dep-wip in_progress, got (%s,%v,%v)", got.ID, ok, err)
+	}
+
+	// Once dep-wip reaches done, b-blocked becomes selectable.
+	if _, err := b.Move("dep-wip", ColumnDone); err != nil {
+		t.Fatalf("Move dep-wip done: %v", err)
+	}
+	got, ok, err = b.Next(SwimlaneStationCore)
+	if err != nil || !ok || got.ID != "b-blocked" {
+		t.Fatalf("Next(station-core) after dep done: got=(%s,%v,%v), want b-blocked", got.ID, ok, err)
+	}
+}
+
+func TestAutoRebuildSnapshot(t *testing.T) {
+	b, dir := mustOpen(t)
+	c1, err := b.Add(Card{Title: "First", Swimlane: SwimlaneGuardsHygiene, Priority: PriorityP0, Impact: 5})
+	if err != nil {
+		t.Fatalf("Add c1: %v", err)
+	}
+	if _, err := b.Move(c1.ID, ColumnReady); err != nil {
+		t.Fatalf("Move c1: %v", err)
+	}
+	c2, err := b.Add(Card{Title: "Second", Swimlane: SwimlaneGuardsHygiene, Priority: PriorityP1, Impact: 3})
+	if err != nil {
+		t.Fatalf("Add c2: %v", err)
+	}
+
+	snapPath := filepath.Join(dir, SnapshotFilename)
+
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T)
+	}{
+		{
+			name: "missing snapshot",
+			mutate: func(t *testing.T) {
+				if err := os.Remove(snapPath); err != nil {
+					t.Fatalf("remove snapshot: %v", err)
+				}
+			},
+		},
+		{
+			name: "truncated snapshot",
+			mutate: func(t *testing.T) {
+				if err := os.WriteFile(snapPath, []byte(`{"schema_version":1,"cards":{"b-`), 0o600); err != nil {
+					t.Fatalf("write truncated: %v", err)
+				}
+			},
+		},
+		{
+			name: "corrupt json",
+			mutate: func(t *testing.T) {
+				if err := os.WriteFile(snapPath, []byte("not-json-at-all"), 0o600); err != nil {
+					t.Fatalf("write corrupt: %v", err)
+				}
+			},
+		},
+		{
+			name: "wrong schema version",
+			mutate: func(t *testing.T) {
+				wrong := `{"schema_version":99,"updated_at":"2026-12-24T00:00:00Z","next_seq":1,"cards":{}}`
+				if err := os.WriteFile(snapPath, []byte(wrong), 0o600); err != nil {
+					t.Fatalf("write wrong schema: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.mutate(t)
+
+			cards, err := b.List(Filter{})
+			if err != nil {
+				t.Fatalf("List after %s: %v", tc.name, err)
+			}
+			if len(cards) != 2 {
+				t.Fatalf("expected 2 rebuilt cards, got %d", len(cards))
+			}
+			got, ok, err := b.Next(SwimlaneGuardsHygiene)
+			if err != nil || !ok || got.ID != c1.ID {
+				t.Fatalf("Next after %s: got=(%s,%v,%v), want %s", tc.name, got.ID, ok, err, c1.ID)
+			}
+			// Verify c2 preserved and rebuilt snapshot on disk is valid.
+			foundC2 := false
+			for _, c := range cards {
+				if c.ID == c2.ID && c.Column == ColumnBacklog {
+					foundC2 = true
+				}
+			}
+			if !foundC2 {
+				t.Fatalf("card %s missing after rebuild: %+v", c2.ID, cards)
+			}
+			raw, err := os.ReadFile(snapPath)
+			if err != nil {
+				t.Fatalf("read rebuilt snapshot: %v", err)
+			}
+			var snap Snapshot
+			if err := json.Unmarshal(raw, &snap); err != nil {
+				t.Fatalf("rebuilt snapshot invalid json: %v", err)
+			}
+			if snap.SchemaVersion != SchemaVersion {
+				t.Fatalf("rebuilt snapshot schema_version=%d, want %d", snap.SchemaVersion, SchemaVersion)
+			}
+		})
+	}
+}
+
+func TestIdempotentEventReplay(t *testing.T) {
+	b, dir := mustOpen(t)
+	c, err := b.Add(Card{Title: "Replay me", Swimlane: SwimlaneStationCore, Priority: PriorityP1, Impact: 4})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := b.Move(c.ID, ColumnReady); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+
+	logPath := filepath.Join(dir, LogFilename)
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	// Duplicate every event line in board.jsonl and delete board.json to force replay.
+	duplicated := string(raw) + string(raw)
+	if err := os.WriteFile(logPath, []byte(duplicated), 0o600); err != nil {
+		t.Fatalf("write duplicated log: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, SnapshotFilename)); err != nil {
+		t.Fatalf("remove snapshot: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open replay: %v", err)
+	}
+	cards, err := reopened.List(Filter{})
+	if err != nil {
+		t.Fatalf("List replay: %v", err)
+	}
+	if len(cards) != 1 {
+		t.Fatalf("expected 1 card after idempotent replay, got %d", len(cards))
+	}
+	if cards[0].ID != c.ID || cards[0].Column != ColumnReady || cards[0].Impact != 4 {
+		t.Fatalf("unexpected replayed card: %+v", cards[0])
+	}
+
+	// Next generated ID must still advance past c.ID without colliding.
+	c2, err := reopened.Add(Card{Title: "After replay", Swimlane: SwimlaneStationCore, Priority: PriorityP2, Impact: 2})
+	if err != nil {
+		t.Fatalf("Add after replay: %v", err)
+	}
+	if c2.ID == c.ID {
+		t.Fatalf("expected new ID distinct from %s", c.ID)
+	}
+}
+
+func TestConcurrentStress(t *testing.T) {
+	b, dir := mustOpen(t)
+	const workers = 8
+	const perWorker = 15
+	total := workers * perWorker
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, total*2)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				id := fmt.Sprintf("w%d-c%02d", worker, i)
+				if _, err := b.Add(Card{
+					ID:       id,
+					Title:    fmt.Sprintf("Worker %d Card %d", worker, i),
+					Swimlane: Swimlanes[(worker+i)%len(Swimlanes)],
+					Priority: PriorityP1,
+					Impact:   (i % 5) + 1,
+				}); err != nil {
+					errCh <- fmt.Errorf("add %s: %w", id, err)
+					return
+				}
+				if _, err := b.Move(id, ColumnReady); err != nil {
+					errCh <- fmt.Errorf("move %s: %w", id, err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent op failed: %v", err)
+	}
+
+	cards, err := b.List(Filter{})
+	if err != nil {
+		t.Fatalf("List after stress: %v", err)
+	}
+	if len(cards) != total {
+		t.Fatalf("expected %d cards, got %d", total, len(cards))
+	}
+	for _, c := range cards {
+		if c.Column != ColumnReady {
+			t.Fatalf("card %s expected ready, got %s", c.ID, c.Column)
+		}
+	}
+
+	// Verify log line count matches exact number of events (add + move per card).
+	raw, err := os.ReadFile(filepath.Join(dir, LogFilename))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != total*2 {
+		t.Fatalf("expected %d events, got %d", total*2, len(lines))
+	}
+
+	// Verify fresh rebuild from log produces identical count.
+	if err := os.Remove(filepath.Join(dir, SnapshotFilename)); err != nil {
+		t.Fatalf("remove snapshot: %v", err)
+	}
+	rebuilt, err := b.List(Filter{})
+	if err != nil {
+		t.Fatalf("List rebuild after stress: %v", err)
+	}
+	if len(rebuilt) != total {
+		t.Fatalf("expected %d rebuilt cards, got %d", total, len(rebuilt))
+	}
+}
+
+func isValidationField(err error, wantField string) bool {
+	var verr *ValidationError
+	return errors.As(err, &verr) && verr.Field == wantField
+}
+
+func strPtr(s string) *string { return &s }
+func intPtr(i int) *int       { return &i }
