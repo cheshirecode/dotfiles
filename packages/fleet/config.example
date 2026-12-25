@@ -40,4 +40,11 @@ LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
 
 # Optional colon-separated harness startup memory files checked by fleet doctor
 # against the 3072-byte cap (leading ~/ expands via HOME).
+#
+# Scope: HARNESS_MEMORY_FILES must list ONLY bridge notes and startup memory
+# files — each capped at 3072 bytes and read whole into the session's first
+# turn. Never point it at root rule files such as AGENTS.md, CLAUDE.md or
+# ~/.claude/CLAUDE.md: those are far over the cap by design, and listing them
+# turns every doctor run into a permanent over-cap failure while implying the
+# rule files themselves are subject to (or being trimmed to) the budget.
 # HARNESS_MEMORY_FILES=~/.claude/CLAUDE.md:~/.config/opencode/AGENTS.md
