@@ -35,6 +35,9 @@ import (
 	"github.com/cheshirecode/fleet/internal/worktree"
 )
 
+// BuildID is the build commit SHA stamped at link time by cmd/fleet.
+var BuildID = "dev"
+
 const (
 	defaultLane   = "fleet-coder"
 	defaultGenCap = 2
@@ -595,12 +598,33 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		rc = 1
 	}
 
+	gwsSummary, gwsBroken := doctorGWSAuth(deps, deps.Stdout)
+	if gwsBroken {
+		rc = 1
+	}
+	mcpCfgSummary, mcpCfgBroken := doctorMCPConfig(deps, deps.Stdout)
+	if mcpCfgBroken {
+		rc = 1
+	}
+	agyAuthSummary, agyAuthBroken := doctorAgyAuth(deps, deps.Stdout)
+	if agyAuthBroken {
+		rc = 1
+	}
+	ghAuthSummary, ghAuthBroken := doctorGHAuth(ctx, deps, deps.Stdout)
+	if ghAuthBroken {
+		rc = 1
+	}
+
 	if rc == 0 {
 		ver := status.Version
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s%s%s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary)
+		buildID := strings.TrimSpace(BuildID)
+		if buildID == "" {
+			buildID = "dev"
+		}
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary)
 	}
 	return rc
 }
