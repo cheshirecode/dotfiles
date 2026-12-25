@@ -17,6 +17,18 @@ Fleet mail ([ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md)) is a dum
 7. **Bounded hook deadlines.** Every prompt/tool hook bounds its work: 2 s for the heavier harness hook, 850 ms for the lighter one, from the start of input processing. On deadline the hook returns its documented fallback (event context or completed refusal) and exits without joining a stalled worker; unreadable state degrades to "continue with a notice", never to a tool refusal. Byte limits pass oversized input silently. *(`hooks.ReadWithDeadline` wired into `cmdHook` in `a0adbeb`.)*
 8. **Installer warning.** Hook setup compares installed and pending matchers/timeouts and warns once on stderr after replacing a managed hook, so a changed hook cannot ship silently; additions and unchanged hooks stay quiet. *(Implemented in the hook installer and wired through `fleet setup --hooks-only` with `deps.Stderr`: an installed managed hook entry whose matcher or timeout differs from the pending install is updated in place and warned about once on stderr; fresh additions and unchanged hooks stay silent.)*
 
+### Pointer-First Mail Policy
+
+Keep `fleet mail` bodies short (1–2 line summary plus a pointer/reference):
+
+- **512 B soft warn** (`mail.SoftBodyWarnLimit`): warn on stderr, suggesting a short summary plus a pointer to `/tmp/<name>.md` or `worklog-memory`.
+- **1024 B default cap** (`mail.DefaultMaxBodyLimit`): reject by default (callers return exit `2`) with the same hint, unless `--allow-long` is explicitly passed (`mail.MaxBodySize` at 256 KiB remains a hard reject even with `--allow-long`).
+- **No silent truncation**: never truncate an inline preview without persisting a verified `body_ref` pointing into `bodies/`.
+- **External payloads**: keep ephemeral scratch/audit/diff reports in `/tmp/<name>.md` and durable context/decisions in `worklog-memory`; send only the summary and path/slug.
+- **No sensitive/PII data in durable mail**: keep sensitive or PII content (lease, tax, health, financial details) out of durable `~/.local/state/herdr-fleet/mail/*.jsonl` mailboxes and `bodies/`; use ephemeral `0600` files outside git or out-of-band transfer instead.
+
+*(Policy constants and `mail.CheckBodySize` implemented in `internal/mail/features.go`; wiring into `fleet mail send` is tracked for Wave 14.)*
+
 ## Alternatives and consequences
 
 - **A count cap on the text view**: the rest re-ring later, one idle turn each.

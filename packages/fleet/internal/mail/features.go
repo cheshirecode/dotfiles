@@ -30,6 +30,12 @@ const (
 	MaxOptions = 10
 	// MaxOptionLen is the largest accepted length of one option.
 	MaxOptionLen = 40
+	// SoftBodyWarnLimit warns senders above this size under the pointer-first
+	// mail policy (ADR-0017).
+	SoftBodyWarnLimit = 512
+	// DefaultMaxBodyLimit is the default send-time body cap (bytes) unless
+	// --allow-long is explicitly supplied.
+	DefaultMaxBodyLimit = 1024
 	// InlineBodyLimit: bodies longer than this belong in the bodies/ store.
 	InlineBodyLimit = 1000
 	// MaxBodySize rejects bodies above this size outright.
@@ -73,8 +79,44 @@ func isValidKind(kind string) bool {
 
 var bodyRefRe = regexp.MustCompile(`^[0-9]+-[0-9a-f]{6}$`)
 
+// CheckBodySize enforces the pointer-first mail size policy (ADR-0017):
+//   - len(body) <= SoftBodyWarnLimit (512 B): no warning, no error.
+//   - SoftBodyWarnLimit < len(body) <= DefaultMaxBodyLimit (1024 B): warning
+//     suggesting a short summary + pointer (/tmp/file.md or worklog-memory).
+//   - len(body) > MaxBodySize (256 KiB): hard error regardless of allowLong.
+//   - len(body) > DefaultMaxBodyLimit && !allowLong: error suggesting summary +
+//     pointer or --allow-long (callers map this to exit code 2).
+//   - len(body) > DefaultMaxBodyLimit && allowLong: warning (up to MaxBodySize).
+func CheckBodySize(body string, allowLong bool) (warn string, err error) {
+	n := len(body)
+	if n > MaxBodySize {
+		return "", fmt.Errorf("mail: body is %d bytes, exceeds the %d byte limit", n, MaxBodySize)
+	}
+	if n > DefaultMaxBodyLimit {
+		if !allowLong {
+			return "", fmt.Errorf(
+				"mail: body is %d bytes (limit %d): send a short summary with a pointer to /tmp/file.md or worklog-memory, or pass --allow-long",
+				n, DefaultMaxBodyLimit,
+			)
+		}
+		return fmt.Sprintf(
+			"mail: warning: body is %d bytes (over %d byte default cap; allowed via --allow-long): prefer a short summary with a pointer to /tmp/file.md or worklog-memory",
+			n, DefaultMaxBodyLimit,
+		), nil
+	}
+	if n > SoftBodyWarnLimit {
+		return fmt.Sprintf(
+			"mail: warning: body is %d bytes (soft limit %d): prefer a short summary with a pointer to /tmp/file.md or worklog-memory",
+			n, SoftBodyWarnLimit,
+		), nil
+	}
+	return "", nil
+}
+
 // StoreBody stores body under <stateDir>/mail/bodies/<ts>-<6hex> and returns
 // the reference for Message.BodyRef. Bodies above MaxBodySize are rejected.
+// Callers that truncate an inline preview MUST persist the returned ref as
+// Message.BodyRef and never truncate silently without a verified body_ref.
 func StoreBody(stateDir, body string) (string, error) {
 	if len(body) > MaxBodySize {
 		return "", fmt.Errorf("mail: body is %d bytes, exceeds the %d byte limit", len(body), MaxBodySize)
