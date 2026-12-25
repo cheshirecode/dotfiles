@@ -192,6 +192,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdGen(ctx, deps)
 	case "agent-exec":
 		return cmdAgentExec(ctx, args[1:], deps)
+	case "route":
+		return cmdRoute(ctx, args[1:], deps)
 	case "station":
 		return cmdStation(ctx, args[1:], deps)
 	case "mail":
@@ -248,6 +250,12 @@ func printUsage(w io.Writer) {
                                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
+  route --lane LANE [--task TEXT | --task-file PATH] [--harness CMD]
+                 [--model ID] [--json]
+                                  Print the resolved harness, model tier,
+                                  backend, and reason with strictly zero LLM
+                                  calls (ADR-0025); same path as agent-exec
+                                  --lane, printed instead of launched
   station serve|start|stop|reload|status [--json]
                                  Manage the dumb Unix-socket mail & discovery daemon
   mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
@@ -592,6 +600,13 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	// ADR-0025 §4: the deterministic router resolves a sample lane with zero
+	// LLM calls. Four states; never conflates absent with ok.
+	routerSummary, routerBroken := doctorRouter(ctx, deps, deps.Stdout)
+	if routerBroken {
+		rc = 1
+	}
+
 	// ADR-0016: respawn storm stops and startup-size holds surfaced from
 	// durable state. Absent (no evidence) never reads as ok.
 	stormSummary, stormBroken := doctorRespawnStorms(stateDir, deps.Stdout)
@@ -629,9 +644,65 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, routerSummary)
 	}
 	return rc
+}
+
+// routerStandardLanes are the ADR-0025 §2 lanes the router tier table must
+// carry; the doctor router row verifies the table loads all of them.
+var routerStandardLanes = []string{"orchestrator", "coder", "mechanic", "reviewer"}
+
+// routerRowState derives the four-state verdict for the doctor router row:
+//   - unknown: the config is unparseable (resolution cannot even start)
+//   - absent:  the tier table yields NO standard lanes (router package
+//              missing/stripped) — absent never reads as ok, but like the
+//              other absent rows it does not fail doctor by itself
+//   - broken:  the tier table is missing some lanes, or the sample
+//              resolution failed (e.g. no harness on PATH)
+//   - ok:      the table loads and a sample lane resolves without error
+func routerRowState(cfgErr error, missingLanes []string, resolveErr error) (string, bool) {
+	switch {
+	case cfgErr != nil:
+		return "unknown", true
+	case len(missingLanes) >= len(routerStandardLanes):
+		return "absent", false
+	case len(missingLanes) > 0 || resolveErr != nil:
+		return "broken", true
+	default:
+		return "ok", false
+	}
+}
+
+// doctorRouter verifies the ADR-0025 deterministic router: the lane tier
+// table loads and a sample coder lane (plain task, no keyword escalation)
+// resolves without error through the same zero-LLM Resolve path the spawn
+// commands use. Returns the summary fragment and whether doctor must fail.
+// Never prints model ids: they are repo defaults, and the sample probe needs
+// no disclosure (leak-guard --tree discipline).
+func doctorRouter(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
+	cfg, cfgErr := config.Load(config.ConfigFile(deps.Getenv))
+	missingLanes := []string{}
+	for _, lane := range routerStandardLanes {
+		if _, ok := router.LookupLane(lane); !ok {
+			missingLanes = append(missingLanes, lane)
+		}
+	}
+	var resolveErr error
+	if cfgErr == nil && len(missingLanes) == 0 {
+		env := router.Env{Getenv: deps.Getenv, LookPath: deps.LookPath, Config: cfg}
+		_, resolveErr = router.Resolve(ctx, router.Request{Lane: "coder", Task: "sample routing probe"}, env)
+	}
+	summary, broken := routerRowState(cfgErr, missingLanes, resolveErr)
+	switch {
+	case summary == "unknown":
+		_, _ = fmt.Fprintf(out, "router: unknown (%v)\n", cfgErr)
+	case summary == "broken" && len(missingLanes) > 0:
+		_, _ = fmt.Fprintf(out, "router: broken (tier table missing lanes: %s)\n", strings.Join(missingLanes, " "))
+	case summary == "broken":
+		_, _ = fmt.Fprintf(out, "router: broken (%v)\n", resolveErr)
+	}
+	return "; router: " + summary, broken
 }
 
 // doctorRespawnStorms summarizes the ADR-0016 item-3 storm state from
@@ -3634,6 +3705,166 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 	return 0
+}
+
+// routeUsage is the --help text for `fleet route` (ADR-0025 §2/§4).
+const routeUsage = `usage: fleet route --lane LANE [--task TEXT | --task-file PATH] [--harness CMD] [--model ID] [--json]
+
+Resolve the harness, model tier, backend, and reason for a lane and optional
+task text with strictly ZERO LLM calls (ADR-0025): this is the same
+deterministic router.Resolve path "fleet new" / "fleet cycle" / "fleet
+agent-exec --lane" use to route a spawn, printed instead of launched. With no
+--task the lane-DEFAULT tier is resolved (exactly what agent-exec --lane
+runs).
+
+States and exit codes (never conflated):
+  ok       resolved; exit 0
+  error    usage problem (missing --lane, unknown option, --task plus
+           --task-file, unreadable --task-file); exit 2
+  absent   lane unknown to the router tier table; exit 2
+  unknown  config unparseable or no harness found on PATH; exit 1
+
+--json emits the ADR-0025 §4 machine shape on success
+({"lane","harness","model","source","backend","fallback","fallback_reason",
+"reason","latency_ms"}) and {"state":"error|absent|unknown","error":"..."}
+on failure.
+`
+
+// cmdRoute implements `fleet route` (ADR-0025 §4): a strictly zero-LLM
+// dry-run of router.Resolve printing the resolved harness, model tier,
+// backend, and reason. Default output is human-readable lines; --json emits
+// the stable machine shape. Failures report one of four named states —
+// error (usage), absent (lane unknown), unknown (config unparseable / no
+// harness on PATH) — so a resolve failure is never conflated with "no route".
+func cmdRoute(ctx context.Context, args []string, deps Deps) int {
+	lane, task, taskFile, harness, model := "", "", "", "", ""
+	jsonOut := false
+	sawTask := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "-h" || arg == "--help" {
+			_, _ = fmt.Fprint(deps.Stdout, routeUsage)
+			return 0
+		}
+		switch {
+		case arg == "--lane":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return routeFail(deps, jsonOut, "error", 2, err.Error())
+			}
+			lane, i = v, next
+		case strings.HasPrefix(arg, "--lane="):
+			lane = strings.TrimPrefix(arg, "--lane=")
+		case arg == "--task":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return routeFail(deps, jsonOut, "error", 2, err.Error())
+			}
+			task, sawTask, i = v, true, next
+		case strings.HasPrefix(arg, "--task="):
+			task, sawTask = strings.TrimPrefix(arg, "--task="), true
+		case arg == "--task-file":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return routeFail(deps, jsonOut, "error", 2, err.Error())
+			}
+			taskFile, i = v, next
+		case strings.HasPrefix(arg, "--task-file="):
+			taskFile = strings.TrimPrefix(arg, "--task-file=")
+		case arg == "--harness":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return routeFail(deps, jsonOut, "error", 2, err.Error())
+			}
+			harness, i = v, next
+		case strings.HasPrefix(arg, "--harness="):
+			harness = strings.TrimPrefix(arg, "--harness=")
+		case arg == "--model":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return routeFail(deps, jsonOut, "error", 2, err.Error())
+			}
+			model, i = v, next
+		case strings.HasPrefix(arg, "--model="):
+			model = strings.TrimPrefix(arg, "--model=")
+		case arg == "--json":
+			jsonOut = true
+		default:
+			return routeFail(deps, jsonOut, "error", 2, fmt.Sprintf("unknown option %s", arg))
+		}
+	}
+
+	if strings.TrimSpace(lane) == "" {
+		return routeFail(deps, jsonOut, "error", 2, "--lane is required")
+	}
+	if sawTask && taskFile != "" {
+		return routeFail(deps, jsonOut, "error", 2, "--task and --task-file are mutually exclusive")
+	}
+	if taskFile != "" {
+		raw, err := os.ReadFile(taskFile)
+		if err != nil {
+			return routeFail(deps, jsonOut, "error", 2, fmt.Sprintf("read task file %s: %v", taskFile, err))
+		}
+		task = string(raw)
+	}
+
+	cfg, err := config.Load(config.ConfigFile(deps.Getenv))
+	if err != nil {
+		return routeFail(deps, jsonOut, "unknown", 1, fmt.Sprintf("load config: %v", err))
+	}
+
+	env := router.Env{
+		Getenv:   deps.Getenv,
+		LookPath: deps.LookPath,
+		Config:   cfg,
+		GetLabels: func(ctx context.Context, termID string) (map[string]string, error) {
+			term, _, err := deps.Client.Get(ctx, termID)
+			if err != nil {
+				return nil, err
+			}
+			return term.Labels, nil
+		},
+	}
+	res, err := router.Resolve(ctx, router.Request{Lane: lane, Task: task, Harness: harness, Model: model}, env)
+	if err != nil {
+		if errors.Is(err, router.ErrUnknownLane) {
+			return routeFail(deps, jsonOut, "absent", 2, fmt.Sprintf("unknown lane %q (known: %s)", router.NormalizeLane(lane), strings.Join(routerStandardLanes, ", ")))
+		}
+		return routeFail(deps, jsonOut, "unknown", 1, err.Error())
+	}
+
+	if jsonOut {
+		payload, jErr := json.Marshal(res)
+		if jErr != nil {
+			return routeFail(deps, jsonOut, "unknown", 1, jErr.Error())
+		}
+		_, _ = fmt.Fprintln(deps.Stdout, string(payload))
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "lane: %s\nharness: %s\nmodel: %s\nsource: %s\nbackend: %s\nfallback: %t\nreason: %s\n",
+		res.Lane, res.Harness, res.Model, res.Source, res.Backend, res.Fallback, res.Reason)
+	if res.FallbackReason != "" {
+		_, _ = fmt.Fprintf(deps.Stdout, "fallback_reason: %s\n", res.FallbackReason)
+	}
+	return 0
+}
+
+// routeFail reports one named `fleet route` failure state: with --json a
+// stable {"state","error"} machine shape on stdout; otherwise a
+// "fleet: route: <state>: <detail>" line on stderr. Returns rc.
+func routeFail(deps Deps, jsonOut bool, state string, rc int, detail string) int {
+	if jsonOut {
+		payload, err := json.Marshal(struct {
+			State string `json:"state"`
+			Error string `json:"error"`
+		}{State: state, Error: detail})
+		if err == nil {
+			_, _ = fmt.Fprintln(deps.Stdout, string(payload))
+			return rc
+		}
+	}
+	_, _ = fmt.Fprintf(deps.Stderr, "fleet: route: %s: %s\n", state, detail)
+	return rc
 }
 
 // routeSpawn consults router.Resolve (ADR-0025 §1 level 5) for the spawn
