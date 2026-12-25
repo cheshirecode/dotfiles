@@ -21,6 +21,11 @@ In practice, two gaps remain when spawning or advising workers across lanes:
 
 Amend [ADR-0002](0002-model-and-harness-agnostic-launcher.md) by introducing a fast, zero-LLM routing layer exposed as `packages/fleet/internal/router` and `fleet route`, backed by deterministic rules by default and an optional self-hosted local HTTP classifier (`backend: "local"`). Deterministic routing belongs exclusively to `fleet` (`packages/fleet/internal/router` and `fleet route`); `skills/which-model` remains a pure model-catalog and advisory skill with no `--route`, classifier adapter, or automated routing logic.
 
+**Strictly mechanical post-triage rule:**
+
+- Routing **MUST** be strictly mechanical (zero LLM calls inside `internal/router` or `fleet route`), executed after a quick triage by the orchestrator — or with no triage at all when explicit lane, flags, or config already settle the route.
+- Automatic task decomposition down to the smallest/cheapest model tier (to minimize or eliminate routing altogether) is explicitly out of scope for this ADR and deferred to a separate future ADR.
+
 **Unchanged [ADR-0002](0002-model-and-harness-agnostic-launcher.md) invariants:**
 
 - Zero hardcoded harness names or model IDs in lane templates (`fleet-orchestrator`, `fleet-coder`, `fleet-reviewer`, `fleet-mechanic`).
