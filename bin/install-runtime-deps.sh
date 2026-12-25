@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Install runtime dependencies the agent-skill bootstrap requires.
 #
-# Deps: python3 (≥3.10), gh, git, rg (ripgrep), jq, direnv.
+# Deps: python3 (≥3.10), gh, git, rg (ripgrep), jq, direnv, gitleaks.
 # Optional: gcloud (only if you'll talk to BigQuery / GCP).
+#
+# gitleaks backs the pre-push gate (bin/git-hooks/pre-push): without it the
+# gate fails closed and every push to a public remote is refused. On
+# brew/dnf it comes from the package manager; on apt/pacman/apk there is no
+# reliable package, so we install the upstream release binary to
+# ~/.local/bin (the documented method in docs/two-upstreams.md).
 #
 # Supports macOS (Homebrew) and Linux (apt / dnf / pacman / apk).
 # Windows users: run inside WSL2 — native Windows is best-effort only.
@@ -11,7 +17,7 @@
 
 set -euo pipefail
 
-REQUIRED=(python3 gh git rg jq direnv)
+REQUIRED=(python3 gh git rg jq direnv gitleaks)
 OPTIONAL=(gcloud)
 
 detect_pkg_manager() {
@@ -44,6 +50,8 @@ pkg_for() {
     rg:apt) echo ripgrep ;;
     rg:apk) echo ripgrep ;;
     direnv:apt|direnv:dnf|direnv:pacman|direnv:apk) echo direnv ;;
+    # No gitleaks package in apt/pacman (AUR only)/apk — release binary instead.
+    gitleaks:apt|gitleaks:pacman|gitleaks:apk) echo "" ;;
     *) echo "$tool" ;;
   esac
 }
@@ -60,12 +68,38 @@ install_with() {
   esac
 }
 
+# gitleaks on a package manager that does not ship it: install the upstream
+# release binary into ~/.local/bin. Idempotent: a usable gitleaks on PATH
+# short-circuits before this is ever called.
+install_gitleaks_release() {
+  local version=8.30.1
+  local arch base dir
+  case "$(uname -m)" in
+    x86_64)  arch=x64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo "install-runtime-deps: no gitleaks release for $(uname -m) — install manually from https://github.com/gitleaks/gitleaks/releases" >&2; return 1 ;;
+  esac
+  base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+  dir="$HOME/.local/bin"
+  mkdir -p "$dir"
+  curl -fsSL "$base/gitleaks_${version}_linux_${arch}.tar.gz" | tar -xz -C "$dir" gitleaks
+  chmod +x "$dir/gitleaks"
+  echo "install-runtime-deps: gitleaks ${version} installed to $dir/gitleaks"
+  echo "install-runtime-deps: ensure $dir is on PATH (the pre-push gate needs gitleaks)"
+}
+
 PM=$(detect_pkg_manager)
 echo "install-runtime-deps: detected package manager: $PM"
 
 MISSING=()
 for tool in "${REQUIRED[@]}"; do
-  command -v "$tool" >/dev/null || MISSING+=("$(pkg_for "$tool" "$PM")")
+  command -v "$tool" >/dev/null && continue
+  pkg=$(pkg_for "$tool" "$PM")
+  if [[ -n "$pkg" ]]; then
+    MISSING+=("$pkg")
+  elif [[ "$tool" == "gitleaks" ]]; then
+    install_gitleaks_release
+  fi
 done
 
 if [[ ${#MISSING[@]} -eq 0 ]]; then

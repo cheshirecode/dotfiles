@@ -19,7 +19,9 @@ repository, and `main` tracks it directly.
 
 - Do not set `remote.origin.dotfiles-private`. That mark skips the scan, so
   commits would reach the public repository unscanned.
-- Every push passes the gate below, so install `gitleaks` first.
+- Every push passes the gate below, so install `gitleaks` first —
+  `bin/install-runtime-deps.sh` does it (package manager on brew/dnf, the
+  upstream release binary elsewhere); a missing scanner blocks every push.
 - `bin/publish-public.sh` does not apply. Push `main`, or open a PR from a
   branch.
 

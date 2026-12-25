@@ -7,6 +7,14 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
+
+# Preflight, not a skip: the gate fails closed without gitleaks, so the run
+# would show six misleading cascading FAILs while the real cause is the
+# missing scanner. Fail once and name it.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "environment incomplete: gitleaks missing — run bin/install-runtime-deps.sh" >&2
+  exit 1
+fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/prepush.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 cd "$TMP" || exit 1

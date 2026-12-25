@@ -17,6 +17,14 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
+
+# Preflight, not a skip: the pre-push gate fails closed without gitleaks, so
+# the seed push is rejected and the run degrades into misleading cascade
+# FAILs. Fail once and name the real cause.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "environment incomplete: gitleaks missing — run bin/install-runtime-deps.sh" >&2
+  exit 1
+fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/publish-public.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 unset GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL GIT_AUTHOR_NAME GIT_COMMITTER_NAME
