@@ -17,6 +17,14 @@ version: 1
 
 # High-value user-installed skills (cross-cutting, not project-specific).
 skills:
+  - name: adr-research
+    description: Check existing Accepted and Proposed ADRs for overlap before drafting or amending an ADR. Use whenever proposing a new architectural decision or reconciling precedence against existing decisions.
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/adr-research
+    install_to: ~/.claude/skills/adr-research
+
   - name: agentic-dev
     description: Guide a development task from a goal to verified changes when the user asks for agentic-dev. Skip simple lookups and standalone reviews.
     source:

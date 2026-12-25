@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+"""Deterministic, zero-LLM ADR overlap analyzer.
+
+Scans repository ADRs (packages/fleet/docs/adr/*.md and docs/decisions/*.md,
+skipping README.md) and scores a proposed draft or free-text query against
+existing Accepted and Proposed decisions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+ADR_DIRS = (
+    Path("packages/fleet/docs/adr"),
+    Path("docs/decisions"),
+)
+
+HEADING_RE = re.compile(r"^#\s+(?:(\d{4})\s*:\s*)?(.+?)\s*$", re.MULTILINE)
+FILE_NUM_RE = re.compile(r"^(\d{4})-")
+STATUS_RE = re.compile(r"^Status:\s*(.+?)\s*$", re.MULTILINE | re.IGNORECASE)
+FLEET_CMD_RE = re.compile(r"\bfleet\s+([a-z][a-z0-9-]*)\b")
+CONFIG_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b")
+PATH_RE = re.compile(
+    r"(?:^|[\s`('\"])((?:packages|docs|skills|bin|tests|internal|cmd)"
+    r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]+)*)"
+)
+WORD_RE = re.compile(r"\b[a-z][a-z0-9-]{2,}\b")
+
+# Common English verbs/prepositions that follow "fleet" in prose.
+CMD_STOPWORDS = frozenset(
+    {
+        "a",
+        "all",
+        "also",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "began",
+        "both",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "does",
+        "each",
+        "even",
+        "every",
+        "for",
+        "from",
+        "has",
+        "have",
+        "here",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "keeps",
+        "may",
+        "more",
+        "must",
+        "needs",
+        "never",
+        "no",
+        "not",
+        "now",
+        "of",
+        "on",
+        "only",
+        "or",
+        "out",
+        "per",
+        "runs",
+        "sees",
+        "sets",
+        "should",
+        "so",
+        "still",
+        "such",
+        "than",
+        "that",
+        "the",
+        "then",
+        "there",
+        "these",
+        "this",
+        "those",
+        "to",
+        "up",
+        "uses",
+        "via",
+        "was",
+        "were",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+    }
+)
+
+KEYWORD_STOPWORDS = frozenset(
+    {
+        "about",
+        "above",
+        "accepted",
+        "across",
+        "adr",
+        "adrs",
+        "after",
+        "again",
+        "against",
+        "all",
+        "allow",
+        "allows",
+        "also",
+        "alternative",
+        "alternatives",
+        "always",
+        "and",
+        "another",
+        "any",
+        "are",
+        "around",
+        "because",
+        "been",
+        "before",
+        "below",
+        "between",
+        "both",
+        "but",
+        "can",
+        "cannot",
+        "change",
+        "changes",
+        "com",
+        "consequence",
+        "consequences",
+        "context",
+        "could",
+        "current",
+        "decision",
+        "decisions",
+        "default",
+        "defaults",
+        "deprecated",
+        "design",
+        "did",
+        "does",
+        "done",
+        "down",
+        "during",
+        "each",
+        "either",
+        "else",
+        "end",
+        "etc",
+        "even",
+        "every",
+        "evidence",
+        "example",
+        "existing",
+        "few",
+        "file",
+        "files",
+        "first",
+        "for",
+        "four",
+        "from",
+        "full",
+        "get",
+        "given",
+        "had",
+        "has",
+        "have",
+        "here",
+        "history",
+        "how",
+        "http",
+        "https",
+        "into",
+        "item",
+        "items",
+        "its",
+        "just",
+        "keep",
+        "keeps",
+        "kept",
+        "known",
+        "last",
+        "less",
+        "like",
+        "line",
+        "list",
+        "local",
+        "made",
+        "make",
+        "makes",
+        "many",
+        "may",
+        "mode",
+        "more",
+        "most",
+        "much",
+        "must",
+        "name",
+        "named",
+        "need",
+        "needs",
+        "never",
+        "new",
+        "next",
+        "none",
+        "not",
+        "note",
+        "now",
+        "off",
+        "old",
+        "once",
+        "one",
+        "only",
+        "other",
+        "others",
+        "our",
+        "out",
+        "over",
+        "own",
+        "part",
+        "path",
+        "per",
+        "proposed",
+        "put",
+        "rather",
+        "read",
+        "real",
+        "record",
+        "rejected",
+        "remains",
+        "run",
+        "runs",
+        "same",
+        "second",
+        "section",
+        "see",
+        "set",
+        "sets",
+        "should",
+        "since",
+        "single",
+        "some",
+        "state",
+        "status",
+        "step",
+        "still",
+        "such",
+        "superseded",
+        "take",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "third",
+        "this",
+        "those",
+        "three",
+        "through",
+        "time",
+        "two",
+        "under",
+        "until",
+        "upon",
+        "use",
+        "used",
+        "uses",
+        "using",
+        "value",
+        "values",
+        "via",
+        "want",
+        "was",
+        "way",
+        "well",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "why",
+        "will",
+        "with",
+        "within",
+        "without",
+        "work",
+        "works",
+        "would",
+        "yes",
+        "yet",
+    }
+)
+
+# Ignore obvious ALL_CAPS markdown/template placeholders.
+NOISE_KEYS = frozenset({"UPPER_SHORT_LANE", "ALL_CAPS_KEYS"})
+
+KEY_WEIGHT = 5.0
+CMD_WEIGHT = 4.0
+PATH_WEIGHT = 4.0
+KEYWORD_SCALE = 25.0
+
+
+@dataclass(frozen=True)
+class Document:
+    doc_id: str
+    number: str | None
+    title: str
+    status: str
+    status_detail: str
+    path: str
+    abs_path: Path | None
+    commands: frozenset[str]
+    config_keys: frozenset[str]
+    paths: frozenset[str]
+    keywords: Counter[str]
+
+
+def _normalize_status(raw: str) -> tuple[str, str]:
+    detail = raw.strip().rstrip(".")
+    lower = detail.lower()
+    if lower.startswith("accepted"):
+        return "Accepted", detail
+    if lower.startswith("proposed"):
+        return "Proposed", detail
+    if lower.startswith("superseded"):
+        return "Superseded", detail
+    if lower.startswith("deprecated"):
+        return "Deprecated", detail
+    return "Unknown", detail or "Unknown"
+
+
+def _extract_features(
+    text: str, title: str
+) -> tuple[frozenset[str], frozenset[str], frozenset[str], Counter[str]]:
+    commands = frozenset(
+        f"fleet {m.group(1)}"
+        for m in FLEET_CMD_RE.finditer(text)
+        if m.group(1) not in CMD_STOPWORDS
+    )
+    config_keys = frozenset(
+        m.group(1)
+        for m in CONFIG_KEY_RE.finditer(text)
+        if m.group(1) not in NOISE_KEYS
+    )
+    paths = set()
+    for m in PATH_RE.finditer(text):
+        cleaned = m.group(1).rstrip(".,;:)`'\"")
+        if cleaned:
+            paths.add(cleaned)
+
+    kw: Counter[str] = Counter()
+    # Body tokens (1x)
+    for tok in WORD_RE.findall(text.lower()):
+        if tok not in KEYWORD_STOPWORDS and not tok.isdigit():
+            kw[tok] += 1
+    # Title tokens (+2x so title carries 3x total weight)
+    for tok in WORD_RE.findall(title.lower()):
+        if tok not in KEYWORD_STOPWORDS and not tok.isdigit():
+            kw[tok] += 2
+
+    return commands, config_keys, frozenset(paths), kw
+
+
+def parse_document(
+    text: str,
+    *,
+    path_label: str,
+    abs_path: Path | None,
+    fallback_stem: str,
+) -> Document:
+    heading = HEADING_RE.search(text)
+    number: str | None = None
+    title = fallback_stem
+    if heading:
+        number = heading.group(1)
+        title = heading.group(2).strip()
+    if number is None:
+        file_num = FILE_NUM_RE.match(fallback_stem)
+        if file_num:
+            number = file_num.group(1)
+
+    status_match = STATUS_RE.search(text)
+    if status_match:
+        status, status_detail = _normalize_status(status_match.group(1))
+    else:
+        status, status_detail = "Unknown", "Unknown"
+
+    doc_id = f"ADR-{number}" if number else fallback_stem
+    commands, config_keys, paths, keywords = _extract_features(text, title)
+    return Document(
+        doc_id=doc_id,
+        number=number,
+        title=title,
+        status=status,
+        status_detail=status_detail,
+        path=path_label,
+        abs_path=abs_path,
+        commands=commands,
+        config_keys=config_keys,
+        paths=paths,
+        keywords=keywords,
+    )
+
+
+def discover_adrs(root: Path, exclude_path: Path | None) -> list[Document]:
+    docs: list[Document] = []
+    exclude_resolved = exclude_path.resolve() if exclude_path is not None else None
+    for rel_dir in ADR_DIRS:
+        adr_dir = root / rel_dir
+        if not adr_dir.is_dir():
+            continue
+        for entry in sorted(adr_dir.glob("*.md")):
+            if entry.name.lower() == "readme.md":
+                continue
+            resolved = entry.resolve()
+            if exclude_resolved is not None and resolved == exclude_resolved:
+                continue
+            text = entry.read_text(encoding="utf-8", errors="replace")
+            rel_label = entry.relative_to(root).as_posix()
+            docs.append(
+                parse_document(
+                    text,
+                    path_label=rel_label,
+                    abs_path=resolved,
+                    fallback_stem=entry.stem,
+                )
+            )
+    return docs
+
+
+def _compute_idf(docs: list[Document]) -> dict[str, float]:
+    n = len(docs)
+    df: Counter[str] = Counter()
+    for doc in docs:
+        for term in doc.keywords:
+            df[term] += 1
+    return {
+        term: math.log((1.0 + n) / (1.0 + freq)) + 1.0
+        for term, freq in df.items()
+    }
+
+
+def _cosine_tfidf(
+    a: Counter[str], b: Counter[str], idf: dict[str, float]
+) -> tuple[float, list[str]]:
+    if not a or not b:
+        return 0.0, []
+    shared_terms = set(a) & set(b)
+    if not shared_terms:
+        return 0.0, []
+
+    dot = 0.0
+    contributions: list[tuple[float, str]] = []
+    for term in shared_terms:
+        w = idf.get(term, 1.0)
+        prod = (1.0 + math.log(a[term])) * w * (1.0 + math.log(b[term])) * w
+        dot += prod
+        contributions.append((prod, term))
+
+    norm_a = math.sqrt(
+        sum(((1.0 + math.log(c)) * idf.get(t, 1.0)) ** 2 for t, c in a.items())
+    )
+    norm_b = math.sqrt(
+        sum(((1.0 + math.log(c)) * idf.get(t, 1.0)) ** 2 for t, c in b.items())
+    )
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0, []
+
+    contributions.sort(key=lambda pair: (-pair[0], pair[1]))
+    top_terms = [term for _, term in contributions[:10]]
+    return dot / (norm_a * norm_b), top_terms
+
+
+def _classify_disposition(matches: list[dict]) -> tuple[str, str, list[str]]:
+    if not matches:
+        return "NEW", "no existing ADRs found under root", []
+
+    top = matches[0]
+    top_shared = (
+        len(top["shared"]["config_keys"])
+        + len(top["shared"]["commands"])
+        + len(top["shared"]["paths"])
+    )
+    top_score = float(top["score"])
+
+    # Build required cross-references: top hits with meaningful overlap,
+    # guaranteeing top Accepted and top Proposed hits are represented.
+    xref_candidates: list[dict] = []
+    for m in matches:
+        s_count = (
+            len(m["shared"]["config_keys"])
+            + len(m["shared"]["commands"])
+            + len(m["shared"]["paths"])
+        )
+        if m["score"] >= 8.0 or s_count >= 1:
+            xref_candidates.append(m)
+
+    selected: list[dict] = []
+    seen_ids: set[str] = set()
+    for m in xref_candidates[:5]:
+        selected.append(m)
+        seen_ids.add(m["id"])
+
+    for status_want in ("Accepted", "Proposed"):
+        if any(m["status"] == status_want for m in selected):
+            continue
+        for m in xref_candidates:
+            if m["status"] == status_want and m["id"] not in seen_ids:
+                selected.append(m)
+                seen_ids.add(m["id"])
+                break
+
+    cross_refs = [f"{m['id']} ({m['status']}): {m['path']}" for m in selected]
+
+    if top_shared >= 4 or (top_shared >= 3 and top_score >= 16.0) or top_score >= 28.0:
+        note = ""
+        if top["status"] == "Proposed":
+            note = " — do not duplicate planned items already tracked in this Proposed ADR"
+        reason = (
+            f"high contract overlap with {top['id']} ({top['status']}, "
+            f"score={top_score}, shared_symbols={top_shared}){note}"
+        )
+        return "AMEND", reason, cross_refs
+
+    if top_score >= 8.0 or top_shared >= 1:
+        note = ""
+        if top["status"] == "Proposed":
+            note = " — align with planned items already tracked in this Proposed ADR"
+        reason = (
+            f"moderate overlap with {top['id']} ({top['status']}, "
+            f"score={top_score}, shared_symbols={top_shared}){note}"
+        )
+        return "EXTEND", reason, cross_refs
+
+    return (
+        "NEW",
+        f"low overlap across scanned ADRs (highest: {top['id']} score={top_score})",
+        cross_refs,
+    )
+
+
+def analyze(
+    query_doc: Document,
+    corpus: list[Document],
+    *,
+    excluded_draft: Path | None,
+) -> dict:
+    idf = _compute_idf([query_doc, *corpus])
+    matches: list[dict] = []
+
+    for doc in corpus:
+        shared_keys = sorted(query_doc.config_keys & doc.config_keys)
+        shared_cmds = sorted(query_doc.commands & doc.commands)
+        shared_paths = sorted(query_doc.paths & doc.paths)
+        kw_sim, shared_kws = _cosine_tfidf(query_doc.keywords, doc.keywords, idf)
+
+        score = (
+            len(shared_keys) * KEY_WEIGHT
+            + len(shared_cmds) * CMD_WEIGHT
+            + len(shared_paths) * PATH_WEIGHT
+            + kw_sim * KEYWORD_SCALE
+        )
+        matches.append(
+            {
+                "id": doc.doc_id,
+                "number": doc.number,
+                "title": doc.title,
+                "status": doc.status,
+                "status_detail": doc.status_detail,
+                "path": doc.path,
+                "score": round(score, 2),
+                "shared": {
+                    "config_keys": shared_keys,
+                    "commands": shared_cmds,
+                    "paths": shared_paths,
+                    "keywords": shared_kws,
+                },
+            }
+        )
+
+    matches.sort(key=lambda m: (-m["score"], m["path"]))
+    disposition, reason, cross_refs = _classify_disposition(matches)
+
+    return {
+        "query": {
+            "id": query_doc.doc_id,
+            "title": query_doc.title,
+            "path": query_doc.path,
+            "config_keys": sorted(query_doc.config_keys),
+            "commands": sorted(query_doc.commands),
+            "paths": sorted(query_doc.paths),
+        },
+        "excluded_draft": str(excluded_draft) if excluded_draft is not None else None,
+        "scanned_count": len(corpus),
+        "disposition": disposition,
+        "disposition_reason": reason,
+        "cross_references": cross_refs,
+        "matches": matches,
+    }
+
+
+def _format_text(result: dict, top_n: int) -> str:
+    lines = [
+        f"Disposition: {result['disposition']}",
+        f"Reason: {result['disposition_reason']}",
+        f"Scanned: {result['scanned_count']} ADRs",
+    ]
+    if result["excluded_draft"]:
+        lines.append(f"Excluded draft: {result['excluded_draft']}")
+
+    lines.append("")
+    lines.append(f"Top matches (showing up to {top_n}):")
+    shown = result["matches"][:top_n]
+    if not shown:
+        lines.append("  (none)")
+    for idx, m in enumerate(shown, start=1):
+        lines.append(
+            f"  {idx}. [{m['status']}] {m['id']} (score={m['score']:.2f}) — {m['title']}"
+        )
+        lines.append(f"     path: {m['path']}")
+        shared = m["shared"]
+        if shared["config_keys"]:
+            lines.append(f"     keys: {', '.join(shared['config_keys'])}")
+        if shared["commands"]:
+            lines.append(f"     commands: {', '.join(shared['commands'])}")
+        if shared["paths"]:
+            lines.append(f"     paths: {', '.join(shared['paths'])}")
+        if shared["keywords"]:
+            lines.append(f"     keywords: {', '.join(shared['keywords'])}")
+
+    if result["cross_references"]:
+        lines.append("")
+        lines.append("Required cross-references:")
+        for ref in result["cross_references"]:
+            lines.append(f"  - {ref}")
+
+    return "\n".join(lines) + "\n"
+
+
+def _default_root() -> Path:
+    candidate = Path(__file__).resolve().parents[3]
+    if any((candidate / rel).is_dir() for rel in ADR_DIRS):
+        return candidate
+    return Path.cwd()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Compute deterministic overlap between a draft/query and existing ADRs."
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--query", help="Free-text topic or proposal description.")
+    source.add_argument("--draft", help="Path to a draft ADR markdown file.")
+    parser.add_argument(
+        "--root",
+        default=None,
+        help="Repository root containing packages/fleet/docs/adr and/or docs/decisions.",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=8,
+        help="Maximum matches to print in text output (default: 8).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON output.",
+    )
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve() if args.root else _default_root().resolve()
+    excluded_draft: Path | None = None
+
+    if args.draft:
+        draft_path = Path(args.draft)
+        if not draft_path.is_absolute():
+            cwd_candidate = draft_path.resolve()
+            root_candidate = (root / draft_path).resolve()
+            if cwd_candidate.exists():
+                draft_path = cwd_candidate
+            elif root_candidate.exists():
+                draft_path = root_candidate
+            else:
+                print(f"error: draft file not found: {args.draft}", file=sys.stderr)
+                return 2
+        else:
+            draft_path = draft_path.resolve()
+            if not draft_path.exists():
+                print(f"error: draft file not found: {args.draft}", file=sys.stderr)
+                return 2
+
+        excluded_draft = draft_path
+        text = draft_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            label = draft_path.relative_to(root).as_posix()
+        except ValueError:
+            label = str(draft_path)
+        query_doc = parse_document(
+            text,
+            path_label=label,
+            abs_path=draft_path,
+            fallback_stem=draft_path.stem,
+        )
+    else:
+        query_doc = parse_document(
+            args.query,
+            path_label="<query>",
+            abs_path=None,
+            fallback_stem="query",
+        )
+
+    corpus = discover_adrs(root, exclude_path=excluded_draft)
+    result = analyze(query_doc, corpus, excluded_draft=excluded_draft)
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(_format_text(result, max(1, args.top)), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
