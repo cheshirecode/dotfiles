@@ -584,14 +584,82 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	// ADR-0016: respawn storm stops and startup-size holds surfaced from
+	// durable state. Absent (no evidence) never reads as ok.
+	stormSummary, stormBroken := doctorRespawnStorms(stateDir, deps.Stdout)
+	if stormBroken {
+		rc = 1
+	}
+	holdsSummary, holdsBroken := doctorStartupHolds(stateDir, deps.Stdout)
+	if holdsBroken {
+		rc = 1
+	}
+
 	if rc == 0 {
 		ver := status.Version
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s%s%s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary)
 	}
 	return rc
+}
+
+// doctorRespawnStorms summarizes the ADR-0016 item-3 storm state from
+// stateDir/storm.json: absent (no latch file), ok (none stopped), or broken
+// (one stdout line per stopped lineage naming the clear command). Returns
+// the ok-summary fragment and whether the state is broken.
+func doctorRespawnStorms(stateDir string, out io.Writer) (string, bool) {
+	stormPath := filepath.Join(stateDir, "storm.json")
+	if _, err := os.Stat(stormPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "; respawn storms: absent", false
+		}
+		_, _ = fmt.Fprintf(out, "respawn storms: unknown (%v)\n", err)
+		return "; respawn storms: unknown", true
+	}
+	stopped, err := station.LoadStoppedLineages(stormPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "respawn storms: unknown (%v)\n", err)
+		return "; respawn storms: unknown", true
+	}
+	if len(stopped) == 0 {
+		return "; respawn storms: ok (0)", false
+	}
+	for _, lin := range stopped {
+		_, _ = fmt.Fprintf(out, "respawn storm: %s stopped; run 'fleet cycle --clear %s' to waive\n", lin, lin)
+	}
+	_, _ = fmt.Fprintf(out, "respawn storms: broken (%d): %s\n", len(stopped), strings.Join(stopped, " "))
+	return "; respawn storms: broken", true
+}
+
+// doctorStartupHolds summarizes the ADR-0016 item-4 startup_too_big holds
+// from the durable stop trace: absent (no trace file), ok (none held), or
+// broken (one stdout line per held lineage). Returns the ok-summary fragment
+// and whether the state is broken.
+func doctorStartupHolds(stateDir string, out io.Writer) (string, bool) {
+	if _, err := os.Stat(station.StopsPath(stateDir)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "; startup holds: absent", false
+		}
+		_, _ = fmt.Fprintf(out, "startup holds: unknown (%v)\n", err)
+		return "; startup holds: unknown", true
+	}
+	stops, err := station.LoadStops(stateDir, station.StopReasonStartupTooBig)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "startup holds: unknown (%v)\n", err)
+		return "; startup holds: unknown", true
+	}
+	if len(stops) == 0 {
+		return "; startup holds: ok (0)", false
+	}
+	names := make([]string, 0, len(stops))
+	for _, st := range stops {
+		names = append(names, st.Lineage)
+		_, _ = fmt.Fprintf(out, "startup hold: %s refused with startup_too_big (%s)\n", st.Lineage, dashOr(st.Detail))
+	}
+	_, _ = fmt.Fprintf(out, "startup holds: broken (%d): %s (raise STARTUP_TOKENS or shrink the handoff)\n", len(stops), strings.Join(names, " "))
+	return "; startup holds: broken", true
 }
 
 // opencodeServiceLog returns the OpenCode service log path, honoring
@@ -2517,6 +2585,31 @@ func nameCollides(name string, terms []hc.Terminal) bool {
 	return false
 }
 
+// DefaultFirstReplyTokens is the assumed token size of a replacement
+// session's first reply when FIRST_REPLY_TOKENS is unset (ADR-0016 item 4).
+const DefaultFirstReplyTokens = 4096
+
+// startupEstimate implements the ADR-0016 item-4 estimator: first-reply
+// tokens (FIRST_REPLY_TOKENS, default DefaultFirstReplyTokens) plus handoff
+// bytes / 3, compared against the startup line (STARTUP_TOKENS, falling back
+// to RESPAWN_TOKENS). Line <= 0 never refuses.
+func startupEstimate(cfg *config.Config, handoffBody string) (estimate, firstReply, line int, tooBig bool) {
+	line = cfg.RespawnTokens()
+	if raw := strings.TrimSpace(cfg.Get("STARTUP_TOKENS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			line = n
+		}
+	}
+	firstReply = DefaultFirstReplyTokens
+	if raw := strings.TrimSpace(cfg.Get("FIRST_REPLY_TOKENS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			firstReply = n
+		}
+	}
+	estimate = firstReply + len(handoffBody)/3
+	return estimate, firstReply, line, line > 0 && estimate > line
+}
+
 func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	// ADR-0016: --clear TARGET clears a storm-guard stop latch waiver.
 	for i := 0; i < len(args); i++ {
@@ -2850,6 +2943,50 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
 
+	// ADR-0016 item 4: startup-size pre-check. After the handoff is written
+	// and before the replacement starts, estimate first reply + handoff
+	// bytes/3 against the startup line. Over it, stop with startup_too_big
+	// immediately - no new tab, no retry loop - with the same treatment as a
+	// storm stop: a notice to the parent lineage (else the lineage's own
+	// mailbox), a durable hold trace, and a fleet doctor row. A later
+	// successful cycle clears the hold.
+	if !opts.dryRun {
+		estimate, firstReply, startupLine, tooBig := startupEstimate(cfg, handoffBody)
+		if tooBig {
+			detail := fmt.Sprintf("estimated %d tokens (first reply %d + handoff %d bytes/3) over startup line %d", estimate, firstReply, len(handoffBody), startupLine)
+			hadHold := station.HasStop(stateDir, lineageID, station.StopReasonStartupTooBig)
+			if err := station.SaveStop(stateDir, station.StopRecord{
+				Lineage: lineageID,
+				Reason:  station.StopReasonStartupTooBig,
+				Detail:  detail,
+				At:      time.Now().UTC(),
+			}); err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: record startup hold: %v\n", err)
+			}
+			if !hadHold {
+				noticeTo := strings.TrimSpace(parentLineage)
+				if noticeTo == "" {
+					noticeTo = lineageID
+				}
+				body := fmt.Sprintf("respawn refused for lineage %s: startup_too_big: %s; shrink the handoff or raise the startup line (STARTUP_TOKENS) and retry 'fleet cycle'", lineageID, detail)
+				if _, mailErr := mail.Append(stateDir, noticeTo, mail.Message{
+					From: "station",
+					To:   noticeTo,
+					Kind: "system",
+					Body: body,
+				}); mailErr != nil {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: startup notice to %s failed: %v\n", noticeTo, mailErr)
+				}
+			}
+			_, _ = fmt.Fprintf(
+				deps.Stderr,
+				"cycle: refused: startup_too_big: %s; no replacement started\n",
+				detail,
+			)
+			return 3
+		}
+	}
+
 	if wtPath != "" {
 		attached, err := deps.WorktreeAttach(ctx, wtPath)
 		if err != nil {
@@ -2986,6 +3123,11 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 			newTerm.Address,
 		)
 		return 1
+	}
+	// ADR-0016 item 4: a successful cycle proves the startup fits, so clear
+	// any startup_too_big hold for this lineage.
+	if err := station.ClearStop(stateDir, lineageID, station.StopReasonStartupTooBig); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: warning: clear startup hold: %v\n", err)
 	}
 
 	for _, child := range liveChildren {

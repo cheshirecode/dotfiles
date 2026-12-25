@@ -2,8 +2,11 @@ package station
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +86,37 @@ func (g *StormGuard) Stopped(lineage string) bool {
 	return !g.Allow(lineage)
 }
 
+// StoppedLineages returns the sorted lineage keys currently storm-stopped
+// (ADR-0016 item 3: the fleet doctor storm row reads exactly these).
+func (g *StormGuard) StoppedLineages() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return sortedStoppedLineages(g.states)
+}
+
+// LoadStoppedLineages reads path and returns the sorted lineage keys currently
+// storm-stopped. A missing file returns an empty slice and nil error; read or
+// JSON decode failures are returned so callers (such as fleet doctor) can
+// report unknown instead of ok (0).
+func LoadStoppedLineages(path string) ([]string, error) {
+	loaded, err := readStormState(path)
+	if err != nil {
+		return nil, err
+	}
+	return sortedStoppedLineages(loaded), nil
+}
+
+func sortedStoppedLineages(states map[string]*stormRecord) []string {
+	out := make([]string, 0, len(states))
+	for lin, rec := range states {
+		if rec != nil && rec.Stopped {
+			out = append(out, lin)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Record logs one respawn attempt for lineage at time at (zero means the
 // guard's clock). Once DefaultStormLimit attempts fall inside the sliding
 // window the lineage is latched as storm-stopped.
@@ -138,14 +172,25 @@ func (g *StormGuard) load() {
 	if g.path == "" {
 		return
 	}
-	data, err := os.ReadFile(g.path)
-	if err != nil {
-		return
-	}
-	var loaded map[string]*stormRecord
-	if err := json.Unmarshal(data, &loaded); err == nil && loaded != nil {
+	loaded, err := readStormState(g.path)
+	if err == nil && loaded != nil {
 		g.states = loaded
 	}
+}
+
+func readStormState(path string) (map[string]*stormRecord, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("station: read storm state: %w", err)
+	}
+	var loaded map[string]*stormRecord
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return nil, fmt.Errorf("station: parse storm state: %w", err)
+	}
+	return loaded, nil
 }
 
 func (g *StormGuard) save() {

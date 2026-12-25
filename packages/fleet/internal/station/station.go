@@ -44,6 +44,12 @@ const (
 	// DefaultBusyTTL is the default lease duration for POST /respawn/busy.
 	DefaultBusyTTL = 10 * time.Minute
 
+	// DefaultMailInFlightWindow is the ADR-0016 mail_in_flight hold window: a
+	// ring delivered to or a new unread message appended for the lineage
+	// within this window holds auto-respawn so a replacement cannot start
+	// mid-delivery.
+	DefaultMailInFlightWindow = 30 * time.Second
+
 	// MaxBusyTTL is the maximum allowed lease duration for POST /respawn/busy.
 	MaxBusyTTL = 60 * time.Minute
 
@@ -54,6 +60,10 @@ const (
 
 	// idleCloseAdvisoryKind is the mail kind used for idle-close advisories.
 	idleCloseAdvisoryKind = "system"
+
+	// systemNoticeKind is the mail kind the station uses for operator notices
+	// that are not idle-close advisories (e.g. the ADR-0016 storm notice).
+	systemNoticeKind = "system"
 
 	// idleCloseAdvisoryPrefix marks a message as the station's idle-close
 	// advisory. Gate (b) excludes exactly these station-issued advisories from
@@ -210,6 +220,7 @@ type BudgetSnapshot struct {
 	Address        string           `json:"address"`
 	Name           string           `json:"name"`
 	Lineage        string           `json:"lineage,omitempty"`
+	ParentLineage  string           `json:"parent_lineage,omitempty"`
 	Lifecycle      string           `json:"lifecycle,omitempty"`
 	Status         string           `json:"status,omitempty"`
 	Telemetry      telemetry.Result `json:"telemetry"`
@@ -672,6 +683,9 @@ type Server struct {
 	worktreeDirty  func(cwd string) (bool, error)
 	closeIdleSince map[string]time.Time
 	closeLastGen   map[string]string
+	// mailRings records, per lineage key, the last time the station delivered
+	// (rang) a mail notice to that lineage (ADR-0016 mail_in_flight hold).
+	mailRings map[string]time.Time
 }
 
 type ringTrack struct {
@@ -747,6 +761,7 @@ func NewServer(cfg ServerConfig) *Server {
 		worktreeDirty:  worktreeDirty,
 		closeIdleSince: map[string]time.Time{},
 		closeLastGen:   map[string]string{},
+		mailRings:      map[string]time.Time{},
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -1019,6 +1034,7 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			Address:        detail.Address,
 			Name:           detail.Name,
 			Lineage:        detail.Labels["fleet.lineage"],
+			ParentLineage:  detail.Labels["fleet.parent_lineage"],
 			Lifecycle:      DeriveLifecycle(detail.Labels, detail.DiesWithParent()),
 			Status:         status,
 			Telemetry:      res,
@@ -1114,7 +1130,7 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 			continue
 		}
 
-		s.tryAutoCycle(ctx, snap.Address, key, now, snap.PID)
+		s.tryAutoCycle(ctx, snap.Address, key, now, snap.PID, snap.ParentLineage)
 	}
 	return nil
 }
@@ -1580,7 +1596,7 @@ func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []Budge
 	}
 }
 
-func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int) {
+func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int, parentLineage string) {
 	// ADR-0014 §3: dedicated pre-check for live bound children skips
 	// auto-cycling without incrementing ADR-0010 respawn backoff. Fails
 	// closed (defers the cycle) when verification is impossible.
@@ -1593,16 +1609,17 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	// gate above rather than disabling auto-respawn outright.
 	if s.workProbe != nil && pid > 0 {
 		if res, err := s.workProbe.Probe(pid); err == nil && res == WorkRunning {
-			holdMsg := fmt.Sprintf("held: active tool subprocess (pid %d)", pid)
-			s.budgetMu.Lock()
-			st := s.respawnStates[key]
-			st.LastError = truncateLastError(holdMsg)
-			s.respawnStates[key] = st
-			s.saveRespawnStatesLocked()
-			s.budgetMu.Unlock()
-			_, _ = fmt.Fprintf(os.Stderr, "station: auto-cycle %s (%s) %s\n", addr, key, holdMsg)
+			s.recordAutoCycleHold(addr, key, fmt.Sprintf("held: active tool subprocess (pid %d)", pid))
 			return
 		}
+	}
+	// ADR-0016 mail_in_flight hold: a ring delivered to or a new unread
+	// message appended for the lineage within the last window means mail is
+	// mid-delivery; respawning now would strand it. An unverifiable mailbox
+	// holds fail-closed.
+	if held, why := s.mailInFlight(key, now); held {
+		s.recordAutoCycleHold(addr, key, why)
+		return
 	}
 	// Storm guard: a lineage that hit the sliding-window respawn limit is
 	// stopped and never auto-expires until an explicit ClearStorm waiver.
@@ -1620,6 +1637,12 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	err := s.cycleFunc(ctx, addr)
 	if s.storm != nil {
 		s.storm.Record(key, now)
+		if !s.storm.Allow(key) {
+			// The lineage just tripped the storm guard (it was allowed
+			// above), so this is the one transition: emit the one-shot
+			// notice to the parent lineage, else the lineage's own mailbox.
+			s.notifyStormTripped(key, parentLineage)
+		}
 	}
 
 	s.budgetMu.Lock()
@@ -1638,6 +1661,87 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	st.LastError = truncateLastError(err.Error())
 	s.respawnStates[key] = st
 	s.saveRespawnStatesLocked()
+}
+
+// recordAutoCycleHold stamps a hold reason into the lineage's respawn state
+// and echoes it to stderr, without advancing ADR-0010 respawn backoff.
+func (s *Server) recordAutoCycleHold(addr, key, reason string) {
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	st.LastError = truncateLastError(reason)
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
+	s.budgetMu.Unlock()
+	_, _ = fmt.Fprintf(os.Stderr, "station: auto-cycle %s (%s) %s\n", addr, key, reason)
+}
+
+// noteMailRing records that a mail notice was just delivered (rung) to the
+// lineage key, arming the ADR-0016 mail_in_flight hold.
+func (s *Server) noteMailRing(key string, at time.Time) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	s.budgetMu.Lock()
+	s.mailRings[key] = at
+	s.budgetMu.Unlock()
+}
+
+// mailInFlight reports the ADR-0016 mail_in_flight hold: a ring delivered to
+// the lineage, or an unacked message created for it, within the last
+// DefaultMailInFlightWindow. An unreadable mailbox or an unreadable message
+// timestamp holds fail-closed.
+func (s *Server) mailInFlight(key string, now time.Time) (bool, string) {
+	s.budgetMu.Lock()
+	lastRing, hasRing := s.mailRings[key]
+	s.budgetMu.Unlock()
+	if hasRing && !lastRing.IsZero() {
+		if d := now.Sub(lastRing); d >= 0 && d < DefaultMailInFlightWindow {
+			return true, fmt.Sprintf("held: mail_in_flight (ring %s ago)", d.Truncate(time.Second))
+		}
+	}
+	if strings.TrimSpace(s.stateDir) == "" {
+		return false, ""
+	}
+	msgs, err := mail.Inbox(s.stateDir, key, true)
+	if err != nil {
+		return true, "held: mail_in_flight (mailbox unverifiable)"
+	}
+	for _, m := range msgs {
+		ts, perr := time.Parse(time.RFC3339, m.CreatedAt)
+		if perr != nil {
+			return true, "held: mail_in_flight (unreadable message timestamp)"
+		}
+		if d := now.Sub(ts); d >= 0 && d < DefaultMailInFlightWindow {
+			return true, fmt.Sprintf("held: mail_in_flight (new mail %s ago id=%s)", d.Truncate(time.Second), m.ID)
+		}
+	}
+	return false, ""
+}
+
+// notifyStormTripped sends the ADR-0016 one-shot storm notice: to the parent
+// lineage when known, else to the lineage's own mailbox. The body names the
+// clear command. Delivery failure is reported on stderr, never fatal: the
+// storm latch itself is already durable in storm.json.
+func (s *Server) notifyStormTripped(key, parentLineage string) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	target := strings.TrimSpace(parentLineage)
+	if target == "" {
+		target = key
+	}
+	body := fmt.Sprintf(
+		"respawn storm: lineage %s hit the storm limit (%d respawns in %s); auto-respawn is stopped for this lineage until a person runs 'fleet cycle --clear %s'",
+		key, DefaultStormLimit, DefaultStormWindow, key,
+	)
+	if _, err := mail.Append(s.stateDir, target, mail.Message{
+		From: "station",
+		To:   target,
+		Kind: systemNoticeKind,
+		Body: body,
+	}); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "station: storm notice to %s failed: %v\n", target, err)
+	}
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
@@ -1696,6 +1800,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 					// Leave queued for the next flush tick.
 					continue
 				}
+				s.noteMailRing(lineageKey, now)
 				_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
 				if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
 					s.lastDigest[lineageKey] = now
@@ -1730,6 +1835,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 			if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
 				continue
 			}
+			s.noteMailRing(lineageKey, now)
 			rt.attempts++
 			rt.lastRing = now
 			nextDelay := ReRingDelay(rt.attempts)
@@ -1825,12 +1931,12 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 			if peer, ok := ResolvePeer(peers, target); ok && peer.Address != "" {
 				if req.Force {
 					cycleTriggered = true
-					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), peer.PID)
+					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), peer.PID, peer.ParentLineage)
 				} else if snaps, err := s.collectBudgets(r.Context()); err == nil {
 					for _, snap := range snaps {
 						if snap.Address == peer.Address && snap.Telemetry.NeedsCycle {
 							cycleTriggered = true
-							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), snap.PID)
+							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), snap.PID, snap.ParentLineage)
 							break
 						}
 					}
@@ -2018,6 +2124,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 					if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
 						msg.Delivered = true
 						delivered = true
+						s.noteMailRing(lineageID, s.nowFunc().UTC())
 					}
 				}
 			} else if flushDelivered {
