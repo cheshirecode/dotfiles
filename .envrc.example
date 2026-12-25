@@ -69,6 +69,12 @@ fi
 # .envrc of its own. A child .envrc must `source_up` to inherit these values
 # — without it, the child replaces the tree default wholesale (measured: a
 # checkout whose .envrc lacked source_up silently lost the tree's org scrub).
+# Windows worker (bin/windows-worker.sh, docs/windows-wsl.md): the ssh Host
+# alias and the box's Windows user directory are machine-local, so they live
+# in the per-clone .envrc, never in tracked files. Placeholders here.
+# export WINDOWS_SSH_HOST="win-<box>"
+# export WINDOWS_WORKER_HOME="C:/Users/<user>"
+
 export GIT_AUTHOR_NAME="${GITHUB_USER:-cheshirecode}"
 export GIT_AUTHOR_EMAIL="${GITHUB_USER:-cheshirecode}@users.noreply.github.com"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
