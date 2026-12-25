@@ -470,6 +470,71 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	// OpenCode MCP connectivity: derive per-server state from the service
+	// log's own events, never from presence alone. Last event per server
+	// wins, so a transport error followed by a successful connect reads ok.
+	mcpSummary := "; mcp: absent"
+	mcpReports, mcpFound, mcpErr := scanMCPLog(opencodeServiceLog(deps.Getenv))
+	switch {
+	case mcpErr != nil:
+		if !os.IsNotExist(mcpErr) {
+			_, _ = fmt.Fprintf(deps.Stdout, "mcp: unknown (%v)\n", mcpErr)
+			mcpSummary = "; mcp: unknown"
+			rc = 1
+		}
+		// Log absent: stay "absent", never read as ok.
+	case !mcpFound:
+		// Log exists but carries no MCP events: also "absent".
+	default:
+		okMCP, brokenMCP := 0, 0
+		for _, rep := range mcpReports {
+			if rep.State != "broken" {
+				okMCP++
+				continue
+			}
+			brokenMCP++
+			detail := rep.Detail
+			if utf8.RuneCountInString(detail) > 160 {
+				detail = string([]rune(detail)[:160]) + "…"
+			}
+			_, _ = fmt.Fprintf(deps.Stdout, "mcp broken: %s (%s)\n", rep.Server, orFallback(detail, "transport error"))
+		}
+		if brokenMCP > 0 {
+			mcpSummary = fmt.Sprintf("; mcp: broken (%d)", brokenMCP)
+			rc = 1
+		} else {
+			mcpSummary = fmt.Sprintf("; mcp: ok (%d)", okMCP)
+		}
+	}
+
+	// Skill frontmatter byte budget: harnesses inject SKILL.md frontmatter on
+	// every turn (ADR-0023), so an over-cap block is a recurring tax. Bytes,
+	// not tokens — no tokenizer dependency.
+	skillSummary := "; skills: absent"
+	skillDirs := skillFrontmatterDirs(deps.Getenv)
+	if len(skillDirs) > 0 {
+		skillReports := checkSkillFrontmatter(skillDirs)
+		okSkill, badSkill := 0, 0
+		for _, sr := range skillReports {
+			switch sr.State {
+			case "ok":
+				okSkill++
+			case "over-cap":
+				badSkill++
+				_, _ = fmt.Fprintf(deps.Stdout, "skill frontmatter over-cap: %s (%d/%d bytes)\n", sr.Path, sr.ByteCount, sr.MaxBytes)
+			default:
+				badSkill++
+				_, _ = fmt.Fprintf(deps.Stdout, "skill frontmatter broken: %s (%s)\n", sr.Path, sr.Detail)
+			}
+		}
+		if badSkill > 0 {
+			skillSummary = fmt.Sprintf("; skills: broken (%d)", badSkill)
+			rc = 1
+		} else {
+			skillSummary = fmt.Sprintf("; skills: ok (%d)", okSkill)
+		}
+	}
+
 	hookSummary := ""
 	hookRes, hookErr := hooks.Check(hooks.Options{Home: deps.Getenv("HOME")})
 	if hookErr != nil {
@@ -519,9 +584,199 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if ver == "" {
 			ver = "?"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, hookSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; harnesses: %s; bridge: %s%s%s%s%s)\n", ver, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary)
 	}
 	return rc
+}
+
+// opencodeServiceLog returns the OpenCode service log path, honoring
+// HERDR_OPENCODE_LOG for tests and non-standard installs.
+func opencodeServiceLog(getenv func(string) string) string {
+	if explicit := getenv("HERDR_OPENCODE_LOG"); explicit != "" {
+		return explicit
+	}
+	base := getenv("XDG_DATA_HOME")
+	if base == "" {
+		base = filepath.Join(getenv("HOME"), ".local", "share")
+	}
+	return filepath.Join(base, "opencode", "log", "opencode.log")
+}
+
+// mcpServerReport is one MCP server's connectivity state derived from the
+// OpenCode service log.
+type mcpServerReport struct {
+	Server string
+	State  string // "ok" or "broken"
+	Detail string // last transport-error text; empty for ok servers
+}
+
+// scanMCPLog parses an OpenCode service log chronologically and returns, for
+// every server named in an `mcp connected` or `mcp transport error` line, the
+// state implied by that server's most recent event: connected → ok, transport
+// error → broken. found is true when any such line appeared, so callers can
+// separate absent (no evidence) from ok. A missing log returns an os.IsNotExist
+// error and no evidence.
+func scanMCPLog(path string) (reports []mcpServerReport, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	state := map[string]mcpServerReport{}
+	for _, line := range strings.Split(string(data), "\n") {
+		idx := strings.Index(line, `message="mcp connected"`)
+		connected := true
+		if idx < 0 {
+			idx = strings.Index(line, `message="mcp transport error"`)
+			connected = false
+		}
+		if idx < 0 {
+			continue
+		}
+		rest := line[idx:]
+		server := logFieldValue(rest, "server")
+		if server == "" {
+			continue
+		}
+		found = true
+		rep := mcpServerReport{Server: server}
+		if connected {
+			rep.State = "ok"
+		} else {
+			rep.State = "broken"
+			rep.Detail = logFieldValue(rest, "error")
+		}
+		// The log is chronological, so the last event per server wins.
+		state[server] = rep
+	}
+	servers := make([]string, 0, len(state))
+	for s := range state {
+		servers = append(servers, s)
+	}
+	sort.Strings(servers)
+	for _, s := range servers {
+		reports = append(reports, state[s])
+	}
+	return reports, found, nil
+}
+
+// logFieldValue extracts `key=value` (quoted or bare, logfmt style) from a log
+// fragment, returning "" when the key is absent.
+func logFieldValue(s, key string) string {
+	idx := strings.Index(s, key+"=")
+	if idx < 0 {
+		return ""
+	}
+	rest := s[idx+len(key)+1:]
+	if strings.HasPrefix(rest, `"`) {
+		end := strings.Index(rest[1:], `"`)
+		if end < 0 {
+			return rest[1:]
+		}
+		return rest[1 : 1+end]
+	}
+	if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
+		return rest[:sp]
+	}
+	return rest
+}
+
+// orFallback returns fallback when s is empty.
+func orFallback(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+// skillFrontmatterMaxBytes caps the YAML frontmatter block of installed
+// SKILL.md files. Harnesses inject this frontmatter on every turn (ADR-0023);
+// the budget is byte-based, so no tokenizer dependency.
+const skillFrontmatterMaxBytes = 3072
+
+// skillFrontmatterDirs lists conventional per-harness skill directories that
+// exist on this machine (opencode under XDG config, claude and gemini under
+// HOME). Nonexistent directories are omitted; the caller treats an empty list
+// as "absent" rather than ok.
+func skillFrontmatterDirs(getenv func(string) string) []string {
+	home := getenv("HOME")
+	var dirs []string
+	if base := getenv("XDG_CONFIG_HOME"); base != "" {
+		dirs = append(dirs, filepath.Join(base, "opencode", "skills"))
+	} else if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".config", "opencode", "skills"))
+	}
+	if home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".claude", "skills"),
+			filepath.Join(home, ".gemini", "skills"),
+		)
+	}
+	out := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
+// skillFrontmatterReport is one SKILL.md's frontmatter byte-budget state.
+type skillFrontmatterReport struct {
+	Path      string
+	State     string // "ok", "over-cap", or "broken"
+	ByteCount int
+	MaxBytes  int
+	Detail    string // broken detail; empty otherwise
+}
+
+// checkSkillFrontmatter scans each dir's immediate */SKILL.md files and checks
+// the frontmatter block against skillFrontmatterMaxBytes. A file whose
+// frontmatter is missing or unterminated is broken, never silently ok.
+func checkSkillFrontmatter(dirs []string) []skillFrontmatterReport {
+	var reports []skillFrontmatterReport
+	for _, dir := range dirs {
+		matches, err := filepath.Glob(filepath.Join(dir, "*", "SKILL.md"))
+		if err != nil {
+			continue
+		}
+		sort.Strings(matches)
+		for _, path := range matches {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				reports = append(reports, skillFrontmatterReport{Path: path, State: "broken", Detail: err.Error()})
+				continue
+			}
+			fm, ok := frontmatterBlock(data)
+			if !ok {
+				reports = append(reports, skillFrontmatterReport{Path: path, State: "broken", Detail: "missing or unterminated YAML frontmatter"})
+				continue
+			}
+			if len(fm) > skillFrontmatterMaxBytes {
+				reports = append(reports, skillFrontmatterReport{Path: path, State: "over-cap", ByteCount: len(fm), MaxBytes: skillFrontmatterMaxBytes})
+				continue
+			}
+			reports = append(reports, skillFrontmatterReport{Path: path, State: "ok", ByteCount: len(fm), MaxBytes: skillFrontmatterMaxBytes})
+		}
+	}
+	return reports
+}
+
+// frontmatterBlock returns the raw bytes between the leading `---` line and
+// the closing `---` line, and true. A file that does not start with a
+// frontmatter block, or whose block is never closed, returns false.
+func frontmatterBlock(data []byte) ([]byte, bool) {
+	lines := strings.Split(string(data), "\n")
+	if strings.TrimRight(lines[0], "\r") != "---" {
+		return nil, false
+	}
+	var body []string
+	for _, line := range lines[1:] {
+		if strings.TrimRight(line, "\r") == "---" {
+			return []byte(strings.Join(body, "\n")), true
+		}
+		body = append(body, line)
+	}
+	return nil, false
 }
 
 func harnessCandidates(cfg *config.Config, getenv func(string) string) []string {

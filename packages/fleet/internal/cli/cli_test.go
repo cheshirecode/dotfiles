@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -1379,6 +1380,146 @@ func TestDoctor_BridgeBudgetStates(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "bridge over-cap:") {
 		t.Fatalf("expected bridge over-cap message, got %s", out.String())
+	}
+}
+
+func TestDoctor_MCPServerStates(t *testing.T) {
+	t.Parallel()
+	// Log fixture is chronological: paper recovers (error → connected), gdrive
+	// degrades (connected → error). Last event per server decides.
+	writeLog := func(t *testing.T, lines ...string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "opencode.log")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	// 1. broken-by-recency: gdrive's last event is a transport error → rc 1.
+	deps, out, _ := testDeps(newMockHC(), map[string]string{
+		"HERDR_OPENCODE_LOG": writeLog(t,
+			`timestamp=2026-12-24T10:00:00.000Z level=WARN run=r1 message="mcp transport error" server=paper error="MCP server process exited with code 1"`,
+			`timestamp=2026-12-24T10:30:00.000Z level=INFO run=r2 message="mcp connected" server=gdrive tools=4`,
+			`timestamp=2026-12-24T11:00:00.000Z level=INFO run=r3 message="mcp connected" server=paper tools=49`,
+			`timestamp=2026-12-24T12:00:00.000Z level=WARN run=r4 message="mcp transport error" server=gdrive error="boom boom"`,
+		),
+	}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor broken-mcp rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "mcp broken: gdrive (boom boom)") {
+		t.Fatalf("expected per-server broken line, got %s", out.String())
+	}
+
+	// 2. ok-by-recency: both servers end connected → rc 0, summary ok (2).
+	deps, out, _ = testDeps(newMockHC(), map[string]string{
+		"HERDR_OPENCODE_LOG": writeLog(t,
+			`timestamp=2026-12-24T10:00:00.000Z level=WARN run=r1 message="mcp transport error" server=gdrive error="quoted error with spaces"`,
+			`timestamp=2026-12-24T11:00:00.000Z level=INFO run=r2 message="mcp connected" server=gdrive tools=4`,
+			`timestamp=2026-12-24T12:00:00.000Z level=INFO run=r3 message="mcp connected" server=paper tools=49`,
+		),
+	}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor ok-mcp rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "mcp: ok (2)") {
+		t.Fatalf("expected mcp: ok (2), got %s", out.String())
+	}
+
+	// 3. absent: log file missing stays "absent", never reads as ok.
+	deps, out, _ = testDeps(newMockHC(), map[string]string{
+		"HERDR_OPENCODE_LOG": filepath.Join(t.TempDir(), "missing.log"),
+	}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor absent-log rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "mcp: absent") {
+		t.Fatalf("expected mcp: absent, got %s", out.String())
+	}
+
+	// 4. log exists but has no MCP events: also absent, not ok.
+	deps, out, _ = testDeps(newMockHC(), map[string]string{
+		"HERDR_OPENCODE_LOG": writeLog(t, `timestamp=2026-12-24T10:00:00.000Z level=INFO run=r1 message="server started"`),
+	}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor no-mcp-events rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "mcp: absent") {
+		t.Fatalf("expected mcp: absent without events, got %s", out.String())
+	}
+
+	// 5. quoted error values keep their spaces in the per-server detail.
+	reports, found, err := scanMCPLog(writeLog(t,
+		`timestamp=2026-12-24T10:00:00.000Z level=WARN run=r1 message="mcp transport error" server=worklog-memory error="MCP server process exited with code 127: node: not found"`,
+	))
+	if err != nil || !found || len(reports) != 1 {
+		t.Fatalf("scanMCPLog() = %v, found=%v, err=%v", reports, found, err)
+	}
+	if reports[0].Detail != "MCP server process exited with code 127: node: not found" {
+		t.Fatalf("Detail = %q, want full quoted error", reports[0].Detail)
+	}
+}
+
+func TestDoctor_SkillFrontmatterBudget(t *testing.T) {
+	t.Parallel()
+	writeSkill := func(t *testing.T, xdg string, name, body string) {
+		t.Helper()
+		dir := filepath.Join(xdg, "opencode", "skills", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frontmatter := func(extra string) string {
+		return "---\nname: demo\ndescription: small" + extra + "\n---\n\nbody\n"
+	}
+
+	// 1. under-cap → rc 0, skills: ok (1).
+	xdgOK := t.TempDir()
+	writeSkill(t, xdgOK, "demo", frontmatter(""))
+	deps, out, _ := testDeps(newMockHC(), map[string]string{"XDG_CONFIG_HOME": xdgOK}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor skills-ok rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "skills: ok (1)") {
+		t.Fatalf("expected skills: ok (1), got %s", out.String())
+	}
+
+	// 2. over-cap → rc 1 with the byte counts, not a token estimate.
+	xdgOver := t.TempDir()
+	overBody := "name: demo\ndescription: small" + strings.Repeat("x", skillFrontmatterMaxBytes)
+	writeSkill(t, xdgOver, "demo", "---\n"+overBody+"\n---\n\nbody\n")
+	wantBytes := len(overBody)
+	deps, out, _ = testDeps(newMockHC(), map[string]string{"XDG_CONFIG_HOME": xdgOver}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor skills-over-cap rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), fmt.Sprintf("skill frontmatter over-cap: %s (%d/%d bytes)",
+		filepath.Join(xdgOver, "opencode", "skills", "demo", "SKILL.md"), wantBytes, skillFrontmatterMaxBytes)) {
+		t.Fatalf("expected over-cap line with byte counts, got %s", out.String())
+	}
+
+	// 3. missing frontmatter is broken, never silently ok.
+	xdgBroken := t.TempDir()
+	writeSkill(t, xdgBroken, "demo", "no frontmatter here\n")
+	deps, out, _ = testDeps(newMockHC(), map[string]string{"XDG_CONFIG_HOME": xdgBroken}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 1 {
+		t.Fatalf("doctor skills-broken rc=%d, want 1 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "skill frontmatter broken:") {
+		t.Fatalf("expected broken line, got %s", out.String())
+	}
+
+	// 4. no skill dirs at all → skills: absent, not ok.
+	deps, out, _ = testDeps(newMockHC(), map[string]string{"XDG_CONFIG_HOME": t.TempDir()}, map[string]bool{"hc": true, "claude": true})
+	if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+		t.Fatalf("doctor skills-absent rc=%d, want 0 (out=%s)", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "skills: absent") {
+		t.Fatalf("expected skills: absent, got %s", out.String())
 	}
 }
 
