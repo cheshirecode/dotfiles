@@ -207,12 +207,17 @@ func DeriveLifecycle(labels map[string]string, dieWithParent bool) string {
 	return "independent"
 }
 
+// BuildID identifies the running station binary build (ADR-0027).
+// Overridden via main.go / ldflags in release builds.
+var BuildID = "dev"
+
 // HealthResponse is returned by GET /health.
 type HealthResponse struct {
-	OK     bool   `json:"ok"`
-	PID    int    `json:"pid"`
-	Socket string `json:"socket"`
-	Peers  int    `json:"peers"`
+	OK      bool   `json:"ok"`
+	PID     int    `json:"pid"`
+	Socket  string `json:"socket"`
+	Peers   int    `json:"peers"`
+	BuildID string `json:"build_id"`
 }
 
 // PeersResponse is returned by GET /peers.
@@ -258,6 +263,8 @@ type ReadyResponse struct {
 	Key            string `json:"key"`
 	ReadyFlag      bool   `json:"ready_flag"`
 	CycleTriggered bool   `json:"cycle_triggered"`
+	InFlight       bool   `json:"in_flight,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 // BusyRequest is the JSON body accepted by POST /respawn/busy.
@@ -531,6 +538,9 @@ func peerMatchesQuery(p Peer, query string) bool {
 }
 
 // ListPeers lists live hc terminals enriched with their labels.
+// When hc get fails for a terminal whose lifecycle cannot be determined from
+// the ls payload, its lifecycle is reported as "unknown" (never silently
+// misclassified as "independent").
 func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 	if client == nil {
 		return nil, errors.New("station: nil hc client")
@@ -542,8 +552,11 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 	peers := make([]Peer, 0, len(terms))
 	for _, t := range terms {
 		detail := t
+		var getErr error
 		if full, _, err := client.Get(ctx, t.Address); err == nil {
 			detail = full
+		} else {
+			getErr = err
 		}
 		if detail.Labels == nil {
 			detail.Labels = map[string]string{}
@@ -557,6 +570,13 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 		}
 		status := peerStatus(detail)
 		dwp := detail.DiesWithParent()
+		var lifecycle string
+		if getErr != nil && strings.TrimSpace(labels["fleet.lifecycle"]) == "" && !dwp {
+			lifecycle = "unknown"
+			_, _ = fmt.Fprintf(os.Stderr, "station: hc get %s failed (%v): lifecycle unknown\n", t.Address, getErr)
+		} else {
+			lifecycle = DeriveLifecycle(labels, dwp)
+		}
 		peers = append(peers, Peer{
 			Address:       t.Address,
 			Name:          t.Name,
@@ -568,7 +588,7 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 			Harness:       labels["fleet.harness"],
 			Scope:         labels["fleet.scope"],
 			Space:         labels["herdr.space"],
-			Lifecycle:     DeriveLifecycle(labels, dwp),
+			Lifecycle:     lifecycle,
 			DieWithParent: dwp,
 			State:         t.State,
 			Status:        status,
@@ -697,6 +717,23 @@ type Server struct {
 	mailRings          map[string]time.Time
 	wakeDebounceWindow time.Duration
 	wakeStates         map[string]wakeTrack
+	// lastLifecycles caches the last verified lifecycle per terminal address
+	// so transient hc get failures preserve known bound/legacy-bound state
+	// instead of silently misclassifying a terminal as independent.
+	lastLifecycles map[string]string
+	// serverCtx is the lifetime context of Serve(ctx), used for background
+	// cycle goroutines spawned by async HTTP handlers.
+	serverCtx context.Context
+}
+
+// tickSnapshot holds one tick's fetched hc terminal details so respawn,
+// idle-close, and mail flush passes reuse Terminal info instead of issuing
+// O(N^2) hc get subprocesses per tick.
+type tickSnapshot struct {
+	terms      []hc.Terminal
+	byAddr     map[string]hc.Terminal
+	getErr     map[string]error
+	lifecycles map[string]string
 }
 
 type wakeTrack struct {
@@ -784,6 +821,7 @@ func NewServer(cfg ServerConfig) *Server {
 		mailRings:          map[string]time.Time{},
 		wakeDebounceWindow: wakeDebounceWindow,
 		wakeStates:         map[string]wakeTrack{},
+		lastLifecycles:     map[string]string{},
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -999,6 +1037,15 @@ func (s *Server) Serve(ctx context.Context) error {
 		_ = os.Remove(s.socketPath)
 	}()
 
+	s.budgetMu.Lock()
+	s.serverCtx = ctx
+	s.budgetMu.Unlock()
+	defer func() {
+		s.budgetMu.Lock()
+		s.serverCtx = nil
+		s.budgetMu.Unlock()
+	}()
+
 	httpSrv := &http.Server{
 		Handler:           s.mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -1065,7 +1112,31 @@ func isFleetPeer(term hc.Terminal) bool {
 	return term.Labels["fleet"] == "1" || term.Labels["fleet.lineage"] != ""
 }
 
-func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
+// resolveLifecycleLocked determines a terminal's lifecycle while preserving
+// the last known lifecycle on hc get errors (or returning "unknown" when no
+// prior lifecycle was observed), never silently defaulting to "independent".
+// Caller must hold s.budgetMu.
+func (s *Server) resolveLifecycleLocked(addr string, detail hc.Terminal, getErr error) string {
+	dwp := detail.DiesWithParent()
+	explicit := strings.TrimSpace(detail.Labels["fleet.lifecycle"])
+	if getErr != nil && explicit == "" && !dwp {
+		if prev, ok := s.lastLifecycles[addr]; ok && prev != "" && prev != "unknown" {
+			_, _ = fmt.Fprintf(os.Stderr, "station: hc get %s failed (%v): preserving last known lifecycle %q\n", addr, getErr, prev)
+			return prev
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "station: hc get %s failed (%v): lifecycle unknown\n", addr, getErr)
+		return "unknown"
+	}
+	lc := DeriveLifecycle(detail.Labels, dwp)
+	if addr != "" {
+		s.lastLifecycles[addr] = lc
+	}
+	return lc
+}
+
+// captureTickSnapshot lists live terminals once and calls hc get at most once
+// per terminal, caching results and lifecycles for reuse within a tick.
+func (s *Server) captureTickSnapshot(ctx context.Context) (*tickSnapshot, error) {
 	if s.hc == nil {
 		return nil, errors.New("station: nil hc client")
 	}
@@ -1073,12 +1144,89 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("station: list terminals: %w", err)
 	}
-	snaps := make([]BudgetSnapshot, 0, len(terms))
+	ts := &tickSnapshot{
+		terms:      make([]hc.Terminal, 0, len(terms)),
+		byAddr:     make(map[string]hc.Terminal, len(terms)),
+		getErr:     map[string]error{},
+		lifecycles: make(map[string]string, len(terms)),
+	}
+	seen := make(map[string]bool, len(terms))
 	for _, t := range terms {
 		detail := t
+		var getErr error
 		if full, _, err := s.hc.Get(ctx, t.Address); err == nil {
 			detail = full
+		} else {
+			getErr = err
+			ts.getErr[t.Address] = err
 		}
+		if detail.Labels == nil {
+			detail.Labels = map[string]string{}
+		}
+		if detail.Parent == "" {
+			detail.Parent = t.Parent
+		}
+		if detail.State == "" {
+			detail.State = t.State
+		}
+		if detail.Name == "" {
+			detail.Name = t.Name
+		}
+		if detail.Address == "" {
+			detail.Address = t.Address
+		}
+		s.budgetMu.Lock()
+		lc := s.resolveLifecycleLocked(detail.Address, detail, getErr)
+		s.budgetMu.Unlock()
+		ts.terms = append(ts.terms, detail)
+		ts.byAddr[detail.Address] = detail
+		ts.lifecycles[detail.Address] = lc
+		seen[detail.Address] = true
+	}
+	s.budgetMu.Lock()
+	for addr := range s.lastLifecycles {
+		if !seen[addr] {
+			delete(s.lastLifecycles, addr)
+		}
+	}
+	s.budgetMu.Unlock()
+	return ts, nil
+}
+
+func (s *Server) peersFromSnapshot(ts *tickSnapshot) []Peer {
+	if ts == nil {
+		return []Peer{}
+	}
+	peers := make([]Peer, 0, len(ts.terms))
+	for _, detail := range ts.terms {
+		labels := detail.Labels
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		peers = append(peers, Peer{
+			Address:       detail.Address,
+			Name:          detail.Name,
+			Parent:        detail.Parent,
+			ParentLineage: labels["fleet.parent_lineage"],
+			Lineage:       labels["fleet.lineage"],
+			Gen:           labels["fleet.gen"],
+			Lane:          labels["fleet.lane"],
+			Harness:       labels["fleet.harness"],
+			Scope:         labels["fleet.scope"],
+			Space:         labels["herdr.space"],
+			Lifecycle:     ts.lifecycles[detail.Address],
+			DieWithParent: detail.DiesWithParent(),
+			State:         detail.State,
+			Status:        peerStatus(detail),
+			PID:           detail.PID,
+		})
+	}
+	return peers
+}
+
+func (s *Server) collectBudgetsFromSnapshot(ctx context.Context, ts *tickSnapshot) []BudgetSnapshot {
+	snaps := make([]BudgetSnapshot, 0, len(ts.terms))
+	for _, detail := range ts.terms {
 		if detail.Labels == nil {
 			detail.Labels = map[string]string{}
 		}
@@ -1096,7 +1244,7 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			Name:           detail.Name,
 			Lineage:        detail.Labels["fleet.lineage"],
 			ParentLineage:  detail.Labels["fleet.parent_lineage"],
-			Lifecycle:      DeriveLifecycle(detail.Labels, detail.DiesWithParent()),
+			Lifecycle:      ts.lifecycles[detail.Address],
 			Status:         status,
 			Telemetry:      res,
 			PID:            detail.PID,
@@ -1114,7 +1262,15 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			ReadyToClose:   st.ReadyToClose,
 		})
 	}
-	return snaps, nil
+	return snaps
+}
+
+func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
+	ts, err := s.captureTickSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.collectBudgetsFromSnapshot(ctx, ts), nil
 }
 
 // CheckBudgets probes live fleet peers and triggers auto-respawn ONLY when
@@ -1124,24 +1280,26 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	if s.hc == nil {
 		return nil
 	}
-	snaps, err := s.collectBudgets(ctx)
+	ts, err := s.captureTickSnapshot(ctx)
 	if err != nil {
 		return err
 	}
-	s.reapClosedBoundMailboxes(ctx, snaps)
+	snaps := s.collectBudgetsFromSnapshot(ctx, ts)
+	s.reapClosedBoundMailboxes(ctx, snaps, ts)
 	now := s.nowFunc().UTC()
 	retiredCache := map[string]map[string]bool{}
 	// ADR-0024: evaluate the fail-closed idle-close gate before the respawn
 	// loop, so a finished leaf worker is closed rather than respawned.
-	s.evaluateIdleCloses(ctx, snaps, now)
+	s.evaluateIdleClosesWithSnapshot(ctx, snaps, now, ts)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
 		}
 		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
 		s.maybeNotifyPeerState(snap, key, now)
-		// ADR-0014: bound sub-agents are ephemeral and never auto-cycled.
-		if snap.Lifecycle == "bound" {
+		// ADR-0014: bound sub-agents and peers with unknown lifecycle (hc get
+		// error) are never auto-cycled.
+		if snap.Lifecycle == "bound" || snap.Lifecycle == "unknown" {
 			continue
 		}
 		if !snap.Telemetry.NeedsCycle {
@@ -1192,7 +1350,7 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 			continue
 		}
 
-		s.tryAutoCycle(ctx, snap.Address, key, now, snap.PID, snap.ParentLineage)
+		s.tryAutoCycleWithSnapshot(ctx, snap.Address, key, now, snap.PID, snap.ParentLineage, ts)
 	}
 	return nil
 }
@@ -1233,23 +1391,31 @@ func idleCloseBackoffDelay(step int) time.Duration {
 }
 
 // evaluateIdleCloses runs the ADR-0024 idle-close gate over live fleet peers.
-// Bound sub-agents are never auto-closed (they die with their owner).
+// Bound sub-agents and unknown-lifecycle peers are never auto-closed.
 func (s *Server) evaluateIdleCloses(ctx context.Context, snaps []BudgetSnapshot, now time.Time) {
+	s.evaluateIdleClosesWithSnapshot(ctx, snaps, now, nil)
+}
+
+func (s *Server) evaluateIdleClosesWithSnapshot(ctx context.Context, snaps []BudgetSnapshot, now time.Time, ts *tickSnapshot) {
 	for _, snap := range snaps {
-		if snap.Address == "" || snap.Lifecycle == "bound" {
+		if snap.Address == "" || snap.Lifecycle == "bound" || snap.Lifecycle == "unknown" {
 			continue
 		}
 		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
 		if key == "" {
 			continue
 		}
-		s.evaluateIdleClose(ctx, snap, key, now)
+		s.evaluateIdleCloseWithSnapshot(ctx, snap, key, now, ts)
 	}
 }
 
 // evaluateIdleClose applies the gate to one candidate and, when eligible,
 // emits the one-shot advisory and then the automatic close.
 func (s *Server) evaluateIdleClose(ctx context.Context, snap BudgetSnapshot, key string, now time.Time) {
+	s.evaluateIdleCloseWithSnapshot(ctx, snap, key, now, nil)
+}
+
+func (s *Server) evaluateIdleCloseWithSnapshot(ctx context.Context, snap BudgetSnapshot, key string, now time.Time, ts *tickSnapshot) {
 	idle := isIdleStatus(snap.Status)
 	gen := strings.TrimSpace(snap.Gen)
 
@@ -1314,7 +1480,7 @@ func (s *Server) evaluateIdleClose(ctx context.Context, snap BudgetSnapshot, key
 		return
 	}
 
-	ok, _ := s.idleCloseGate(ctx, snap, key, st)
+	ok, _ := s.idleCloseGateWithSnapshot(ctx, snap, key, st, ts)
 	if !ok {
 		return
 	}
@@ -1436,6 +1602,10 @@ func (s *Server) idleMailboxEmpty(key string) bool {
 // caller enforces (a)'s explicit idle status and grace. Any unknown, missing,
 // ambiguous, or unreadable input fails closed with a reason string.
 func (s *Server) idleCloseGate(ctx context.Context, snap BudgetSnapshot, key string, st RespawnState) (bool, string) {
+	return s.idleCloseGateWithSnapshot(ctx, snap, key, st, nil)
+}
+
+func (s *Server) idleCloseGateWithSnapshot(ctx context.Context, snap BudgetSnapshot, key string, st RespawnState, ts *tickSnapshot) (bool, string) {
 	// (e) no active deferral lease.
 	if st.BusyUntil != nil {
 		return false, "lease-active"
@@ -1447,7 +1617,7 @@ func (s *Server) idleCloseGate(ctx context.Context, snap BudgetSnapshot, key str
 	}
 
 	// (c) zero live children; inspection errors fail closed.
-	if s.hasLiveChildren(ctx, snap.Address, key) {
+	if s.hasLiveChildrenWithSnapshot(ctx, snap.Address, key, ts) {
 		return false, "live-children-or-unverifiable"
 	}
 
@@ -1486,12 +1656,22 @@ func (s *Server) idleCloseGate(ctx context.Context, snap BudgetSnapshot, key str
 // as parent (direct parent or fleet.parent_lineage), per ADR-0024 gate (c).
 // Unverifiable terminals fail closed (true).
 func (s *Server) hasLiveChildren(ctx context.Context, ownerAddr, ownerKey string) bool {
+	return s.hasLiveChildrenWithSnapshot(ctx, ownerAddr, ownerKey, nil)
+}
+
+func (s *Server) hasLiveChildrenWithSnapshot(ctx context.Context, ownerAddr, ownerKey string, ts *tickSnapshot) bool {
 	if s.hc == nil || ownerAddr == "" {
 		return true
 	}
-	terms, err := s.hc.List(ctx, false)
-	if err != nil {
-		return true
+	var terms []hc.Terminal
+	if ts != nil {
+		terms = ts.terms
+	} else {
+		var err error
+		terms, err = s.hc.List(ctx, false)
+		if err != nil {
+			return true
+		}
 	}
 	for _, t := range terms {
 		if t.Address == ownerAddr {
@@ -1502,14 +1682,21 @@ func (s *Server) hasLiveChildren(ctx context.Context, ownerAddr, ownerKey string
 			detail.Labels = map[string]string{}
 		}
 		if detail.Parent == "" || detail.Labels["fleet.parent_lineage"] == "" {
-			full, _, getErr := s.hc.Get(ctx, t.Address)
-			if getErr != nil {
-				// Cannot classify this terminal; assume a live child.
-				return true
-			}
-			detail = full
-			if detail.Labels == nil {
-				detail.Labels = map[string]string{}
+			if ts != nil {
+				if ts.getErr[t.Address] != nil {
+					// Cannot classify this terminal; assume a live child.
+					return true
+				}
+			} else {
+				full, _, getErr := s.hc.Get(ctx, t.Address)
+				if getErr != nil {
+					// Cannot classify this terminal; assume a live child.
+					return true
+				}
+				detail = full
+				if detail.Labels == nil {
+					detail.Labels = map[string]string{}
+				}
 			}
 		}
 		if detail.Parent == ownerAddr {
@@ -1591,14 +1778,24 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 }
 
 func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) bool {
+	return s.hasLiveBoundChildrenWithSnapshot(ctx, ownerAddr, nil)
+}
+
+func (s *Server) hasLiveBoundChildrenWithSnapshot(ctx context.Context, ownerAddr string, ts *tickSnapshot) bool {
 	// ADR-0014 review F1: every unverifiable path fails CLOSED (reports live
 	// bound children and defers the auto-cycle) instead of failing open.
 	if s.hc == nil || ownerAddr == "" {
 		return true
 	}
-	terms, err := s.hc.List(ctx, false)
-	if err != nil {
-		return true
+	var terms []hc.Terminal
+	if ts != nil {
+		terms = ts.terms
+	} else {
+		var err error
+		terms, err = s.hc.List(ctx, false)
+		if err != nil {
+			return true
+		}
 	}
 	for _, t := range terms {
 		if t.Address == ownerAddr {
@@ -1606,14 +1803,27 @@ func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) boo
 		}
 		detail := t
 		if detail.Parent == "" || (detail.Parent == ownerAddr && detail.Labels["fleet.lifecycle"] == "") {
-			full, _, getErr := s.hc.Get(ctx, t.Address)
-			if getErr != nil {
-				// Cannot classify this child; assume a live bound child.
-				return true
+			if ts != nil {
+				if ts.getErr[t.Address] != nil {
+					// Cannot classify this child; assume a live bound child.
+					return true
+				}
+			} else {
+				full, _, getErr := s.hc.Get(ctx, t.Address)
+				if getErr != nil {
+					// Cannot classify this child; assume a live bound child.
+					return true
+				}
+				detail = full
 			}
-			detail = full
 		}
-		if detail.Parent == ownerAddr && DeriveLifecycle(detail.Labels, detail.DiesWithParent()) == "bound" {
+		lc := DeriveLifecycle(detail.Labels, detail.DiesWithParent())
+		if ts != nil {
+			if cached, ok := ts.lifecycles[t.Address]; ok && cached != "" {
+				lc = cached
+			}
+		}
+		if detail.Parent == ownerAddr && lc == "bound" {
 			return true
 		}
 	}
@@ -1622,7 +1832,7 @@ func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) boo
 
 // reapClosedBoundMailboxes prunes ephemeral mailboxes for bound sub-agents
 // that are no longer live (ADR-0014 §4).
-func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []BudgetSnapshot) {
+func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []BudgetSnapshot, ts *tickSnapshot) {
 	if s.stateDir == "" || s.hc == nil {
 		return
 	}
@@ -1641,10 +1851,27 @@ func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []Budge
 			continue
 		}
 		detail := t
-		if detail.Labels["fleet.lifecycle"] == "" && t.Address != "" {
+		getFailed := false
+		if ts != nil {
+			if cached, ok := ts.byAddr[t.Address]; ok {
+				detail = cached
+				getFailed = ts.getErr[t.Address] != nil
+			} else if detail.Labels["fleet.lifecycle"] == "" && t.Address != "" {
+				if full, _, getErr := s.hc.Get(ctx, t.Address); getErr == nil {
+					detail = full
+				} else {
+					getFailed = true
+				}
+			}
+		} else if detail.Labels["fleet.lifecycle"] == "" && t.Address != "" {
 			if full, _, getErr := s.hc.Get(ctx, t.Address); getErr == nil {
 				detail = full
+			} else {
+				getFailed = true
 			}
+		}
+		if getFailed && detail.Labels["fleet.lifecycle"] == "" && !detail.DiesWithParent() {
+			continue
 		}
 		if DeriveLifecycle(detail.Labels, detail.DiesWithParent()) != "bound" {
 			continue
@@ -1660,12 +1887,12 @@ func (s *Server) reapClosedBoundMailboxes(ctx context.Context, liveSnaps []Budge
 	}
 }
 
-func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int, parentLineage string) {
+func (s *Server) canStartAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int, ts *tickSnapshot) (bool, bool, string) {
 	// ADR-0014 §3: dedicated pre-check for live bound children skips
 	// auto-cycling without incrementing ADR-0010 respawn backoff. Fails
 	// closed (defers the cycle) when verification is impossible.
-	if s.hasLiveBoundChildren(ctx, addr) {
-		return
+	if s.hasLiveBoundChildrenWithSnapshot(ctx, addr, ts) {
+		return false, false, "live_bound_children"
 	}
 	// Active work hold: a resting tab running a non-trivial tool subprocess
 	// is never auto-cycled. A probe without a process view (error or
@@ -1673,8 +1900,9 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	// gate above rather than disabling auto-respawn outright.
 	if s.workProbe != nil && pid > 0 {
 		if res, err := s.workProbe.Probe(pid); err == nil && res == WorkRunning {
-			s.recordAutoCycleHold(addr, key, fmt.Sprintf("held: active tool subprocess (pid %d)", pid))
-			return
+			reason := fmt.Sprintf("held: active tool subprocess (pid %d)", pid)
+			s.recordAutoCycleHold(addr, key, reason)
+			return false, false, reason
 		}
 	}
 	// ADR-0016 mail_in_flight hold: a ring delivered to or a new unread
@@ -1683,21 +1911,24 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	// holds fail-closed.
 	if held, why := s.mailInFlight(key, now); held {
 		s.recordAutoCycleHold(addr, key, why)
-		return
+		return false, false, why
 	}
 	// Storm guard: a lineage that hit the sliding-window respawn limit is
 	// stopped and never auto-expires until an explicit ClearStorm waiver.
 	if s.storm != nil && !s.storm.Allow(key) {
-		return
+		return false, false, "storm_stopped"
 	}
 	s.budgetMu.Lock()
-	if s.cycleInFlight[addr] {
+	if s.cycleInFlight[key] {
 		s.budgetMu.Unlock()
-		return
+		return false, true, "cycle_in_flight"
 	}
-	s.cycleInFlight[addr] = true
+	s.cycleInFlight[key] = true
 	s.budgetMu.Unlock()
+	return true, false, ""
+}
 
+func (s *Server) runAutoCycle(ctx context.Context, addr, key string, now time.Time, parentLineage string) {
 	err := s.cycleFunc(ctx, addr)
 	if s.storm != nil {
 		s.storm.Record(key, now)
@@ -1711,7 +1942,7 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 
 	s.budgetMu.Lock()
 	defer s.budgetMu.Unlock()
-	delete(s.cycleInFlight, addr)
+	delete(s.cycleInFlight, key)
 	if err == nil {
 		s.respawnStates[key] = RespawnState{}
 		s.saveRespawnStatesLocked()
@@ -1725,6 +1956,33 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	st.LastError = truncateLastError(err.Error())
 	s.respawnStates[key] = st
 	s.saveRespawnStatesLocked()
+}
+
+func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Time, pid int, parentLineage string) {
+	s.tryAutoCycleWithSnapshot(ctx, addr, key, now, pid, parentLineage, nil)
+}
+
+func (s *Server) tryAutoCycleWithSnapshot(ctx context.Context, addr, key string, now time.Time, pid int, parentLineage string, ts *tickSnapshot) {
+	ok, _, _ := s.canStartAutoCycle(ctx, addr, key, now, pid, ts)
+	if !ok {
+		return
+	}
+	s.runAutoCycle(ctx, addr, key, now, parentLineage)
+}
+
+func (s *Server) startAutoCycleAsync(ctx context.Context, addr, key string, now time.Time, pid int, parentLineage string, ts *tickSnapshot) (launched bool, inFlight bool, reason string) {
+	ok, inFlight, reason := s.canStartAutoCycle(ctx, addr, key, now, pid, ts)
+	if !ok {
+		return false, inFlight, reason
+	}
+	s.budgetMu.Lock()
+	bgCtx := s.serverCtx
+	s.budgetMu.Unlock()
+	if bgCtx == nil {
+		bgCtx = context.Background()
+	}
+	go s.runAutoCycle(bgCtx, addr, key, now, parentLineage)
+	return true, false, ""
 }
 
 // recordAutoCycleHold stamps a hold reason into the lineage's respawn state
@@ -1879,10 +2137,11 @@ func (s *Server) FlushPending(ctx context.Context) error {
 	if s.hc == nil {
 		return nil
 	}
-	peers, err := ListPeers(ctx, s.hc)
+	ts, err := s.captureTickSnapshot(ctx)
 	if err != nil {
 		return err
 	}
+	peers := s.peersFromSnapshot(ts)
 	now := s.nowFunc().UTC()
 	for _, p := range peers {
 		if p.Address == "" || !canDeliverStatus(p.Status) {
@@ -1984,10 +2243,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, HealthResponse{
-		OK:     true,
-		PID:    os.Getpid(),
-		Socket: s.socketPath,
-		Peers:  peerCount,
+		OK:      true,
+		PID:     os.Getpid(),
+		Socket:  s.socketPath,
+		Peers:   peerCount,
+		BuildID: BuildID,
 	})
 }
 
@@ -2054,21 +2314,27 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 	s.budgetMu.Unlock()
 
 	cycleTriggered := false
+	inFlight := false
+	reason := ""
 	if s.hc != nil {
-		if peers, err := ListPeers(r.Context(), s.hc); err == nil {
-			target := key
-			if peer, ok := ResolvePeer(peers, target); ok && peer.Address != "" {
-				if req.Force {
-					cycleTriggered = true
-					s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), peer.PID, peer.ParentLineage)
-				} else if snaps, err := s.collectBudgets(r.Context()); err == nil {
-					for _, snap := range snaps {
+		if ts, err := s.captureTickSnapshot(r.Context()); err == nil {
+			peers := s.peersFromSnapshot(ts)
+			if peer, ok := ResolvePeer(peers, key); ok && peer.Address != "" {
+				shouldCycle := req.Force
+				pid := peer.PID
+				parentLineage := peer.ParentLineage
+				if !shouldCycle {
+					for _, snap := range s.collectBudgetsFromSnapshot(r.Context(), ts) {
 						if snap.Address == peer.Address && snap.Telemetry.NeedsCycle {
-							cycleTriggered = true
-							s.tryAutoCycle(r.Context(), peer.Address, key, s.nowFunc().UTC(), snap.PID, snap.ParentLineage)
+							shouldCycle = true
+							pid = snap.PID
+							parentLineage = snap.ParentLineage
 							break
 						}
 					}
+				}
+				if shouldCycle {
+					cycleTriggered, inFlight, reason = s.startAutoCycleAsync(r.Context(), peer.Address, key, s.nowFunc().UTC(), pid, parentLineage, ts)
 				}
 			}
 		}
@@ -2079,6 +2345,8 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 		Key:            key,
 		ReadyFlag:      true,
 		CycleTriggered: cycleTriggered,
+		InFlight:       inFlight,
+		Reason:         reason,
 	})
 }
 

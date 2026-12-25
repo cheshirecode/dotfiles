@@ -942,6 +942,7 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 
 	var mu sync.Mutex
 	var cycled []string
+	cycleDone := make(chan struct{}, 1)
 	srv := NewServer(ServerConfig{
 		HC:         hc.New(runner),
 		StateDir:   stateDir,
@@ -954,6 +955,10 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 				mu.Lock()
 				cycled = append(cycled, addr)
 				mu.Unlock()
+				select {
+				case cycleDone <- struct{}{}:
+				default:
+				}
 				return nil
 			},
 		},
@@ -1013,6 +1018,11 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 	}
 	if !rResp.OK || rResp.Key != "lin-rb" || !rResp.ReadyFlag || !rResp.CycleTriggered {
 		t.Fatalf("ReadyToCycle resp = %+v", rResp)
+	}
+	select {
+	case <-cycleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async CycleFunc to complete")
 	}
 	mu.Lock()
 	got := append([]string(nil), cycled...)
