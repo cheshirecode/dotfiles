@@ -58,6 +58,11 @@ const (
 	// the automatic close fires after the advisory (two grace periods total).
 	DefaultIdleCloseGrace = 10 * time.Minute
 
+	// DefaultWakeDebounceWindow is the minimum interval between repeated
+	// parent wake-up notifications for the same terminal remaining in the same
+	// blocked/error state.
+	DefaultWakeDebounceWindow = 2 * time.Minute
+
 	// idleCloseAdvisoryKind is the mail kind used for idle-close advisories.
 	idleCloseAdvisoryKind = "system"
 
@@ -645,6 +650,10 @@ type ServerOptions struct {
 	// has an uncommitted diff (ADR-0024 gate (d)). A nil probe, an empty cwd,
 	// or any probe error fails closed.
 	WorktreeDirty func(cwd string) (bool, error)
+	// WakeDebounceWindow sets the minimum interval between repeated parent
+	// wake-up notifications for the same terminal staying in blocked/error.
+	// Non-positive selects DefaultWakeDebounceWindow.
+	WakeDebounceWindow time.Duration
 }
 
 // ServerConfig configures a station Server.
@@ -685,7 +694,14 @@ type Server struct {
 	closeLastGen   map[string]string
 	// mailRings records, per lineage key, the last time the station delivered
 	// (rang) a mail notice to that lineage (ADR-0016 mail_in_flight hold).
-	mailRings map[string]time.Time
+	mailRings          map[string]time.Time
+	wakeDebounceWindow time.Duration
+	wakeStates         map[string]wakeTrack
+}
+
+type wakeTrack struct {
+	lastState string
+	lastWake  time.Time
 }
 
 type ringTrack struct {
@@ -737,39 +753,63 @@ func NewServer(cfg ServerConfig) *Server {
 	if worktreeDirty == nil {
 		worktreeDirty = GitWorktreeDirty
 	}
+	wakeDebounceWindow := cfg.Options.WakeDebounceWindow
+	if wakeDebounceWindow <= 0 {
+		wakeDebounceWindow = DefaultWakeDebounceWindow
+	}
 	s := &Server{
-		hc:             cfg.HC,
-		stateDir:       stateDir,
-		socketPath:     cfg.SocketPath,
-		flushInterval:  interval,
-		autoRespawn:    cfg.Options.AutoRespawn,
-		respawnTokens:  cfg.Options.RespawnTokens,
-		budgetInterval: budgetInterval,
-		getenv:         getenv,
-		cycleFunc:      cycleFunc,
-		nowFunc:        nowFunc,
-		mux:            http.NewServeMux(),
-		cycleInFlight:  map[string]bool{},
-		respawnStates:  map[string]RespawnState{},
-		workProbe:      cfg.Options.ActiveWorkProbe,
-		storm:          cfg.Options.StormGuard,
-		digestInterval: digestInterval,
-		ringStates:     map[string]ringTrack{},
-		lastDigest:     map[string]time.Time{},
-		idleCloseGrace: idleCloseGrace,
-		closeFunc:      closeFunc,
-		worktreeDirty:  worktreeDirty,
-		closeIdleSince: map[string]time.Time{},
-		closeLastGen:   map[string]string{},
-		mailRings:      map[string]time.Time{},
+		hc:                 cfg.HC,
+		stateDir:           stateDir,
+		socketPath:         cfg.SocketPath,
+		flushInterval:      interval,
+		autoRespawn:        cfg.Options.AutoRespawn,
+		respawnTokens:      cfg.Options.RespawnTokens,
+		budgetInterval:     budgetInterval,
+		getenv:             getenv,
+		cycleFunc:          cycleFunc,
+		nowFunc:            nowFunc,
+		mux:                http.NewServeMux(),
+		cycleInFlight:      map[string]bool{},
+		respawnStates:      map[string]RespawnState{},
+		workProbe:          cfg.Options.ActiveWorkProbe,
+		storm:              cfg.Options.StormGuard,
+		digestInterval:     digestInterval,
+		ringStates:         map[string]ringTrack{},
+		lastDigest:         map[string]time.Time{},
+		idleCloseGrace:     idleCloseGrace,
+		closeFunc:          closeFunc,
+		worktreeDirty:      worktreeDirty,
+		closeIdleSince:     map[string]time.Time{},
+		closeLastGen:       map[string]string{},
+		mailRings:          map[string]time.Time{},
+		wakeDebounceWindow: wakeDebounceWindow,
+		wakeStates:         map[string]wakeTrack{},
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
 	return s
 }
 
+func resolveFleetBinary() (string, error) {
+	return resolveFleetBinaryWith(exec.LookPath, os.Executable)
+}
+
+func resolveFleetBinaryWith(lookPath func(string) (string, error), osExe func() (string, error)) (string, error) {
+	if p, err := lookPath("fleet"); err == nil && p != "" {
+		return p, nil
+	}
+	exe, err := osExe()
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(exe, " (deleted)") {
+		return "", fmt.Errorf("fleet not found on PATH and executable was deleted: %s", exe)
+	}
+	return exe, nil
+}
+
 func defaultCycleFunc(ctx context.Context, addr string) error {
-	exe, err := os.Executable()
+	exe, err := resolveFleetBinary()
 	if err != nil {
 		return fmt.Errorf("station: locate executable for cycle: %w", err)
 	}
@@ -781,7 +821,7 @@ func defaultCycleFunc(ctx context.Context, addr string) error {
 }
 
 func defaultCloseFunc(ctx context.Context, addr string) error {
-	exe, err := os.Executable()
+	exe, err := resolveFleetBinary()
 	if err != nil {
 		return fmt.Errorf("station: locate executable for close: %w", err)
 	}
@@ -846,43 +886,64 @@ func (s *Server) loadRespawnStatesLocked() {
 	}
 }
 
-func (s *Server) saveRespawnStatesLocked() {
+func (s *Server) saveRespawnStatesLocked() error {
 	p := s.respawnStatePath()
 	if p == "" {
-		return
+		return nil
 	}
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+		err = fmt.Errorf("station: create respawn state dir %s: %w", dir, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
 	payload, err := json.MarshalIndent(s.respawnStates, "", "  ")
 	if err != nil {
-		return
+		err = fmt.Errorf("station: marshal respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
 	payload = append(payload, '\n')
 	tmp, err := os.CreateTemp(dir, "state.*.tmp")
 	if err != nil {
-		return
+		err = fmt.Errorf("station: temp respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(payload); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
-		return
+		err = fmt.Errorf("station: write respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
-		return
+		err = fmt.Errorf("station: sync respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return
+		err = fmt.Errorf("station: close respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
-	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		err = fmt.Errorf("station: chmod respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
+	}
 	if err := os.Rename(tmpPath, p); err != nil {
 		_ = os.Remove(tmpPath)
+		err = fmt.Errorf("station: rename respawn state %s: %w", p, err)
+		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
+		return err
 	}
+	return nil
 }
 
 func acquireLock(dir string) (*os.File, error) {
@@ -1077,11 +1138,12 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 		if snap.Address == "" {
 			continue
 		}
+		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		s.maybeNotifyPeerState(snap, key, now)
 		// ADR-0014: bound sub-agents are ephemeral and never auto-cycled.
 		if snap.Lifecycle == "bound" {
 			continue
 		}
-		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
 		if !snap.Telemetry.NeedsCycle {
 			s.resetRespawnOnHealthy(key, now)
 			continue
@@ -1194,10 +1256,12 @@ func (s *Server) evaluateIdleClose(ctx context.Context, snap BudgetSnapshot, key
 	s.budgetMu.Lock()
 	st := s.respawnStates[key]
 	changed := false
-	// (e) lease expiry: while still idle, re-arm the close advisory.
+	// (e) lease expiry: while still idle, re-arm both the ADR-0010 respawn
+	// warning and the ADR-0024 close advisory.
 	if st.BusyUntil != nil && !now.Before(*st.BusyUntil) {
 		st.BusyUntil = nil
 		st.BusyReason = ""
+		st.WarnedAt = nil
 		st.CloseWarnedAt = nil
 		st.CloseBackoffUntil = nil
 		st.CloseBackoffStep = 0
@@ -1744,8 +1808,69 @@ func (s *Server) notifyStormTripped(key, parentLineage string) {
 	}
 }
 
+// canDeliverStatus reports whether FlushPending may ring a peer in status.
+// Peers that are working, blocked, error, unknown, or missing status are
+// skipped so queued notices wait until the terminal is ready.
+func canDeliverStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "working", "blocked", "error", "unknown", "":
+		return false
+	default:
+		return true
+	}
+}
+
+// shouldWake gates parent wake-up notifications for blocked/error states so
+// repeated spinner/permission ticks on the same terminal only wake once per
+// state edge or debounce window. Non-alert states clear the tracked state so
+// the next transition back into blocked/error wakes immediately.
+func (s *Server) shouldWake(key, status string, now time.Time) bool {
+	norm := strings.ToLower(strings.TrimSpace(status))
+	s.budgetMu.Lock()
+	defer s.budgetMu.Unlock()
+	if norm != "blocked" && norm != "error" {
+		delete(s.wakeStates, key)
+		return false
+	}
+	prev, ok := s.wakeStates[key]
+	if !ok || prev.lastState != norm {
+		s.wakeStates[key] = wakeTrack{lastState: norm, lastWake: now}
+		return true
+	}
+	if now.Sub(prev.lastWake) >= s.wakeDebounceWindow {
+		s.wakeStates[key] = wakeTrack{lastState: norm, lastWake: now}
+		return true
+	}
+	return false
+}
+
+// maybeNotifyPeerState emits a debounced parent notification when a peer
+// enters or remains past the debounce window in blocked/error state.
+func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.Time) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	if !s.shouldWake(key, snap.Status, now) {
+		return
+	}
+	target := strings.TrimSpace(snap.ParentLineage)
+	if target == "" || strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	state := strings.ToLower(strings.TrimSpace(snap.Status))
+	body := fmt.Sprintf("peer %s (%s) is %s", snap.Name, key, state)
+	if _, err := mail.Append(s.stateDir, target, mail.Message{
+		From: "station",
+		To:   target,
+		Kind: systemNoticeKind,
+		Body: body,
+	}); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "station: wake notice for %s to %s failed: %v\n", key, target, err)
+	}
+}
+
 // FlushPending attempts to deliver undelivered, unacked queued messages to
-// live peers whose status is not "working", applying ShouldRingKind triage
+// live peers whose status permits delivery, applying ShouldRingKind triage
 // and ReRingDelay escalating re-ring scheduling for unacked messages.
 func (s *Server) FlushPending(ctx context.Context) error {
 	s.mu.Lock()
@@ -1760,7 +1885,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 	}
 	now := s.nowFunc().UTC()
 	for _, p := range peers {
-		if p.Address == "" || strings.EqualFold(p.Status, "working") {
+		if p.Address == "" || !canDeliverStatus(p.Status) {
 			continue
 		}
 		lineageKey := PeerLineageKey(p)
@@ -1921,7 +2046,11 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 	st.NextEligibleAt = nil
 	st.BackoffStep = 0
 	s.respawnStates[key] = st
-	s.saveRespawnStatesLocked()
+	if err := s.saveRespawnStatesLocked(); err != nil {
+		s.budgetMu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	s.budgetMu.Unlock()
 
 	cycleTriggered := false
@@ -1969,7 +2098,11 @@ func (s *Server) handleRespawnReadyClose(w http.ResponseWriter, r *http.Request)
 	st := s.respawnStates[key]
 	st.ReadyToClose = true
 	s.respawnStates[key] = st
-	s.saveRespawnStatesLocked()
+	if err := s.saveRespawnStatesLocked(); err != nil {
+		s.budgetMu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	s.budgetMu.Unlock()
 
 	writeJSON(w, http.StatusOK, ReadyCloseResponse{
@@ -1998,7 +2131,11 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 		st.BusyReason = ""
 		st.ReadyToClose = false
 		s.respawnStates[key] = st
-		s.saveRespawnStatesLocked()
+		if err := s.saveRespawnStatesLocked(); err != nil {
+			s.budgetMu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
 		s.budgetMu.Unlock()
 		writeJSON(w, http.StatusOK, BusyResponse{OK: true, Key: key})
 		return
@@ -2027,7 +2164,11 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 	st.ReadyFlag = false
 	st.ReadyToClose = false
 	s.respawnStates[key] = st
-	s.saveRespawnStatesLocked()
+	if err := s.saveRespawnStatesLocked(); err != nil {
+		s.budgetMu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	s.budgetMu.Unlock()
 
 	writeJSON(w, http.StatusOK, BusyResponse{

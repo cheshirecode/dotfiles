@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -40,12 +41,13 @@ type stormRecord struct {
 // latch the lineage as stopped until an explicit ClearStorm waiver. Stopped
 // lineages never auto-expire.
 type StormGuard struct {
-	mu     sync.Mutex
-	window time.Duration
-	limit  int
-	now    func() time.Time
-	path   string
-	states map[string]*stormRecord
+	mu      sync.Mutex
+	window  time.Duration
+	limit   int
+	now     func() time.Time
+	path    string
+	states  map[string]*stormRecord
+	lastErr error
 }
 
 // NewStormGuard constructs a StormGuard, loading persisted state from
@@ -68,15 +70,35 @@ func NewStormGuard(opts StormGuardOptions) *StormGuard {
 		path:   opts.StatePath,
 		states: map[string]*stormRecord{},
 	}
-	g.load()
+	g.mu.Lock()
+	_ = g.withFileLockLocked(syscall.LOCK_SH, false, func() error {
+		return g.loadLocked()
+	})
+	g.mu.Unlock()
 	return g
 }
 
+// Err returns the most recent storm state load or save error, if any.
+func (g *StormGuard) Err() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lastErr
+}
+
 // Allow reports whether a respawn may proceed for lineage. A storm-stopped
-// lineage is refused until ClearStorm waives it.
+// lineage is refused until ClearStorm waives it. When backed by StatePath,
+// Allow reloads from disk under a cross-process flock so external waivers
+// (such as `fleet cycle --clear`) are immediately visible, and fails closed
+// (returns false) if storm.json is corrupt or unreadable.
 func (g *StormGuard) Allow(lineage string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.path != "" {
+		if err := g.withFileLockLocked(syscall.LOCK_SH, false, g.loadLocked); err != nil {
+			g.setErrLocked(err)
+			return false
+		}
+	}
 	rec := g.states[lineage]
 	return rec == nil || !rec.Stopped
 }
@@ -91,6 +113,11 @@ func (g *StormGuard) Stopped(lineage string) bool {
 func (g *StormGuard) StoppedLineages() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.path != "" {
+		if err := g.withFileLockLocked(syscall.LOCK_SH, false, g.loadLocked); err != nil {
+			g.setErrLocked(err)
+		}
+	}
 	return sortedStoppedLineages(g.states)
 }
 
@@ -99,7 +126,12 @@ func (g *StormGuard) StoppedLineages() []string {
 // JSON decode failures are returned so callers (such as fleet doctor) can
 // report unknown instead of ok (0).
 func LoadStoppedLineages(path string) ([]string, error) {
-	loaded, err := readStormState(path)
+	var loaded map[string]*stormRecord
+	err := withPathLock(path, syscall.LOCK_SH, false, func() error {
+		var rerr error
+		loaded, rerr = readStormState(path)
+		return rerr
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -119,41 +151,83 @@ func sortedStoppedLineages(states map[string]*stormRecord) []string {
 
 // Record logs one respawn attempt for lineage at time at (zero means the
 // guard's clock). Once DefaultStormLimit attempts fall inside the sliding
-// window the lineage is latched as storm-stopped.
+// window the lineage is latched as storm-stopped. When backed by StatePath,
+// the read-modify-write runs under a cross-process exclusive flock and refuses
+// to overwrite a corrupt state file.
 func (g *StormGuard) Record(lineage string, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if at.IsZero() {
 		at = g.now()
 	}
-	rec := g.states[lineage]
-	if rec == nil {
-		rec = &stormRecord{}
-		g.states[lineage] = rec
+	update := func() error {
+		if g.path != "" {
+			if err := g.loadLocked(); err != nil {
+				return err
+			}
+		}
+		rec := g.states[lineage]
+		if rec == nil {
+			rec = &stormRecord{}
+			g.states[lineage] = rec
+		}
+		rec.Events = append(rec.Events, at)
+		g.prune(rec, at)
+		if len(rec.Events) >= g.limit {
+			rec.Stopped = true
+		}
+		if g.path != "" {
+			return g.saveLocked()
+		}
+		return nil
 	}
-	rec.Events = append(rec.Events, at)
-	g.prune(rec, at)
-	if len(rec.Events) >= g.limit {
-		rec.Stopped = true
+	var err error
+	if g.path != "" {
+		err = g.withFileLockLocked(syscall.LOCK_EX, true, update)
+	} else {
+		err = update()
 	}
-	g.save()
+	if err != nil {
+		g.setErrLocked(err)
+	}
 }
 
 // ClearStorm resets lineage with an explicit waiver: events are dropped, the
-// stop latch is released, and the waiver timestamp is recorded.
+// stop latch is released, and the waiver timestamp is recorded. When backed by
+// StatePath, the read-modify-write runs under a cross-process exclusive flock
+// and refuses to overwrite a corrupt state file.
 func (g *StormGuard) ClearStorm(lineage string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	rec := g.states[lineage]
-	if rec == nil {
-		rec = &stormRecord{}
-		g.states[lineage] = rec
+	update := func() error {
+		if g.path != "" {
+			if err := g.loadLocked(); err != nil {
+				return err
+			}
+		}
+		rec := g.states[lineage]
+		if rec == nil {
+			rec = &stormRecord{}
+			g.states[lineage] = rec
+		}
+		rec.Events = nil
+		rec.Stopped = false
+		rec.WaivedAt = &now
+		if g.path != "" {
+			return g.saveLocked()
+		}
+		return nil
 	}
-	rec.Events = nil
-	rec.Stopped = false
-	rec.WaivedAt = &now
-	g.save()
+	var err error
+	if g.path != "" {
+		err = g.withFileLockLocked(syscall.LOCK_EX, true, update)
+	} else {
+		err = update()
+	}
+	if err != nil {
+		g.setErrLocked(err)
+	}
 }
 
 // prune drops events older than the sliding window (the stop latch itself is
@@ -168,14 +242,71 @@ func (g *StormGuard) prune(rec *stormRecord, now time.Time) {
 	rec.Events = kept
 }
 
-func (g *StormGuard) load() {
-	if g.path == "" {
+func (g *StormGuard) setErrLocked(err error) {
+	if err == nil {
+		g.lastErr = nil
 		return
 	}
+	if g.lastErr == nil || g.lastErr.Error() != err.Error() {
+		_, _ = fmt.Fprintf(os.Stderr, "station: storm guard (%s): %v\n", g.path, err)
+	}
+	g.lastErr = err
+}
+
+func (g *StormGuard) withFileLockLocked(how int, createDir bool, fn func() error) error {
+	if g.path == "" {
+		return fn()
+	}
+	return withPathLock(g.path, how, createDir, fn)
+}
+
+func withPathLock(path string, how int, createDir bool, fn func() error) error {
+	if path == "" {
+		return fn()
+	}
+	if createDir {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("station: create storm state dir: %w", err)
+		}
+	}
+	lockPath := path + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		if !createDir && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT)) {
+			// Parent directory does not exist yet: nothing persisted to lock.
+			return fn()
+		}
+		if !createDir && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EROFS)) {
+			// Read-only directory: still attempt the atomic read so corrupt
+			// or stopped state is reported rather than masked by lock error.
+			return fn()
+		}
+		return fmt.Errorf("station: open storm lock %s: %w", lockPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		return fmt.Errorf("station: flock storm %s: %w", lockPath, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+func (g *StormGuard) loadLocked() error {
+	if g.path == "" {
+		return nil
+	}
 	loaded, err := readStormState(g.path)
-	if err == nil && loaded != nil {
+	if err != nil {
+		g.setErrLocked(err)
+		return err
+	}
+	if loaded == nil {
+		g.states = map[string]*stormRecord{}
+	} else {
 		g.states = loaded
 	}
+	g.lastErr = nil
+	return nil
 }
 
 func readStormState(path string) (map[string]*stormRecord, error) {
@@ -193,36 +324,46 @@ func readStormState(path string) (map[string]*stormRecord, error) {
 	return loaded, nil
 }
 
-func (g *StormGuard) save() {
+func (g *StormGuard) saveLocked() error {
 	if g.path == "" {
-		return
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(g.path), 0o755); err != nil {
-		return
+		return fmt.Errorf("station: create storm dir: %w", err)
 	}
 	payload, err := json.MarshalIndent(g.states, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("station: marshal storm state: %w", err)
 	}
 	payload = append(payload, '\n')
 	tmp, err := os.CreateTemp(filepath.Dir(g.path), "storm.*.tmp")
 	if err != nil {
-		return
+		return fmt.Errorf("station: temp storm state: %w", err)
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(payload); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
-		return
+		return fmt.Errorf("station: write storm state: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("station: sync storm state: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return
+		return fmt.Errorf("station: close storm state: %w", err)
 	}
-	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("station: chmod storm state: %w", err)
+	}
 	if err := os.Rename(tmpPath, g.path); err != nil {
 		_ = os.Remove(tmpPath)
+		return fmt.Errorf("station: rename storm state: %w", err)
 	}
+	return nil
 }
 
 // ReRingSchedule is the escalating re-ring delay schedule for unacked mail:
