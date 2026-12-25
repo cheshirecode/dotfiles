@@ -23,6 +23,25 @@ setopt EXTENDED_HISTORY        # Save timestamp and duration
 setopt AUTO_CD                 # cd by just typing directory name
 setopt INTERACTIVE_COMMENTS    # Allow comments in interactive shells
 
+# zsplit STRING: split STRING into words and expose them as the array $reply.
+# Needed because zsh does NOT word-split unquoted parameter expansions by
+# default: `set -- $pair` passes a two-element string like "id name" through
+# as ONE argument (this bit a live gws call — fileId and name arrived
+# concatenated and the call 404'd). Use instead:
+#   zsplit "$pair"; cmd "${reply[@]}"
+# ${(z)…} chosen over `read -rA`: it reuses zsh's own word parser, with no
+# stdin round-trip and no IFS/backslash reinterpretation surprises.
+# Scope: simple space-separated strings. It is NOT a general shell-word
+# tokenizer claim — quoted or exotic input keeps zsh parser quirks.
+# Deliberately NOT `setopt SH_WORD_SPLIT` (or `shwordsplit`): the zsh default
+# is intentional and a global flip changes the behavior of every script
+# relying on no-split.
+# Guard fixture: tests/zsh/test_zsh_word_split.sh
+zsplit() {
+  emulate -L zsh
+  reply=( ${(z)1} )
+}
+
 # Enable command completion
 autoload -Uz compinit
 compinit
