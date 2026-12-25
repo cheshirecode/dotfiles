@@ -238,11 +238,11 @@ func printUsage(w io.Writer) {
   cycle NAME [opts]              Stateless respawn preserving lineage/worktree/gen
   stop NAME                      Interrupt a session's current turn
   close [--cascade] NAME         Kill and remove a session (refuses die_with_parent children)
-  report [progress|blocked|done|failed] MSG...
+  report [progress|blocked|done|failed] MSG... | --file PATH|-
                                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
-  station serve|start|stop|status [--json]
+  station serve|start|stop|reload|status [--json]
                                  Manage the dumb Unix-socket mail & discovery daemon
   mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
                                  Send durable async mail to a lineage/name/address
@@ -3313,33 +3313,103 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdReport(ctx context.Context, args []string, deps Deps) int {
-	if len(args) < 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG...")
+	const usage = "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG... | --file PATH|-"
+	filePath := ""
+	fileSet := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "--file":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
+				return 2
+			}
+			if fileSet {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file may only be specified once")
+				return 2
+			}
+			filePath, fileSet, i = v, true, next
+		case strings.HasPrefix(arg, "--file="):
+			if fileSet {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file may only be specified once")
+				return 2
+			}
+			filePath = strings.TrimPrefix(arg, "--file=")
+			fileSet = true
+		case arg == "-h" || arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet report [progress|blocked|done|failed] MSG... | --file PATH|-")
+			return 0
+		default:
+			pos = append(pos, arg)
+		}
+	}
+
+	if fileSet && len(pos) > 0 {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file and positional message arguments cannot be combined")
 		return 2
 	}
+	if !fileSet && len(pos) == 0 {
+		_, _ = fmt.Fprintln(deps.Stderr, usage)
+		return 2
+	}
+
 	msgKind := "status"
-	msgBody := strings.Join(args, " ")
-	if len(args) >= 2 {
-		switch args[0] {
-		case "progress", "blocked", "done", "failed":
-			verb := args[0]
-			text := strings.TrimSpace(strings.Join(args[1:], " "))
-			if text == "" {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG...")
+	var msgBody string
+	if fileSet {
+		if strings.TrimSpace(filePath) == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file requires a path or '-' for stdin")
+			return 2
+		}
+		var raw []byte
+		var err error
+		if filePath == "-" {
+			raw, err = io.ReadAll(io.LimitReader(deps.Stdin, 1<<20))
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: read stdin: %v\n", err)
+				return 1
+			}
+		} else {
+			raw, err = os.ReadFile(filePath)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: read %s: %v\n", filePath, err)
 				return 2
 			}
-			if n := utf8.RuneCountInString(text); n > 300 {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
-				return 2
-			}
-			msgBody = fmt.Sprintf("[%s] %s", verb, text)
-			switch verb {
-			case "done":
-				msgKind = "done"
-			case "blocked":
-				msgKind = "ask"
-			default:
-				msgKind = "status"
+		}
+		msgBody = strings.TrimRight(string(raw), "\r\n")
+		if strings.TrimSpace(msgBody) == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: message from --file is empty")
+			return 2
+		}
+	} else {
+		msgBody = strings.Join(pos, " ")
+		if len(pos) >= 2 {
+			switch pos[0] {
+			case "progress", "blocked", "done", "failed":
+				verb := pos[0]
+				text := strings.TrimSpace(strings.Join(pos[1:], " "))
+				if text == "" {
+					_, _ = fmt.Fprintln(deps.Stderr, usage)
+					return 2
+				}
+				if n := utf8.RuneCountInString(text); n > 300 {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
+					return 2
+				}
+				msgBody = fmt.Sprintf("[%s] %s", verb, text)
+				switch verb {
+				case "done":
+					msgKind = "done"
+				case "blocked":
+					msgKind = "ask"
+				default:
+					msgKind = "status"
+				}
 			}
 		}
 	}
@@ -3728,9 +3798,83 @@ func isStationPID(ctx context.Context, sockPath string, pid int) bool {
 	return false
 }
 
+func resolveStationExecutable(deps Deps) (string, error) {
+	if path, err := deps.LookPath("fleet"); err == nil && strings.TrimSpace(path) != "" {
+		return path, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(exe, " (deleted)") {
+		return "", fmt.Errorf("fleet not found on PATH and current executable %q was deleted", exe)
+	}
+	return exe, nil
+}
+
+func stationStopDaemon(ctx context.Context, sub, sockPath, pidPath string, deps Deps) bool {
+	_, pidStatErr := os.Stat(pidPath)
+	_, sockStatErr := os.Stat(sockPath)
+	if errors.Is(pidStatErr, os.ErrNotExist) && errors.Is(sockStatErr, os.ErrNotExist) {
+		return true
+	}
+	data, err := os.ReadFile(pidPath)
+	if err == nil {
+		if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pid > 0 {
+			if isStationPID(ctx, sockPath, pid) {
+				if proc, findErr := os.FindProcess(pid); findErr == nil {
+					_ = proc.Signal(syscall.SIGTERM)
+					deadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(deadline) {
+						if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
+							break
+						}
+						deps.Sleep(50 * time.Millisecond)
+					}
+				}
+			} else if pidAlive(pid) {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station %s: pid %d does not appear to be a station process; skipping signal\n", sub, pid)
+			}
+		}
+	}
+	_ = os.Remove(sockPath)
+	_ = os.Remove(pidPath)
+	return false
+}
+
+func stationStartDaemon(ctx context.Context, sub, exe, sockPath, pidPath string, deps Deps) (station.HealthResponse, int, error) {
+	if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
+		return station.HealthResponse{}, 0, fmt.Errorf("create runtime dir: %w", err)
+	}
+	cmd := exec.Command(exe, "station", "serve")
+	cmd.Env = envWithoutKey(os.Environ(), "HC_TERMINAL_ID")
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return station.HealthResponse{}, 0, fmt.Errorf("spawn daemon: %w", err)
+	}
+	pid := cmd.Process.Pid
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		return station.HealthResponse{}, pid, fmt.Errorf("write pid file: %w", err)
+	}
+	_ = cmd.Process.Release()
+
+	client := station.NewClient(sockPath)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			return h, pid, nil
+		}
+		deps.Sleep(100 * time.Millisecond)
+	}
+	return station.HealthResponse{}, pid, fmt.Errorf("daemon pid %d did not become healthy within 3s (%s)", pid, sockPath)
+}
+
 func cmdStation(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|status [--json]")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|reload|status [--json]")
 		return 2
 	}
 	sub := args[0]
@@ -3799,46 +3943,21 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: locate executable: %v\n", err)
 			return 1
 		}
-		if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: create runtime dir: %v\n", err)
+		h, _, err := stationStartDaemon(ctx, "start", exe, sockPath, pidPath, deps)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: %v\n", err)
 			return 1
 		}
-		cmd := exec.Command(exe, "station", "serve")
-		cmd.Env = envWithoutKey(os.Environ(), "HC_TERMINAL_ID")
-		cmd.Stdin = nil
-		cmd.Stdout = nil
-		cmd.Stderr = nil
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := cmd.Start(); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: spawn daemon: %v\n", err)
-			return 1
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(h)
+		} else {
+			_, _ = fmt.Fprintf(deps.Stdout, "station started (pid %d, socket %s)\n", h.PID, h.Socket)
 		}
-		pid := cmd.Process.Pid
-		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: write pid file: %v\n", err)
-			return 1
-		}
-		_ = cmd.Process.Release()
-
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if h, err := client.Health(ctx); err == nil && h.OK {
-				if jsonOut {
-					_ = json.NewEncoder(deps.Stdout).Encode(h)
-				} else {
-					_, _ = fmt.Fprintf(deps.Stdout, "station started (pid %d, socket %s)\n", h.PID, h.Socket)
-				}
-				return 0
-			}
-			deps.Sleep(100 * time.Millisecond)
-		}
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: daemon pid %d did not become healthy within 3s (%s)\n", pid, sockPath)
-		return 1
+		return 0
 
 	case "stop":
-		_, pidStatErr := os.Stat(pidPath)
-		_, sockStatErr := os.Stat(sockPath)
-		if errors.Is(pidStatErr, os.ErrNotExist) && errors.Is(sockStatErr, os.ErrNotExist) {
+		alreadyStopped := stationStopDaemon(ctx, "stop", sockPath, pidPath, deps)
+		if alreadyStopped {
 			if jsonOut {
 				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true, "already_stopped": true})
 			} else {
@@ -3846,31 +3965,29 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			}
 			return 0
 		}
-		data, err := os.ReadFile(pidPath)
-		if err == nil {
-			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pid > 0 {
-				if isStationPID(ctx, sockPath, pid) {
-					if proc, findErr := os.FindProcess(pid); findErr == nil {
-						_ = proc.Signal(syscall.SIGTERM)
-						deadline := time.Now().Add(2 * time.Second)
-						for time.Now().Before(deadline) {
-							if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
-								break
-							}
-							deps.Sleep(50 * time.Millisecond)
-						}
-					}
-				} else if pidAlive(pid) {
-					_, _ = fmt.Fprintf(deps.Stderr, "fleet: station stop: pid %d does not appear to be a station process; skipping signal\n", pid)
-				}
-			}
-		}
-		_ = os.Remove(sockPath)
-		_ = os.Remove(pidPath)
 		if jsonOut {
 			_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true})
 		} else {
 			_, _ = fmt.Fprintln(deps.Stdout, "station stopped")
+		}
+		return 0
+
+	case "reload":
+		exe, err := resolveStationExecutable(deps)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: locate executable: %v\n", err)
+			return 1
+		}
+		_ = stationStopDaemon(ctx, "reload", sockPath, pidPath, deps)
+		h, _, err := stationStartDaemon(ctx, "reload", exe, sockPath, pidPath, deps)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+			return 1
+		}
+		if jsonOut {
+			_ = json.NewEncoder(deps.Stdout).Encode(h)
+		} else {
+			_, _ = fmt.Fprintf(deps.Stdout, "station reloaded (pid %d, socket %s)\n", h.PID, h.Socket)
 		}
 		return 0
 
@@ -3897,7 +4014,7 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station: unknown subcommand %q (expected serve|start|stop|status)\n", sub)
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station: unknown subcommand %q (expected serve|start|stop|reload|status)\n", sub)
 		return 2
 	}
 }
@@ -4636,6 +4753,10 @@ func cmdReadyToCycle(ctx context.Context, args []string, deps Deps) int {
 		Force:   force,
 	})
 	if err != nil {
+		if errors.Is(err, station.ErrBadRequest) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+			return 2
+		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
 		return 1
 	}
@@ -4769,6 +4890,10 @@ func cmdBusy(ctx context.Context, args []string, deps Deps) int {
 		Clear:   clear,
 	})
 	if err != nil {
+		if errors.Is(err, station.ErrBadRequest) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: %v\n", err)
+			return 2
+		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: busy: %v\n", err)
 		return 1
 	}

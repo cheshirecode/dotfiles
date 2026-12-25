@@ -82,6 +82,11 @@ func Evaluate(ctx context.Context, in Input, env PolicyEnv) Decision {
 		return evaluateEdit(in.Args)
 	case kindShell:
 		return evaluateShell(in.Args)
+	case kindWeb:
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   fmt.Sprintf("fleet-orchestrator guard: direct web-research tool %q is blocked. %s", in.Tool, delegationHint()),
+		}
 	case kindUnknownTool:
 		return Decision{Decision: DecisionDeny, Reason: unparseablePayloadReason}
 	default:
@@ -102,6 +107,7 @@ type toolKind int
 const (
 	kindEdit toolKind = iota
 	kindShell
+	kindWeb
 	kindOther
 	kindUnknownTool
 )
@@ -126,6 +132,15 @@ var shellTools = map[string]bool{
 	"run_shell_command": true,
 }
 
+var webTools = map[string]bool{
+	"search_web":       true,
+	"websearch":        true,
+	"webfetch":         true,
+	"read_url_content": true,
+	"web_search":       true,
+	"web_fetch":        true,
+}
+
 func classifyTool(tool string) toolKind {
 	name := strings.ToLower(strings.TrimSpace(tool))
 	if name == "" {
@@ -136,6 +151,8 @@ func classifyTool(tool string) toolKind {
 		return kindEdit
 	case shellTools[name]:
 		return kindShell
+	case webTools[name]:
+		return kindWeb
 	default:
 		return kindOther
 	}

@@ -1024,3 +1024,68 @@ func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluate_OrchestratorWebResearchTools(t *testing.T) {
+	t.Parallel()
+	orchEnv := map[string]string{EnvLane: LaneOrchestrator}
+	bypassEnv := map[string]string{EnvLane: LaneOrchestrator, EnvAllowDirect: "1"}
+	workerEnv := map[string]string{EnvLane: "fleet-coder"}
+
+	tools := []string{
+		"search_web",
+		"WebSearch",
+		"WebFetch",
+		"read_url_content",
+		"web_search",
+		"web_fetch",
+	}
+
+	for _, tool := range tools {
+		t.Run("deny_"+tool, func(t *testing.T) {
+			t.Parallel()
+			d := evalWith(t, Input{Tool: tool, Args: map[string]any{"query": "test"}}, orchEnv, nil)
+			if d.Decision != DecisionDeny {
+				t.Fatalf("tool %q in orchestrator: decision = %+v, want deny", tool, d)
+			}
+			for _, want := range []string{"web-research", "fleet new", "fleet send", "FLEET_ALLOW_DIRECT=1"} {
+				if !strings.Contains(d.Reason, want) {
+					t.Fatalf("tool %q deny reason %q missing %q", tool, d.Reason, want)
+				}
+			}
+		})
+
+		t.Run("bypass_"+tool, func(t *testing.T) {
+			t.Parallel()
+			d := evalWith(t, Input{Tool: tool, Args: map[string]any{"query": "test"}}, bypassEnv, nil)
+			if d.Decision != DecisionAllow {
+				t.Fatalf("tool %q with FLEET_ALLOW_DIRECT=1: decision = %+v, want allow", tool, d)
+			}
+		})
+
+		t.Run("worker_allow_"+tool, func(t *testing.T) {
+			t.Parallel()
+			d := evalWith(t, Input{Tool: tool, Args: map[string]any{"query": "test"}}, workerEnv, nil)
+			if d.Decision != DecisionAllow {
+				t.Fatalf("tool %q in worker lane: decision = %+v, want allow", tool, d)
+			}
+		})
+	}
+
+	t.Run("case_and_whitespace_normalized", func(t *testing.T) {
+		t.Parallel()
+		for _, tool := range []string{"SEARCH_WEB", "  WebFetch  ", "READ_URL_CONTENT"} {
+			if d := evalWith(t, Input{Tool: tool, Args: map[string]any{}}, orchEnv, nil); d.Decision != DecisionDeny {
+				t.Fatalf("tool %q: decision = %+v, want deny", tool, d)
+			}
+		}
+	})
+
+	t.Run("fleet_run_and_station_remain_blocked", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{"fleet run -- echo hi", "fleet station reload", "fleet station serve"} {
+			if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, orchEnv, nil); d.Decision != DecisionDeny {
+				t.Fatalf("command %q: decision = %+v, want deny", cmd, d)
+			}
+		}
+	})
+}
