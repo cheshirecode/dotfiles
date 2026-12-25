@@ -10,6 +10,8 @@ Status: Proposed.
 
 **Boundary with [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) (Proposed):** ADR-0016 owns hardened respawn cutover, process guards, storm limits, and startup-size pre-checks. This ADR owns only deterministic harness/model/lane routing prior to launch and does not duplicate or alter respawn eligibility, hold, or cutover policy.
 
+**Boundary with `skills/which-model`:** `skills/which-model` stays a pure model-catalog and advisory skill (no `--route`, no classifier adapter, no automated routing logic). Deterministic routing belongs exclusively to `fleet` (`packages/fleet/internal/router` and `fleet route`).
+
 In practice, two gaps remain when spawning or advising workers across lanes:
 
 1. **No unified zero-LLM routing API.** Operators and coordinators have no single `fleet route` command or `internal/router` package to inspect which harness, model tier, backend, and reason a given lane/task resolves to before spawning.
@@ -17,7 +19,7 @@ In practice, two gaps remain when spawning or advising workers across lanes:
 
 ## Decision
 
-Amend [ADR-0002](0002-model-and-harness-agnostic-launcher.md) by introducing a fast, zero-LLM routing layer exposed as `packages/fleet/internal/router` and `fleet route`, backed by deterministic rules by default and an optional local `jev` classifier.
+Amend [ADR-0002](0002-model-and-harness-agnostic-launcher.md) by introducing a fast, zero-LLM routing layer exposed as `packages/fleet/internal/router` and `fleet route`, backed by deterministic rules by default and an optional self-hosted local HTTP classifier (`backend: "local"`). Deterministic routing belongs exclusively to `fleet` (`packages/fleet/internal/router` and `fleet route`); `skills/which-model` remains a pure model-catalog and advisory skill with no `--route`, classifier adapter, or automated routing logic.
 
 **Unchanged [ADR-0002](0002-model-and-harness-agnostic-launcher.md) invariants:**
 
@@ -34,7 +36,7 @@ Resolution is strictly deterministic from highest to lowest precedence:
 2. **`hc` terminal labels** on `$HC_TERMINAL_ID` (`fleet.harness`, `fleet.model`, `fleet.lane`; atomic per [ADR-0001](0001-herdr-core-transport-and-stateless-labels.md))
 3. **Config file** (`LANE_<UPPER_SHORT_LANE>_HARNESS`/`_MODEL`, `DEFAULT_HARNESS`/`_MODEL`)
 4. **Environment variables** (`HERDR_HARNESS`, `HERDR_MODEL`)
-5. **`internal/router`** (`rules` default, optional `jev` via `FLEET_ROUTER_JEV_URL`) for `--lane` / `--task`
+5. **`internal/router`** (`rules` default, optional `local` via `FLEET_ROUTER_LOCAL_URL`) for `--lane` / `--task`
 6. **`HARNESS_ORDER` / `HERDR_HARNESS_ORDER` `PATH` fallback** (default order per [ADR-0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md): `opencode`, `agy`, `claude`, `codex`, `gemini`)
 
 This preserves [ADR-0002](0002-model-and-harness-agnostic-launcher.md)'s strict flags, labels, config, and env ordering verbatim and inserts `internal/router` between environment overrides and the `PATH` fallback.
@@ -60,13 +62,14 @@ Cross-harness `opencode` for `reviewer` is strictly opt-in (via explicit flag, t
    - Pure Go, zero external dependencies, target latency under `1 ms`.
    - Scores lane name, optional `--task` text (keyword/shape rules), and available executables on `PATH`.
    - Always available offline and serves as the guaranteed fallback.
-2. **Optional local `jev` classifier (`feder-cr/jev` `jevos`):**
-   - CPU System-One multiple-choice probability classifier queried over HTTP at `FLEET_ROUTER_JEV_URL` (e.g., loopback endpoint).
-   - Strict **`200 ms` request timeout** with no retries.
+2. **Optional self-hosted local HTTP classifier (`local`):**
+   - Vendor-neutral self-hosted local software queried over HTTP at `FLEET_ROUTER_LOCAL_URL`, restricted to loopback (`127.0.0.1` / `localhost` / `::1`) by default — zero API keys, zero cloud calls.
+   - Supported examples include jev-like (`jevos`), Ollama, Laya, or any small local classifier daemon implementing the loopback JSON contract.
+   - Strict **`200 ms` request timeout** with zero retries.
    - **Fail-safe fallback to rules:** any connection error, timeout, non-2xx status, malformed JSON, or low-confidence response falls back immediately to the deterministic rules scorer and records `fallback: true` and the reason in the result.
-   - Never invoked when `FLEET_ROUTER_JEV_URL` is unset.
+   - Never invoked when `FLEET_ROUTER_LOCAL_URL` is unset.
 
-**Relation to `ROUTER_CMD` deferred in [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md):** ADR-0008 deferred an arbitrary external subprocess router (`ROUTER_CMD`, e.g., Ollama/Laya/OpenJev) until Phase 3 `fleet relay` hits unstructured prose that deterministic rules misroute. `FLEET_ROUTER_JEV_URL` does **not** activate or replace `ROUTER_CMD`; it configures only an optional loopback HTTP probe to a local `jev` classifier with a strict `200 ms` timeout and fail-safe fallback to built-in `rules`. `ROUTER_CMD` remains deferred.
+**Relation to `ROUTER_CMD` deferred in [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md):** ADR-0008 deferred an arbitrary external subprocess router (`ROUTER_CMD`, e.g., Ollama/Laya/OpenJev) until Phase 3 `fleet relay` hits unstructured prose that deterministic rules misroute. `FLEET_ROUTER_LOCAL_URL` does **not** activate or replace `ROUTER_CMD`; it configures only an optional loopback HTTP probe to a self-hosted local classifier daemon with zero API keys, zero cloud calls, a strict `200 ms` timeout, zero retries, and fail-safe fallback to built-in `rules`. `ROUTER_CMD` remains deferred.
 
 ### 4. CLI, JSON, and `fleet doctor` contracts
 
@@ -94,23 +97,23 @@ Optional override flags (`--harness`, `--model`) participate at precedence level
 ```
 
 - `source`: one of `flag`, `label`, `config`, `env`, `router`, `fallback`.
-- `backend`: `rules` or `jev`.
-- `fallback`: `true` if `jev` was configured and failed over to `rules`, otherwise `false`.
+- `backend`: `rules` or `local`.
+- `fallback`: `true` if `local` was configured and failed over to `rules`, otherwise `false`.
 - Exit codes: `0` resolved, `2` invalid arguments (e.g., missing or unknown `--lane`), `1` unexpected runtime error.
 
 **`fleet doctor` router status row:**
 
 `fleet doctor` reports a single `router` row distinguishing three states (never conflating absent with ok):
 
-- `ok`: `jev` is configured at `FLEET_ROUTER_JEV_URL` and responds within `200 ms` (built-in `rules` also available as fallback).
-- `absent`: `FLEET_ROUTER_JEV_URL` is unset; built-in `rules` backend is in use (reported distinctly so operators know `jev` is not configured).
-- `broken`: `FLEET_ROUTER_JEV_URL` is set but unreachable, times out past `200 ms`, or returns an invalid payload; `fleet route` falls back to `rules` until repaired.
+- `ok`: a self-hosted local classifier is configured at `FLEET_ROUTER_LOCAL_URL` and responds within `200 ms` (built-in `rules` also available as fallback).
+- `absent`: `FLEET_ROUTER_LOCAL_URL` is unset; built-in `rules` backend is in use (reported distinctly so operators know no local classifier is configured).
+- `broken`: `FLEET_ROUTER_LOCAL_URL` is set but unreachable, times out past `200 ms`, or returns an invalid payload; `fleet route` falls back to `rules` until repaired.
 
 ## Alternatives and consequences
 
 - **Call an LLM for every routing decision:** Rejected. Violates [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md); adds hundreds of milliseconds to seconds of latency and burns tokens before the worker starts.
 - **Hardcode model names in lane templates:** Rejected. Repeats the `oc-herdr` drift removed in [ADR-0002](0002-model-and-harness-agnostic-launcher.md).
-- **Require `jev` as a mandatory daemon:** Rejected. Adds an operational dependency and failure mode; keeping it optional behind `FLEET_ROUTER_JEV_URL` with a strict `200 ms` timeout preserves zero-dep reliability.
+- **Require a local classifier daemon (or cloud API key):** Rejected. Adds an operational dependency, credential requirement, and failure mode; keeping the self-hosted `local` backend optional behind loopback-only `FLEET_ROUTER_LOCAL_URL` with zero API keys, zero cloud calls, and a strict `200 ms` timeout preserves zero-dep reliability.
 - **Consequence:** `fleet agent-exec` and coordinators can inspect and share one deterministic routing decision via `internal/router` and `fleet route --json`, while operators retain full override control via flags and labels.
 
 ## Evidence / History
