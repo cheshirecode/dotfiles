@@ -353,5 +353,156 @@ class ContextWindowTest(unittest.TestCase):
                 self.assertIsNone(mc.parse_cursor_context_window(value))
 
 
+class CacheResilienceAndTtlTest(unittest.TestCase):
+    """48h TTL, weird-cache auto-recovery, --bust-cache, and strict idempotency."""
+
+    def test_default_ttl_is_48_hours(self) -> None:
+        self.assertEqual(mc.STALE_AFTER_SECONDS, 2 * 24 * 60 * 60)
+
+    def test_48h_ttl_boundary_fresh_at_47h_stale_at_49h(self) -> None:
+        t0 = 1_760_000_000.0
+        with mock.patch.dict(os.environ, {"WHICH_MODEL_OFFLINE": "1"}, clear=True), \
+                mock.patch.object(mc.time, "time", return_value=t0):
+            # Override payload produces a live data_as_of == now (t0)
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as src:
+                json.dump([{"id": "fixture-model", "display_name": "Fixture"}], src)
+                src_path = src.name
+            try:
+                with mock.patch.dict(os.environ, {
+                    "WHICH_MODEL_OFFLINE": "1",
+                    "WHICH_MODEL_CATALOG_SOURCE": src_path,
+                }, clear=True):
+                    catalog = mc.build_catalog("agy", "agy")
+            finally:
+                os.unlink(src_path)
+        with mock.patch.object(mc.time, "time", return_value=t0 + 47 * 3600):
+            self.assertFalse(mc.is_stale(catalog))
+        with mock.patch.object(mc.time, "time", return_value=t0 + 49 * 3600):
+            self.assertTrue(mc.is_stale(catalog))
+
+    def test_ttl_env_override_and_invalid_fallback(self) -> None:
+        with mock.patch.dict(os.environ, {"WHICH_MODEL_CACHE_TTL_HOURS": "12"}, clear=True):
+            self.assertEqual(mc.cache_ttl_seconds(), 12 * 3600)
+        for bad in ("", "0", "-5", "abc", "nan", "inf"):
+            with self.subTest(bad=bad), mock.patch.dict(
+                os.environ, {"WHICH_MODEL_CACHE_TTL_HOURS": bad}, clear=True
+            ):
+                self.assertEqual(mc.cache_ttl_seconds(), 48 * 3600)
+
+    def test_read_catalog_returns_none_for_weird_caches(self) -> None:
+        weird_payloads = [
+            ("truncated_json", "{broken"),
+            ("list_json", "[]"),
+            ("string_json", '"hello"'),
+            ("number_json", "42"),
+            ("wrong_schema", json.dumps({"schema_version": 999, "models": [{"id": "m"}]})),
+            ("missing_models", json.dumps({"schema_version": mc.SCHEMA_VERSION})),
+            ("non_list_models", json.dumps({"schema_version": mc.SCHEMA_VERSION, "models": {}})),
+            ("empty_models", json.dumps({"schema_version": mc.SCHEMA_VERSION, "models": []})),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, raw in weird_payloads:
+                with self.subTest(case=name):
+                    path = pathlib.Path(tmp) / f"{name}.json"
+                    path.write_text(raw, encoding="utf-8")
+                    self.assertIsNone(mc.read_catalog(path))
+
+    def test_cli_auto_heals_corrupt_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as cache:
+            env = {**os.environ, "WHICH_MODEL_CACHE_HOME": cache, "WHICH_MODEL_OFFLINE": "1"}
+            cache_file = pathlib.Path(cache) / "catalog.agy.json"
+            cache_file.write_text("{broken", encoding="utf-8")
+            proc = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--refresh-if-stale"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            healed = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertEqual(healed["schema_version"], mc.SCHEMA_VERSION)
+            self.assertTrue(healed["models"])
+
+    def test_cli_bust_cache_and_idempotency(self) -> None:
+        with tempfile.TemporaryDirectory() as cache:
+            src_a = pathlib.Path(cache) / "source_a.json"
+            src_b = pathlib.Path(cache) / "source_b.json"
+            src_a.write_text(json.dumps([
+                {"id": "model-alpha", "display_name": "Alpha"},
+                {"id": "model-alpha", "display_name": "Alpha Dup"},
+            ]), encoding="utf-8")
+            src_b.write_text(json.dumps([
+                {"id": "model-beta", "display_name": "Beta"},
+            ]), encoding="utf-8")
+            base_env = {
+                **os.environ,
+                "WHICH_MODEL_CACHE_HOME": cache,
+                "WHICH_MODEL_OFFLINE": "1",
+                "WHICH_MODEL_CATALOG_SOURCE": str(src_a),
+            }
+            cache_file = pathlib.Path(cache) / "catalog.agy.json"
+
+            # Initial build
+            first = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--refresh-if-stale"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            stat_before = cache_file.stat()
+
+            # Repeated --refresh-if-stale within 48h must be a zero-write no-op
+            second = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--refresh-if-stale"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            stat_after = cache_file.stat()
+            self.assertEqual(stat_before.st_ino, stat_after.st_ino)
+            self.assertEqual(stat_before.st_mtime_ns, stat_after.st_mtime_ns)
+            self.assertEqual(first.stdout, second.stdout)
+
+            # --bust-cache forces rebuild even when fresh
+            bust_env = {**base_env, "WHICH_MODEL_CATALOG_SOURCE": str(src_b)}
+            busted1 = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--bust-cache"],
+                env=bust_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(busted1.returncode, 0, busted1.stderr)
+            models1 = json.loads(busted1.stdout)["catalog"]["models"]
+            self.assertEqual([m["id"] for m in models1], ["model-beta"])
+
+            # Repeated --bust-cache converges to identical normalized models with zero duplicates
+            busted2 = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--bust-cache"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            busted3 = subprocess.run(
+                [str(SCRIPT), "--env", "agy", "--bust-cache"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(busted2.returncode, 0, busted2.stderr)
+            self.assertEqual(busted3.returncode, 0, busted3.stderr)
+            models2 = json.loads(busted2.stdout)["catalog"]["models"]
+            models3 = json.loads(busted3.stdout)["catalog"]["models"]
+            self.assertEqual(models2, models3)
+            self.assertEqual([m["id"] for m in models2], ["model-alpha"])
+
+
 if __name__ == "__main__":
     unittest.main()

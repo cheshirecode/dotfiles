@@ -106,6 +106,44 @@ class AgyCatalogTest(unittest.TestCase):
         self.assertIn("unrecognized arguments", proc.stderr.lower())
         self.assertIn("--route", proc.stderr)
 
+    def test_agy_dynamic_probe_parses_tab_output_and_active_model(self) -> None:
+        cli_output = (
+            "Fetching available models...\n"
+            "gemini-4-neon-high\tGemini Neon (High)\n"
+            "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n"
+        )
+        cli = subprocess.CompletedProcess([], 0, cli_output, "")
+        with tempfile.TemporaryDirectory() as home:
+            settings_dir = pathlib.Path(home) / ".gemini" / "antigravity-cli"
+            settings_dir.mkdir(parents=True)
+            (settings_dir / "settings.json").write_text(
+                json.dumps({"model": "Gemini Helium (Medium)"}), encoding="utf-8"
+            )
+            with mock.patch.dict(os.environ, {"HOME": home}, clear=True), \
+                    mock.patch.object(mc.subprocess, "run", return_value=cli):
+                catalog = mc.build_catalog("agy", "agy")
+        self.assertEqual(catalog["sources"][0]["kind"], "agy-cli")
+        self.assertEqual(catalog["sources"][0]["active_model"], "Gemini Helium (Medium)")
+        by_id = {m["id"]: m for m in catalog["models"]}
+        self.assertEqual(by_id["gemini-4-neon-high"]["provider"], "google")
+        self.assertEqual(by_id["gemini-4-neon-high"]["subagent_alias"], "pro")
+        self.assertEqual(by_id["claude-opus-5-5-medium"]["provider"], "anthropic")
+        self.assertEqual(by_id["gemini-4-neon-high"]["confidence"], "fresh")
+
+    def test_agy_dynamic_probe_falls_back_to_snapshot_on_failure(self) -> None:
+        import contextlib
+        import io
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(mc.subprocess, "run", side_effect=FileNotFoundError()), \
+                contextlib.redirect_stderr(stderr):
+            catalog = mc.build_catalog("agy", "agy")
+        self.assertEqual(catalog["sources"][0]["kind"], "agy-cli")
+        self.assertIn("not found", catalog["sources"][0]["error"])
+        self.assertEqual(catalog["sources"][-1]["kind"], "agy-reference-snapshot")
+        self.assertEqual({m["display_name"] for m in catalog["models"]}, EXPECTED_AGY_DISPLAY_NAMES)
+        self.assertIn("not found", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

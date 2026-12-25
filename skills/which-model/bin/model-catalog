@@ -7,6 +7,7 @@ import argparse
 import copy
 import html
 import json
+import math
 import os
 import pathlib
 import re
@@ -20,7 +21,8 @@ from datetime import datetime, timezone
 
 
 SCHEMA_VERSION = 1
-STALE_AFTER_SECONDS = 3 * 24 * 60 * 60
+DEFAULT_CACHE_TTL_HOURS = 48
+STALE_AFTER_SECONDS = DEFAULT_CACHE_TTL_HOURS * 60 * 60
 VERY_STALE_AFTER_SECONDS = 5 * 24 * 60 * 60
 ENVS = {"agy", "codex", "cursor", "claude", "opencode", "openrouter", "unknown"}
 PROVIDERS = {"agy", "codex", "cursor", "claude", "opencode", "openrouter"}
@@ -242,6 +244,19 @@ def parse_iso_or_none(value: object) -> float | None:
         return None
 
 
+def cache_ttl_seconds() -> float:
+    raw = os.environ.get("WHICH_MODEL_CACHE_TTL_HOURS", "").strip()
+    if not raw:
+        return float(STALE_AFTER_SECONDS)
+    try:
+        hours = float(raw)
+    except ValueError:
+        return float(STALE_AFTER_SECONDS)
+    if not math.isfinite(hours) or hours <= 0:
+        return float(STALE_AFTER_SECONDS)
+    return hours * 3600.0
+
+
 def cache_root() -> pathlib.Path:
     base = os.environ.get("WHICH_MODEL_CACHE_HOME")
     if base:
@@ -341,11 +356,27 @@ def normalize_task(value: str | None) -> str | None:
 
 def atomic_write_json(path: pathlib.Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.name}.", delete=False) as tmp:
-        json.dump(payload, tmp, indent=2, sort_keys=True)
-        tmp.write("\n")
-        tmp_path = pathlib.Path(tmp.name)
-    tmp_path.replace(path)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+        ) as tmp:
+            tmp_path = pathlib.Path(tmp.name)
+            json.dump(payload, tmp, indent=2, sort_keys=True)
+            tmp.write("\n")
+            tmp.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_json_url(url: str) -> object:
@@ -905,7 +936,7 @@ def from_agy(payload: object, env: str, *, confidence: str = "snapshot") -> list
         record: dict = {
             "id": model_id,
             "display_name": display_name,
-            "provider": "google",
+            "provider": str(item.get("provider") or "google"),
             "availability": availability,
             "lifecycle": "active",
             "input_price_per_mtok": None,
@@ -983,6 +1014,74 @@ def list_command(command: list[str], kind: str) -> tuple[list[str], dict]:
     if proc.returncode != 0:
         return [], {**source, "error": f"discovery exited {proc.returncode}"}
     return proc.stdout.splitlines(), source
+
+
+def read_agy_active_model() -> str | None:
+    settings_path = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    if not settings_path.is_file():
+        return None
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    model = data.get("model")
+    if isinstance(model, str) and model.strip():
+        return model.strip()
+    return None
+
+
+def _agy_provider_for(model_id: str, display_name: str) -> str:
+    lowered = f"{model_id} {display_name}".lower()
+    if "claude" in lowered:
+        return "anthropic"
+    if "gemini" in lowered or "orchestrator" in lowered:
+        return "google"
+    return "agy"
+
+
+def run_agy_models(env: str) -> tuple[list[dict], dict]:
+    command = ["agy", "models"]
+    active_model = read_agy_active_model()
+    if os.environ.get("WHICH_MODEL_OFFLINE") or os.environ.get("WHICH_MODEL_SKIP_AGY_CLI"):
+        meta: dict = {"kind": "agy-cli", "command": " ".join(command), "status": "skipped"}
+        if active_model:
+            meta["active_model"] = active_model
+        return [], meta
+    lines, source = list_command(command, "agy-cli")
+    if active_model:
+        source["active_model"] = active_model
+    if "error" in source:
+        return [], source
+    by_display = {item["display_name"].lower(): item for item in AGY_CATALOG_SNAPSHOT}
+    by_id = {item["id"].lower(): item for item in AGY_CATALOG_SNAPSHOT}
+    records: list[dict] = []
+    for line in lines:
+        if "\t" not in line:
+            continue
+        raw_id, raw_name = line.split("\t", 1)
+        model_id = raw_id.strip()
+        display_name = raw_name.strip() or model_id
+        if not model_id:
+            continue
+        curated = by_display.get(display_name.lower()) or by_id.get(model_id.lower()) or {}
+        record: dict = {
+            "id": model_id,
+            "display_name": display_name,
+            "provider": _agy_provider_for(model_id, display_name),
+        }
+        for key in ("tier", "effort", "subagent_alias", "task_fit"):
+            if curated.get(key):
+                record[key] = curated[key]
+        records.append(record)
+    if not records:
+        return [], {**source, "status": "empty"}
+    models = from_agy(records, env, confidence="fresh")
+    source["data_as_of"] = now_iso()
+    source["subscription_bias"] = "gemini-pro"
+    source["subagent_aliases"] = AGY_SUBAGENT_ALIASES
+    return models, source
 
 
 def run_opencode_models() -> tuple[list[dict], dict]:
@@ -1380,15 +1479,23 @@ def build_catalog(env: str, provider: str) -> dict:
             models = from_models_dev(source_payload, env)
         sources.append({"kind": "override", "value": source_value})
     elif provider == "agy":
-        models = from_agy(AGY_CATALOG_SNAPSHOT, env, confidence="snapshot")
-        data_as_of = AGY_DATA_AS_OF
-        sources.append({
-            "kind": "agy-reference-snapshot",
-            "reference": AGY_REFERENCE,
-            "subscription_bias": "gemini-pro",
-            "subagent_aliases": AGY_SUBAGENT_ALIASES,
-            "data_as_of": AGY_DATA_AS_OF,
-        })
+        if not os.environ.get("WHICH_MODEL_OFFLINE"):
+            models, source = run_agy_models(env)
+            sources.append(source)
+            if source.get("error"):
+                sys.stderr.write(f"model-catalog: {source['error']}; continuing with fallback snapshot\n")
+            if models:
+                data_as_of = source.get("data_as_of")
+        if not models:
+            models = from_agy(AGY_CATALOG_SNAPSHOT, env, confidence="snapshot")
+            data_as_of = AGY_DATA_AS_OF
+            sources.append({
+                "kind": "agy-reference-snapshot",
+                "reference": AGY_REFERENCE,
+                "subscription_bias": "gemini-pro",
+                "subagent_aliases": AGY_SUBAGENT_ALIASES,
+                "data_as_of": AGY_DATA_AS_OF,
+            })
     elif provider == "openrouter":
         if not os.environ.get("WHICH_MODEL_OFFLINE"):
             payload, source = public_catalog(OPENROUTER_MODELS_URL, "openrouter")
@@ -1486,7 +1593,7 @@ def build_catalog(env: str, provider: str) -> dict:
     else:
         data_epoch = parse_iso_or_none(data_as_of) if data_as_of else generated
         stale_after = None if data_epoch is None else (
-            datetime.fromtimestamp(data_epoch + STALE_AFTER_SECONDS, timezone.utc)
+            datetime.fromtimestamp(data_epoch + cache_ttl_seconds(), timezone.utc)
             .replace(microsecond=0)
             .isoformat()
             .replace("+00:00", "Z")
@@ -1513,7 +1620,18 @@ def dedupe_models(models: list[dict]) -> list[dict]:
 def read_catalog(path: pathlib.Path) -> dict | None:
     if not path.is_file():
         return None
-    return json.loads(path.read_text())
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("schema_version") != SCHEMA_VERSION:
+        return None
+    models = data.get("models")
+    if not isinstance(models, list) or not models:
+        return None
+    return data
 
 
 def is_stale(catalog: dict) -> bool:
@@ -1646,7 +1764,7 @@ def main() -> int:
         help="agy, codex, cursor, claude, opencode, openrouter, or auto",
     )
     parser.add_argument("--refresh-if-stale", action="store_true")
-    parser.add_argument("--force-refresh", action="store_true")
+    parser.add_argument("--force-refresh", "--bust-cache", dest="force_refresh", action="store_true")
     parser.add_argument("--task", default=None)
     parser.add_argument("--top", type=int, default=3)
     parser.add_argument("--print-path", action="store_true")

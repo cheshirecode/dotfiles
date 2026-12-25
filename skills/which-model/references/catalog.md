@@ -29,10 +29,11 @@ bin/model-catalog --env opencode --provider openrouter --refresh-if-stale
 
 Refresh rules:
 
-- Missing cache: build before answering.
-- Less than three days old: use silently for routine routing.
-- Three to five days old: use for rough routing; refresh before exact prices or material billing decisions.
+- Missing or corrupt/weird cache (invalid JSON, non-dict, schema mismatch, or empty `models`): rebuild atomically before answering.
+- Less than 48 hours (2 days) old by default: use silently for routine routing (zero-write no-op). Override with `WHICH_MODEL_CACHE_TTL_HOURS` (positive number; invalid values fall back to 48).
+- Two to five days old: use for rough routing; refresh before exact prices or material billing decisions.
 - More than five days old: refresh first; if refresh fails, use it only with a stale warning.
+- Force rebuild on demand with `--bust-cache` (alias for `--force-refresh`).
 - Age is measured from `data_as_of` (the date of the underlying data), not from when
   the cache file was written. Rebuilding a static snapshot or seed profile does not
   make it fresh, so `stale`/`very_stale` stay true until the source data itself moves.
@@ -44,7 +45,7 @@ Catalog records should include model id, provider, current-harness availability,
 
 | Environment | Source used on refresh |
 |---|---|
-| Antigravity (`agy`) | Offline reference snapshot of the Gemini lineup (`Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Gemini Neon`, `Orchestrator (Carbon)`, `Orchestrator (Neon)`) and `invoke_subagent` aliases (`flash_lite`, `flash`, `pro`, `inherit`), reviewed 2026-12-24. Covered by Gemini Pro subscription quota, so per-token prices and unverified context windows stay null. |
+| Antigravity (`agy`) | `agy models` (non-LLM CLI probe) and optional active-model read from `~/.gemini/antigravity-cli/settings.json`. When offline (`WHICH_MODEL_OFFLINE=1`), skipped, or unavailable, falls back to the offline reference snapshot of the Gemini lineup (`Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Gemini Neon`, `Orchestrator (Carbon)`, `Orchestrator (Neon)`) and `invoke_subagent` aliases (`flash_lite`, `flash`, `pro`, `inherit`), reviewed 2026-12-24. Covered by Gemini Pro subscription quota, so per-token prices and unverified context windows stay null. |
 | Codex | The visible picker records in `CODEX_HOME/models_cache.json` (default `~/.codex`), dated by `fetched_at`. The running Codex client maintains this cache. To refresh it without a model session, run `codex debug models`: it rewrites the cache and prints the catalog (measured with `codex-cli 0.177.4` on 2026-12-14). If the cache is missing, the helper uses a dated shortlist from the [OpenAI model index](https://developers.openai.com/api/docs/models). Codex billing and API billing vary. |
 | Claude | The local Claude Code picker cache when there is one account cache, dated by `fetchedAt`. The public snapshot fills lifecycle, prices and limits and works without a picker cache. Its sources are the [Claude API reference](https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing), reviewed 2026-12-14. Picker results and supplemental public records carry separate source dates. An injected Models API result still works. |
 | Cursor | `cursor-agent --list-models` first. If it returns no models, read the editor's local `state.vscdb` (`availableDefaultModels2`). Use its file modification date as a proxy for the age of the stored state. The CLI and editor can offer different lists. |
