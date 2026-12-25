@@ -2,7 +2,7 @@
 // Machine values come from env (see dotfiles .envrc); no secrets here.
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "openrouter/~z-ai/glm-flash-latest",
+  "model": "openrouter/~z-ai/glm-flash-latest#LOW",
   "small_model": "openrouter/deepseek/deepseek-v4.1-flash",
   "agent": {
     "plan": {
