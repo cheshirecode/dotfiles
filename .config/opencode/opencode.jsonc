@@ -74,7 +74,7 @@
       "command": [
         "{env:HOME}/.local/bin/gdrive-mcp"
       ],
-      "enabled": true,
+      "enabled": false,
       "environment": {
         "CLIENT_ID": "613313731108-qvpjs130js8lpoupm68knifbebvcec40.apps.googleusercontent.com",
         "CLIENT_SECRET": "{env:GDRIVE_CLIENT_SECRET}",
