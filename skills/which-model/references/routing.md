@@ -12,20 +12,50 @@ selected.
 
 #### Antigravity (agy) / Gemini
 
-In Antigravity (`agy`), `invoke_subagent` exposes an enforceable `Model` alias
-for delegated subagents. Passing an alias overrides the parent model for that
-child; omitting it (or passing `inherit`) reuses the parent session model.
+In Antigravity (`agy`), `invoke_subagent` exposes an enforceable `Model`
+selector for delegated subagents. Passing an alias or exact lineup name
+overrides the parent model for that child; omitting it (or passing `inherit`)
+reuses the parent session model.
 
-| Lane | `Model` alias | When to pick |
-| --- | --- | --- |
-| **mechanical search / parallel voter** | `flash_lite` | inventory/grep, Stage 3 council discussion, Stage 5 parallel council voters |
-| **routine coding / research angles** | `flash` | targeted edits, bounded reviews, Stage 1 council research angles |
-| **planning / synthesis** | `pro` | architecture, cross-context judgment, conflict resolution |
-| **parent default** | `inherit` | continue with the active session model |
+**Gemini Pro subscription routing bias:** When `agy` is active under a Gemini
+Pro subscription, Gemini lanes carry zero marginal API cost inside plan quota.
+Prefer Gemini lanes first for matching capability tiers and reserve metered
+external API routes for cross-family diversity or capabilities Gemini cannot
+cover. Per-token prices and context windows are unverified here and left null
+in the catalog — do not invent dollar quotes.
 
-Keep `flash_lite` for high-fanout verification and voting, `flash` for bounded
-research and implementation, and reserve `pro` or the parent session for final
-synthesis.
+**`invoke_subagent` aliases:**
+
+| Lane | `Model` alias | Maps to | When to pick |
+| --- | --- | --- | --- |
+| **mechanical search / parallel voter** | `flash_lite` | `Gemini Carbon (Low)` | inventory/grep, Stage 3 council discussion, Stage 5 parallel council voters |
+| **routine coding / research angles** | `flash` | `Gemini Helium (Medium)` | targeted edits, bounded reviews, Stage 1 council research angles |
+| **planning / synthesis / orchestration** | `pro` | `Gemini Neon (High)` | architecture, large refactors, cross-context judgment, conflict resolution |
+| **parent default** | `inherit` | active parent model | continue with the active session model |
+
+**Full Gemini lineup (`--env agy` snapshot, reviewed 2026-12-24):**
+
+| Family | Thinking levels | Tier / role | Primary task fit |
+| --- | --- | --- | --- |
+| **Gemini Carbon** | `Low`, `Medium`, `High` | lighter / faster | mechanical search, parallel voting, quick edits, high-volume sweeps |
+| **Gemini Helium** | `Low`, `Medium`, `High`, `XHigh` | balanced daily driver | routine coding, bounded reviews, a11y checks, long-context reading |
+| **Gemini Hydrogen** | `Low`, `Medium`, `High`, `XHigh` | strong reasoning workhorse | large refactors, deep debugging, multi-file engineering |
+| **Gemini Neon** | `Low`, `Medium`, `High`, `XHigh` | flagship frontier | visual/design calls, architecture, planning, final synthesis |
+| **Orchestrator (Carbon)** | — | lightweight orchestrator | fast multi-step delegation and routine coordination |
+| **Orchestrator (Neon)** | — | flagship orchestrator | fleet/wave coordination, complex multi-agent orchestration |
+
+Keep `flash_lite` / **Gemini Carbon** for high-fanout verification and voting,
+`flash` / **Gemini Helium** for bounded research and implementation, **Gemini
+Hydrogen** for large refactors, and reserve `pro` / **Gemini Neon** or
+**Orchestrator (Neon)** for planning, orchestration, and final synthesis.
+
+Fast zero-LLM routing helper (sub-ms deterministic `rules` scorer, optional local
+`feder-cr/jev` System-One HTTP adapter with 200 ms timeout and automatic fallback):
+
+```bash
+bin/model-catalog --env agy --route --task "grep for callers of foo"
+bin/model-catalog --env agy --route --task "coordinate wave 10 lanes" --scorer jev --jev-url http://127.0.0.1:8080/classify
+```
 
 #### Codex
 

@@ -4,7 +4,7 @@ Read this file when a request needs an exact model, current availability or pric
 
 ## Environment and source
 
-Cache an environment-specific model catalog because Codex, Claude, Cursor, OpenCode, and unknown harnesses expose different models, tools, policies, and billing. `--env` selects the harness/session; `--provider` independently selects the catalog source and defaults to the resolved environment.
+Cache an environment-specific model catalog because Antigravity (`agy`), Codex, Claude, Cursor, OpenCode, and unknown harnesses expose different models, tools, policies, and billing. `--env` selects the harness/session; `--provider` independently selects the catalog source and defaults to the resolved environment.
 
 Without `--env`, `WHICH_MODEL_ENV` wins. Active session markers and bounded process ancestry outrank passive home/config/credential evidence such as `CODEX_HOME`, cwd config directories, or provider API keys.
 
@@ -22,9 +22,19 @@ before recommending exact models:
 
 ```bash
 bin/model-catalog --env auto --refresh-if-stale
+bin/model-catalog --env agy --refresh-if-stale --task planning --top 3
 bin/model-catalog --env opencode --refresh-if-stale --task routine_coding --top 3
 bin/model-catalog --env opencode --provider openrouter --refresh-if-stale
+bin/model-catalog --env agy --route --task "<task text>" [--lane <lane>] [--scorer rules|jev] [--jev-url <url>]
 ```
+
+Fast routing mode (`--route`) skips catalog cache I/O and LLM calls. It returns
+JSON with `harness`, `model`, `lane`, `task_class`, `scorer`, `confidence`, and
+`reason` (plus `requested_scorer`, `fallback`, optional `fallback_reason`,
+`subagent_alias`, and `subscription_bias`). The default `rules` scorer is a
+deterministic keyword/feature scorer. `--scorer jev` calls a local
+`feder-cr/jev` (jevos) System-One HTTP classifier with a strict 200 ms timeout
+and falls back automatically to `rules` on any timeout, HTTP, or JSON error.
 
 Refresh rules:
 
@@ -43,6 +53,7 @@ Catalog records should include model id, provider, current-harness availability,
 
 | Environment | Source used on refresh |
 |---|---|
+| Antigravity (`agy`) | Offline reference snapshot of the Gemini lineup (`Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Gemini Neon`, `Orchestrator (Carbon)`, `Orchestrator (Neon)`) and `invoke_subagent` aliases (`flash_lite`, `flash`, `pro`, `inherit`), reviewed 2026-12-24. Covered by Gemini Pro subscription quota, so per-token prices and unverified context windows stay null. |
 | Codex | The visible picker records in `CODEX_HOME/models_cache.json` (default `~/.codex`), dated by `fetched_at`. The running Codex client maintains this cache. To refresh it without a model session, run `codex debug models`: it rewrites the cache and prints the catalog (measured with `codex-cli 0.177.4` on 2026-12-14). If the cache is missing, the helper uses a dated shortlist from the [OpenAI model index](https://developers.openai.com/api/docs/models). Codex billing and API billing vary. |
 | Claude | The local Claude Code picker cache when there is one account cache, dated by `fetchedAt`. The public snapshot fills lifecycle, prices and limits and works without a picker cache. Its sources are the [Claude API reference](https://github.com/anthropics/skills/blob/main/skills/claude-api/shared/models.md) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing), reviewed 2026-12-14. Picker results and supplemental public records carry separate source dates. An injected Models API result still works. |
 | Cursor | `cursor-agent --list-models` first. If it returns no models, read the editor's local `state.vscdb` (`availableDefaultModels2`). Use its file modification date as a proxy for the age of the stored state. The CLI and editor can offer different lists. |

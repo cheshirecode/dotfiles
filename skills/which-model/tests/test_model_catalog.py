@@ -301,9 +301,9 @@ class BundledCatalogTest(unittest.TestCase):
         self.assertIn("final_synthesis", tags)
 
     def test_offline_sources_have_recent_verification_dates(self):
-        # Fix the clock to the catalog review day. The runtime staleness tests
+        # Fix the clock to the latest catalog review day. The runtime staleness tests
         # cover an aging snapshot without making the offline suite date-sensitive.
-        review_time = datetime(2026, 12, 14, 23, tzinfo=timezone.utc).timestamp()
+        review_time = datetime(2026, 12, 24, 23, tzinfo=timezone.utc).timestamp()
         with mock.patch.dict(os.environ, {
             "WHICH_MODEL_OFFLINE": "1", "WHICH_MODEL_SKIP_OPENCODE_CLI": "1",
         }, clear=True), mock.patch.object(mc.time, "time", return_value=review_time):

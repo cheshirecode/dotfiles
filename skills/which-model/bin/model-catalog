@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -22,8 +23,8 @@ from datetime import datetime, timezone
 SCHEMA_VERSION = 1
 STALE_AFTER_SECONDS = 3 * 24 * 60 * 60
 VERY_STALE_AFTER_SECONDS = 5 * 24 * 60 * 60
-ENVS = {"codex", "cursor", "claude", "opencode", "openrouter", "unknown"}
-PROVIDERS = {"codex", "cursor", "claude", "opencode", "openrouter"}
+ENVS = {"agy", "codex", "cursor", "claude", "opencode", "openrouter", "unknown"}
+PROVIDERS = {"agy", "codex", "cursor", "claude", "opencode", "openrouter"}
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 MODELS_DEV_URL = "https://models.dev/api.json"
 ANTHROPIC_REFERENCE = (
@@ -31,9 +32,13 @@ ANTHROPIC_REFERENCE = (
 )
 ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing"
 OPENAI_MODELS_URL = "https://developers.openai.com/api/docs/models"
+AGY_REFERENCE = "Antigravity (agy) model selector and invoke_subagent Model aliases"
 UNKNOWN_DATA_AGE = "unknown"
 SEED_DATA_AS_OF = "2026-12-14"
 ANTHROPIC_DATA_AS_OF = "2026-12-14"
+AGY_DATA_AS_OF = "2026-12-24"
+JEV_DEFAULT_URL = "http://127.0.0.1:8080/classify"
+JEV_TIMEOUT_SECONDS = 0.2
 
 
 TASK_ALIASES = {
@@ -52,15 +57,85 @@ TASK_ALIASES = {
     "accessibility": "a11y_review",
     "vote": "cheap_parallel_voter",
     "council": "cheap_parallel_voter",
+    "orchestrate": "orchestration",
+    "orchestration": "orchestration",
+    "fleet": "orchestration",
     "plan": "planning",
     "synthesis": "final_synthesis",
 }
+
+
+# Antigravity (agy) Gemini model lineup and invoke_subagent aliases.
+# Prices and context windows are left null because agy runs under a Gemini Pro
+# subscription rather than public per-token API quotes.
+AGY_SUBAGENT_ALIASES: dict[str, dict[str, str]] = {
+    "flash_lite": {
+        "description": "Lightest, fastest model for trivial or high-volume tasks.",
+        "recommended_for": "mechanical_search, cheap_parallel_voter",
+        "maps_to": "Gemini Carbon (Low)",
+    },
+    "flash": {
+        "description": "Lighter, faster model for simple bounded tasks.",
+        "recommended_for": "routine_coding, a11y_review",
+        "maps_to": "Gemini Helium (Medium)",
+    },
+    "pro": {
+        "description": "Larger model for complex reasoning and synthesis.",
+        "recommended_for": "large_refactor, long_context_review, planning, final_synthesis, orchestration",
+        "maps_to": "Gemini Neon (High)",
+    },
+    "inherit": {
+        "description": "Reuses the active parent session model (default when omitted).",
+        "recommended_for": "continuation",
+        "maps_to": "parent session model",
+    },
+}
+
+CAPS_AGY = ["text", "image_input", "code", "tools", "reasoning"]
+
+AGY_CATALOG_SNAPSHOT: list[dict] = [
+    {"id": "gemini-carbon-low", "display_name": "Gemini Carbon (Low)", "tier": "carbon", "effort": "low", "subagent_alias": "flash_lite",
+     "task_fit": ["mechanical_search", "cheap_parallel_voter", "routine_coding"]},
+    {"id": "gemini-carbon-medium", "display_name": "Gemini Carbon (Medium)", "tier": "carbon", "effort": "medium", "subagent_alias": "flash_lite",
+     "task_fit": ["mechanical_search", "cheap_parallel_voter", "routine_coding"]},
+    {"id": "gemini-carbon-high", "display_name": "Gemini Carbon (High)", "tier": "carbon", "effort": "high", "subagent_alias": "flash",
+     "task_fit": ["mechanical_search", "cheap_parallel_voter", "routine_coding", "a11y_review"]},
+    {"id": "gemini-helium-low", "display_name": "Gemini Helium (Low)", "tier": "helium", "effort": "low", "subagent_alias": "flash",
+     "task_fit": ["mechanical_search", "routine_coding"]},
+    {"id": "gemini-helium-medium", "display_name": "Gemini Helium (Medium)", "tier": "helium", "effort": "medium", "subagent_alias": "flash",
+     "task_fit": ["routine_coding", "a11y_review", "agentic_workflow"]},
+    {"id": "gemini-helium-high", "display_name": "Gemini Helium (High)", "tier": "helium", "effort": "high", "subagent_alias": "pro",
+     "task_fit": ["routine_coding", "long_context_review", "agentic_workflow", "planning"]},
+    {"id": "gemini-helium-xhigh", "display_name": "Gemini Helium (XHigh)", "tier": "helium", "effort": "xhigh", "subagent_alias": "pro",
+     "task_fit": ["routine_coding", "large_refactor", "long_context_review", "agentic_workflow", "planning"]},
+    {"id": "gemini-hydrogen-low", "display_name": "Gemini Hydrogen (Low)", "tier": "hydrogen", "effort": "low", "subagent_alias": "flash",
+     "task_fit": ["routine_coding", "long_context_review"]},
+    {"id": "gemini-hydrogen-medium", "display_name": "Gemini Hydrogen (Medium)", "tier": "hydrogen", "effort": "medium", "subagent_alias": "pro",
+     "task_fit": ["routine_coding", "large_refactor", "long_context_review", "agentic_workflow"]},
+    {"id": "gemini-hydrogen-high", "display_name": "Gemini Hydrogen (High)", "tier": "hydrogen", "effort": "high", "subagent_alias": "pro",
+     "task_fit": ["large_refactor", "long_context_review", "planning", "agentic_workflow"]},
+    {"id": "gemini-hydrogen-xhigh", "display_name": "Gemini Hydrogen (XHigh)", "tier": "hydrogen", "effort": "xhigh", "subagent_alias": "pro",
+     "task_fit": ["large_refactor", "long_context_review", "planning", "final_synthesis", "agentic_workflow"]},
+    {"id": "gemini-neon-low", "display_name": "Gemini Neon (Low)", "tier": "neon", "effort": "low", "subagent_alias": "flash",
+     "task_fit": ["routine_coding", "visual_design", "long_context_review"]},
+    {"id": "gemini-neon-medium", "display_name": "Gemini Neon (Medium)", "tier": "neon", "effort": "medium", "subagent_alias": "pro",
+     "task_fit": ["visual_design", "large_refactor", "long_context_review", "planning", "agentic_workflow"]},
+    {"id": "gemini-neon-high", "display_name": "Gemini Neon (High)", "tier": "neon", "effort": "high", "subagent_alias": "pro",
+     "task_fit": ["agentic_workflow", "final_synthesis", "large_refactor", "long_context_review", "planning", "visual_design"]},
+    {"id": "gemini-neon-xhigh", "display_name": "Gemini Neon (XHigh)", "tier": "neon", "effort": "xhigh", "subagent_alias": "pro",
+     "task_fit": ["agentic_workflow", "final_synthesis", "large_refactor", "long_context_review", "planning", "visual_design"]},
+    {"id": "orchestrator-carbon", "display_name": "Orchestrator (Carbon)", "tier": "orchestrator", "effort": "carbon", "subagent_alias": "flash",
+     "task_fit": ["orchestration", "agentic_workflow", "planning", "routine_coding"]},
+    {"id": "orchestrator-neon", "display_name": "Orchestrator (Neon)", "tier": "orchestrator", "effort": "neon", "subagent_alias": "pro",
+     "task_fit": ["orchestration", "agentic_workflow", "planning", "final_synthesis"]},
+]
 
 
 # The public model index lists these ids (read 2026-12-14). The offline shortlist
 # does not establish that a particular Codex picker, account or dispatcher offers them.
 CODEX_SEED_IDS = ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
 SEED_REFERENCES = {
+    "agy": AGY_REFERENCE,
     "codex": OPENAI_MODELS_URL,
     "cursor": "Generic lane; check the Cursor editor picker",
     "opencode": MODELS_DEV_URL,
@@ -189,7 +264,7 @@ def cache_path(env: str, provider: str | None = None) -> pathlib.Path:
 
 
 def detect_process_env() -> str | None:
-    harnesses = {"claude", "codex", "cursor", "opencode"}
+    harnesses = {"agy", "claude", "codex", "cursor", "opencode"}
     pid = os.getppid()
     seen: set[int] = set()
     deadline = time.monotonic() + 2
@@ -232,6 +307,8 @@ def detect_env() -> str:
         return explicit
     if os.environ.get("CODEX_SANDBOX"):
         return "codex"
+    if os.environ.get("AGY_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
     if os.environ.get("CLAUDE_CODE_SESSION_ID"):
         return "claude"
     if os.environ.get("CURSOR_SESSION_ID") or os.environ.get("CURSOR_TRACE_ID"):
@@ -794,6 +871,65 @@ def int_or_none(value: object) -> int | None:
         return None
 
 
+def from_agy(payload: object, env: str, *, confidence: str = "snapshot") -> list[dict]:
+    if isinstance(payload, dict):
+        records = payload.get("models")
+        if not isinstance(records, list):
+            records = payload.get("data")
+    else:
+        records = payload
+    if not isinstance(records, list):
+        return []
+
+    availability = "selectable_here" if env == "agy" else "requires_harness_check"
+    models: list[dict] = []
+    for item in records:
+        if isinstance(item, str):
+            item = {"id": item, "display_name": item}
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id") or item.get("display_name")
+        if not model_id:
+            continue
+        model_id = str(model_id)
+        display_name = str(item.get("display_name") or model_id)
+        capabilities = list(item.get("capabilities") or CAPS_AGY)
+        task_fit = list(item["task_fit"]) if item.get("task_fit") else infer_task_fit(display_name, capabilities)
+        caveats = [
+            "Covered by Gemini Pro subscription quota in Antigravity (agy); no per-token API price is recorded.",
+            "Context window and max output are left null until confirmed from a live provider spec.",
+        ]
+        alias = item.get("subagent_alias")
+        if alias:
+            caveats.append(
+                f"For invoke_subagent delegation, use Model alias '{alias}' (or 'inherit' to keep parent) "
+                f"or pass '{display_name}' directly when accepted."
+            )
+        record: dict = {
+            "id": model_id,
+            "display_name": display_name,
+            "provider": "google",
+            "availability": availability,
+            "lifecycle": "active",
+            "input_price_per_mtok": None,
+            "output_price_per_mtok": None,
+            "context_window": None,
+            "max_output": None,
+            "capabilities": capabilities,
+            "task_fit": task_fit,
+            "caveats": caveats,
+            "confidence": confidence,
+        }
+        if alias:
+            record["subagent_alias"] = alias
+        if item.get("tier"):
+            record["tier"] = item["tier"]
+        if item.get("effort"):
+            record["effort"] = item["effort"]
+        models.append(record)
+    return models
+
+
 def infer_task_fit(model_id: str, capabilities: list[str]) -> list[str]:
     lowered = model_id.lower()
     tags = {"mechanical_search"}
@@ -813,11 +949,22 @@ def infer_task_fit(model_id: str, capabilities: list[str]) -> list[str]:
             "glm",
             "mimo",
             "minimax",
+            "orchestrator",
         )
     ):
         tags.add("routine_coding")
     if lowered.strip().rstrip("/").rsplit("/", 1)[-1] == "kimi-k3":
         tags.update({"agentic_workflow", "large_refactor", "planning"})
+    if "carbon" in lowered:
+        tags.update({"cheap_parallel_voter", "routine_coding"})
+    if "helium" in lowered:
+        tags.update({"agentic_workflow", "long_context_review", "routine_coding"})
+    if "hydrogen" in lowered:
+        tags.update({"agentic_workflow", "large_refactor", "long_context_review", "planning"})
+    if "neon" in lowered:
+        tags.update({"agentic_workflow", "final_synthesis", "large_refactor", "long_context_review", "planning"})
+    if "orchestrator" in lowered:
+        tags.update({"orchestration", "agentic_workflow", "planning"})
     if any(token in lowered for token in ("pro", "opus", "sonnet", "sol", "astra", "reason", "fable")):
         tags.add("planning")
         tags.add("final_synthesis")
@@ -1220,6 +1367,12 @@ def build_catalog(env: str, provider: str) -> dict:
                 env,
                 confidence=override_confidence(source_value),
             )
+        elif provider == "agy":
+            models = from_agy(
+                source_payload,
+                env,
+                confidence=override_confidence(source_value),
+            )
         elif provider == "cursor":
             models = from_cursor(
                 source_payload,
@@ -1229,6 +1382,16 @@ def build_catalog(env: str, provider: str) -> dict:
         else:
             models = from_models_dev(source_payload, env)
         sources.append({"kind": "override", "value": source_value})
+    elif provider == "agy":
+        models = from_agy(AGY_CATALOG_SNAPSHOT, env, confidence="snapshot")
+        data_as_of = AGY_DATA_AS_OF
+        sources.append({
+            "kind": "agy-reference-snapshot",
+            "reference": AGY_REFERENCE,
+            "subscription_bias": "gemini-pro",
+            "subagent_aliases": AGY_SUBAGENT_ALIASES,
+            "data_as_of": AGY_DATA_AS_OF,
+        })
     elif provider == "openrouter":
         if not os.environ.get("WHICH_MODEL_OFFLINE"):
             payload, source = public_catalog(OPENROUTER_MODELS_URL, "openrouter")
@@ -1473,29 +1636,383 @@ def rank_models(catalog: dict, task: str | None, top: int) -> list[dict]:
     return sorted(models, key=score)[:top]
 
 
+ROUTE_TASK_CLASSES = (
+    "mechanical_search",
+    "cheap_parallel_voter",
+    "routine_coding",
+    "large_refactor",
+    "long_context_review",
+    "visual_design",
+    "a11y_review",
+    "orchestration",
+    "planning",
+    "final_synthesis",
+)
+
+# Weighted keyword/phrase rules for the zero-LLM deterministic scorer.
+ROUTE_RULES: dict[str, tuple[tuple[str, float], ...]] = {
+    "mechanical_search": (
+        ("grep", 2.0), ("inventory", 2.0), ("status sweep", 2.5), ("find all", 2.0),
+        ("list files", 2.0), ("locate", 1.5), ("search", 1.5), ("lookup", 1.5),
+        ("look up", 1.5), ("scan", 1.2), ("survey", 1.2), ("count", 1.2), ("status", 1.0),
+    ),
+    "cheap_parallel_voter": (
+        ("council", 2.5), ("parallel voter", 2.5), ("voter", 2.2), ("ballot", 2.2),
+        ("vote", 2.0), ("poll", 1.8), ("triage", 1.8), ("classify", 1.8),
+        ("label", 1.5), ("fanout", 1.8), ("fan-out", 1.8),
+    ),
+    "visual_design": (
+        ("screenshot", 2.5), ("figma", 2.5), ("mockup", 2.2), ("rendered", 2.0),
+        ("visual", 2.0), ("typography", 2.0), ("responsive", 1.8), ("layout", 1.6),
+        ("ux", 1.6), ("ui", 1.4), ("css", 1.5), ("design", 1.2), ("image", 1.5),
+    ),
+    "a11y_review": (
+        ("a11y", 3.0), ("accessibility", 3.0), ("wcag", 2.8), ("aria", 2.5),
+        ("screen reader", 2.5), ("screen-reader", 2.5), ("focus order", 2.5),
+        ("keyboard", 1.8), ("tabindex", 2.0), ("contrast", 1.8), ("alt text", 2.0),
+    ),
+    "long_context_review": (
+        ("long-context", 2.5), ("long context", 2.5), ("entire repo", 2.5),
+        ("full codebase", 2.5), ("whole repo", 2.5), ("100k", 2.2), ("200k", 2.2),
+        ("transcript", 2.0), ("audit", 1.8), ("summarize log", 2.0), ("review", 1.4),
+    ),
+    "large_refactor": (
+        ("refactor", 2.5), ("multi-file", 2.2), ("restructure", 2.2),
+        ("extract module", 2.2), ("split package", 2.2), ("migrate", 2.0),
+        ("migration", 2.0), ("rename across", 2.2), ("overhaul", 2.0), ("rewrite", 1.8),
+    ),
+    "orchestration": (
+        ("orchestrate", 2.8), ("orchestration", 2.8), ("multi-agent", 2.5),
+        ("coordinate", 2.2), ("fleet", 2.0), ("wave", 1.6), ("pipeline", 1.6),
+        ("dispatch", 1.6),
+    ),
+    "planning": (
+        ("architecture", 2.5), ("architect", 2.2), ("design doc", 2.5), ("adr", 2.5),
+        ("decompose", 2.2), ("decomposition", 2.2), ("tradeoff", 2.0), ("trade-off", 2.0),
+        ("roadmap", 2.0), ("rfc", 2.0), ("strategy", 1.8), ("plan", 1.5), ("spec", 1.4),
+    ),
+    "final_synthesis": (
+        ("final synthesis", 3.0), ("synthesize", 2.8), ("synthesis", 2.8),
+        ("conflict resolution", 2.8), ("resolve conflict", 2.6), ("final decision", 2.6),
+        ("tie-break", 2.4), ("tiebreak", 2.4), ("verdict", 2.2), ("reconcile", 2.0),
+        ("combine findings", 2.0),
+    ),
+    "routine_coding": (
+        ("unit test", 2.0), ("add test", 2.0), ("implement", 1.8), ("patch", 1.8),
+        ("bug", 1.8), ("fix", 1.5), ("edit", 1.4), ("typo", 1.8), ("update", 1.2),
+        ("endpoint", 1.6), ("function", 1.4), ("method", 1.4), ("script", 1.4),
+        ("cli", 1.3), ("code", 1.2), ("test", 1.2),
+    ),
+}
+
+# Harness -> task_class -> (model, optional subagent_alias)
+ROUTE_MODELS: dict[str, dict[str, tuple[str, str | None]]] = {
+    "agy": {
+        "mechanical_search": ("Gemini Carbon (Low)", "flash_lite"),
+        "cheap_parallel_voter": ("Gemini Carbon (Low)", "flash_lite"),
+        "routine_coding": ("Gemini Helium (Medium)", "flash"),
+        "a11y_review": ("Gemini Helium (Medium)", "flash"),
+        "long_context_review": ("Gemini Helium (High)", "pro"),
+        "large_refactor": ("Gemini Hydrogen (High)", "pro"),
+        "visual_design": ("Gemini Neon (Medium)", "pro"),
+        "orchestration": ("Orchestrator (Neon)", "pro"),
+        "planning": ("Gemini Neon (High)", "pro"),
+        "final_synthesis": ("Gemini Neon (XHigh)", "pro"),
+    },
+    "claude": {
+        "mechanical_search": ("claude-haiku-5-5", "haiku"),
+        "cheap_parallel_voter": ("claude-haiku-5-5", "haiku"),
+        "routine_coding": ("claude-sonnet-5-5", "sonnet"),
+        "a11y_review": ("claude-sonnet-5-5", "sonnet"),
+        "long_context_review": ("claude-opus-5-5", "opus"),
+        "large_refactor": ("claude-opus-5-5", "opus"),
+        "orchestration": ("claude-opus-5-5", "opus"),
+        "planning": ("claude-opus-5-5", "opus"),
+        "visual_design": ("claude-fable-5-2", "fable"),
+        "final_synthesis": ("claude-fable-5-2", "fable"),
+    },
+    "codex": {
+        "mechanical_search": ("gpt-6-luna", None),
+        "cheap_parallel_voter": ("gpt-6-luna", None),
+        "routine_coding": ("gpt-6.1-terra", None),
+        "a11y_review": ("gpt-6.1-terra", None),
+        "long_context_review": ("gpt-6.2-sol", None),
+        "large_refactor": ("gpt-6.2-sol", None),
+        "visual_design": ("gpt-6.2-sol", None),
+        "orchestration": ("gpt-6.3-astra", None),
+        "planning": ("gpt-6.3-astra", None),
+        "final_synthesis": ("gpt-6.3-astra", None),
+    },
+    "opencode": {cls: ("opencode/big-pickle", None) for cls in ROUTE_TASK_CLASSES},
+    "cursor": {cls: ("cursor-default-fast", None) for cls in ROUTE_TASK_CLASSES},
+    "openrouter": {cls: ("openrouter/auto", None) for cls in ROUTE_TASK_CLASSES},
+    "unknown": {
+        "mechanical_search": ("cheap-long-context-code-lane", None),
+        "cheap_parallel_voter": ("cheap-long-context-code-lane", None),
+        "routine_coding": ("cheap-long-context-code-lane", None),
+        "a11y_review": ("mid-multimodal-lane", None),
+        "visual_design": ("mid-multimodal-lane", None),
+        "long_context_review": ("frontier-synthesis-lane", None),
+        "large_refactor": ("strong-coding-lane", None),
+        "orchestration": ("frontier-synthesis-lane", None),
+        "planning": ("frontier-synthesis-lane", None),
+        "final_synthesis": ("frontier-synthesis-lane", None),
+    },
+}
+
+
+def resolve_route_lane(lane: str | None) -> str | None:
+    if not lane:
+        return None
+    cleaned = lane.strip().lower().replace("-", "_").replace(" ", "_")
+    if cleaned in ROUTE_TASK_CLASSES:
+        return cleaned
+    normalized = normalize_task(cleaned)
+    if normalized in ROUTE_TASK_CLASSES:
+        return normalized
+    return None
+
+
+def model_for_route(env: str, task_class: str) -> tuple[str, str | None]:
+    table = ROUTE_MODELS.get(env, ROUTE_MODELS["unknown"])
+    return table.get(task_class, table["routine_coding"])
+
+
+def _build_route_result(
+    env: str,
+    task_class: str,
+    *,
+    scorer: str,
+    confidence: float,
+    reason: str,
+    requested_scorer: str,
+    fallback: bool = False,
+    fallback_reason: str | None = None,
+    model_override: str | None = None,
+) -> dict:
+    model, alias = model_for_route(env, task_class)
+    if model_override:
+        model = model_override
+    result: dict = {
+        "harness": env,
+        "model": model,
+        "lane": task_class,
+        "task_class": task_class,
+        "scorer": scorer,
+        "confidence": round(max(0.0, min(1.0, float(confidence))), 3),
+        "reason": reason,
+        "requested_scorer": requested_scorer,
+        "fallback": fallback,
+    }
+    if alias:
+        result["subagent_alias"] = alias
+    if env == "agy":
+        result["subscription_bias"] = "gemini-pro"
+    if fallback and fallback_reason:
+        result["fallback_reason"] = fallback_reason
+    return result
+
+
+def score_task_rules(
+    task: str,
+    env: str,
+    *,
+    lane: str | None = None,
+    requested_scorer: str = "rules",
+    fallback: bool = False,
+    fallback_reason: str | None = None,
+) -> dict:
+    explicit = resolve_route_lane(lane)
+    if explicit:
+        reason = f"explicit --lane override ({explicit})"
+        if env == "agy":
+            reason += "; Gemini Pro subscription bias applied"
+        return _build_route_result(
+            env,
+            explicit,
+            scorer="rules",
+            confidence=0.95,
+            reason=reason,
+            requested_scorer=requested_scorer,
+            fallback=fallback,
+            fallback_reason=fallback_reason,
+        )
+
+    lowered = f" {task.lower()} "
+    scores: dict[str, float] = {cls: 0.0 for cls in ROUTE_TASK_CLASSES}
+    matched: dict[str, list[str]] = {cls: [] for cls in ROUTE_TASK_CLASSES}
+
+    for cls, keywords in ROUTE_RULES.items():
+        for phrase, weight in keywords:
+            if " " in phrase or "-" in phrase:
+                hit = phrase in lowered
+            else:
+                hit = bool(re.search(rf"\b{re.escape(phrase)}\b", lowered))
+            if hit:
+                scores[cls] += weight
+                matched[cls].append(phrase)
+
+    # Complexity modifiers.
+    if any(token in lowered for token in ("high-risk", "high risk", "critical", "incident")):
+        scores["planning"] += 0.5
+        scores["final_synthesis"] += 0.5
+    if (
+        any(token in lowered for token in ("trivial", "one-line", "one line"))
+        or re.search(r"\btypo\b", lowered)
+    ):
+        scores["mechanical_search"] += 0.4
+        scores["routine_coding"] += 0.4
+
+    best_class = max(ROUTE_TASK_CLASSES, key=lambda cls: (scores[cls], cls == "routine_coding"))
+    best_score = scores[best_class]
+    if best_score <= 0.0:
+        reason = "no strong keyword signal; defaulted to routine_coding"
+        confidence = 0.35
+    else:
+        terms = ", ".join(matched[best_class][:4])
+        confidence = min(0.95, 0.5 + 0.1 * best_score)
+        reason = f"matched rules keywords for {best_class}: {terms}"
+    if env == "agy":
+        reason += "; Gemini Pro subscription bias applied"
+    return _build_route_result(
+        env,
+        best_class,
+        scorer="rules",
+        confidence=confidence,
+        reason=reason,
+        requested_scorer=requested_scorer,
+        fallback=fallback,
+        fallback_reason=fallback_reason,
+    )
+
+
+def score_task_jev(
+    task: str,
+    env: str,
+    *,
+    lane: str | None = None,
+    jev_url: str | None = None,
+    timeout: float = JEV_TIMEOUT_SECONDS,
+) -> dict:
+    if resolve_route_lane(lane):
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=False,
+        )
+    url = (jev_url or os.environ.get("WHICH_MODEL_JEV_URL") or JEV_DEFAULT_URL).strip()
+    effective_timeout = min(max(float(timeout), 0.01), JEV_TIMEOUT_SECONDS)
+    body = json.dumps({"task": task, "lane": lane, "harness": env}).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=effective_timeout) as response:
+            raw = response.read().decode("utf-8")
+        payload = json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=True,
+            fallback_reason=f"jev HTTP {exc.code}",
+        )
+    except (TimeoutError, urllib.error.URLError, OSError) as exc:
+        reason = "jev timeout (>200ms)" if "timed out" in str(exc).lower() or isinstance(exc, TimeoutError) else f"jev unavailable: {exc}"
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=True,
+            fallback_reason=reason,
+        )
+    except ValueError as exc:
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=True,
+            fallback_reason=f"jev invalid JSON: {exc}",
+        )
+
+    if not isinstance(payload, dict):
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=True,
+            fallback_reason="jev response was not a JSON object",
+        )
+
+    raw_class = payload.get("task_class") or payload.get("lane") or payload.get("class") or payload.get("label")
+    resolved = resolve_route_lane(raw_class) if isinstance(raw_class, str) else None
+    if not resolved:
+        return score_task_rules(
+            task, env, lane=lane, requested_scorer="jev", fallback=True,
+            fallback_reason=f"jev returned unrecognized task_class {raw_class!r}",
+        )
+
+    conf = number_or_none(payload.get("confidence"))
+    if conf is None:
+        conf = 0.7
+    reason = str(payload.get("reason") or f"jev System-One classified as {resolved}")
+    if env == "agy" and "gemini pro" not in reason.lower():
+        reason += "; Gemini Pro subscription bias applied"
+    model_override = payload.get("model") if isinstance(payload.get("model"), str) and payload.get("model").strip() else None
+    return _build_route_result(
+        env,
+        resolved,
+        scorer="jev",
+        confidence=conf,
+        reason=reason,
+        requested_scorer="jev",
+        fallback=False,
+        model_override=model_override,
+    )
+
+
+def route_task(
+    task: str,
+    env: str,
+    *,
+    lane: str | None = None,
+    scorer: str = "rules",
+    jev_url: str | None = None,
+) -> dict:
+    if scorer == "jev":
+        return score_task_jev(task, env, lane=lane, jev_url=jev_url)
+    return score_task_rules(task, env, lane=lane)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--env",
         default="auto",
-        help="codex, cursor, claude, opencode, openrouter, unknown, or auto",
+        help="agy, codex, cursor, claude, opencode, openrouter, unknown, or auto",
     )
     parser.add_argument(
         "--provider",
         default="auto",
-        help="codex, cursor, claude, opencode, openrouter, or auto",
+        help="agy, codex, cursor, claude, opencode, openrouter, or auto",
     )
     parser.add_argument("--refresh-if-stale", action="store_true")
     parser.add_argument("--force-refresh", action="store_true")
     parser.add_argument("--task", default=None)
     parser.add_argument("--top", type=int, default=3)
     parser.add_argument("--print-path", action="store_true")
+    parser.add_argument("--route", action="store_true", help="fast zero-LLM task routing mode")
+    parser.add_argument("--lane", default=None, help="explicit lane override for --route")
+    parser.add_argument("--scorer", default="rules", choices=("rules", "jev"), help="routing scorer for --route")
+    parser.add_argument("--jev-url", default=None, help="local feder-cr/jev (jevos) HTTP endpoint for --scorer jev")
     args = parser.parse_args()
 
     env = detect_env() if args.env == "auto" else args.env
     if env not in ENVS:
         sys.stderr.write(f"model-catalog: unknown env {env!r}\n")
         return 2
+
+    if args.route:
+        if not args.task or not args.task.strip():
+            sys.stderr.write("model-catalog: --route requires --task TEXT\n")
+            return 2
+        if args.lane is not None and resolve_route_lane(args.lane) is None:
+            sys.stderr.write(f"model-catalog: unknown lane {args.lane!r}\n")
+            return 2
+        result = route_task(args.task, env, lane=args.lane, scorer=args.scorer, jev_url=args.jev_url)
+        json.dump(result, sys.stdout, indent=2, sort_keys=True)
+        print()
+        return 0
 
     explicit_provider = args.provider != "auto"
     if explicit_provider and args.provider not in PROVIDERS:
