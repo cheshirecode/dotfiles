@@ -705,7 +705,6 @@ type Server struct {
 	workProbe      ActiveWorkProbe
 	storm          *StormGuard
 	digestInterval time.Duration
-	ringStates     map[string]ringTrack
 	lastDigest     map[string]time.Time
 	idleCloseGrace time.Duration
 	closeFunc      func(ctx context.Context, addr string) error
@@ -739,13 +738,6 @@ type tickSnapshot struct {
 type wakeTrack struct {
 	lastState string
 	lastWake  time.Time
-}
-
-type ringTrack struct {
-	attempts int
-	lastRing time.Time
-	nextRing time.Time
-	stopped  bool
 }
 
 // NewServer constructs a station Server.
@@ -811,7 +803,6 @@ func NewServer(cfg ServerConfig) *Server {
 		workProbe:          cfg.Options.ActiveWorkProbe,
 		storm:              cfg.Options.StormGuard,
 		digestInterval:     digestInterval,
-		ringStates:         map[string]ringTrack{},
 		lastDigest:         map[string]time.Time{},
 		idleCloseGrace:     idleCloseGrace,
 		closeFunc:          closeFunc,
@@ -2128,8 +2119,12 @@ func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
-// live peers whose status permits delivery, applying ShouldRingKind triage
-// and ReRingDelay escalating re-ring scheduling for unacked messages.
+// live peers whose status permits delivery, applying ShouldRingKind triage.
+// Delivery is idempotent per (lineage, message id): a message already marked
+// Delivered was pasted into the live session and is never re-sent — not when
+// later mail arrives, and not after a station restart rebuilds in-memory ring
+// state (incident 2026-12-24: delivered completion mails replayed hours apart
+// with identical ids).
 func (s *Server) FlushPending(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2169,67 +2164,28 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		last := s.lastDigest[lineageKey]
 		digestDue := !last.IsZero() && !now.Before(last.Add(s.digestInterval))
 		for _, m := range msgs {
-			if m.Acked {
-				continue
-			}
-			rkey := lineageKey + "\x00" + m.ID
-			if !m.Delivered {
-				if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
-					if s.lastDigest[lineageKey].IsZero() {
-						s.lastDigest[lineageKey] = now
-					}
-					continue
-				}
-				if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
-					// Leave queued for the next flush tick.
-					continue
-				}
-				s.noteMailRing(lineageKey, now)
-				_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
-				if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
-					s.lastDigest[lineageKey] = now
-				}
-				delay := ReRingDelay(0)
-				s.ringStates[rkey] = ringTrack{
-					attempts: 0,
-					lastRing: now,
-					nextRing: now.Add(delay),
-					stopped:  delay == 0,
-				}
-				continue
-			}
-			// Already delivered, still unacked: escalate re-rings per ReRingDelay.
-			rt, ok := s.ringStates[rkey]
-			if !ok {
-				delay := ReRingDelay(0)
-				s.ringStates[rkey] = ringTrack{
-					attempts: 0,
-					lastRing: now,
-					nextRing: now.Add(delay),
-					stopped:  delay == 0,
-				}
-				continue
-			}
-			if rt.stopped || now.Before(rt.nextRing) {
+			// Acked mail is read; delivered mail was already pasted into the
+			// live session. Neither is ever re-sent: delivery is idempotent
+			// per (lineage, message id) using the durable Delivered flag, so
+			// a station restart cannot replay the delivered backlog.
+			if m.Acked || m.Delivered {
 				continue
 			}
 			if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
+				if s.lastDigest[lineageKey].IsZero() {
+					s.lastDigest[lineageKey] = now
+				}
 				continue
 			}
 			if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
+				// Leave queued for the next flush tick.
 				continue
 			}
 			s.noteMailRing(lineageKey, now)
-			rt.attempts++
-			rt.lastRing = now
-			nextDelay := ReRingDelay(rt.attempts)
-			if nextDelay == 0 {
-				rt.stopped = true
-				rt.nextRing = time.Time{}
-			} else {
-				rt.nextRing = now.Add(nextDelay)
+			_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
+			if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
+				s.lastDigest[lineageKey] = now
 			}
-			s.ringStates[rkey] = rt
 		}
 	}
 	return nil

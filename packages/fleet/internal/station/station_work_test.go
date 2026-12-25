@@ -409,7 +409,7 @@ func TestFlushPending_ShouldRingKindAndReRingDelay(t *testing.T) {
 		}
 	})
 
-	t.Run("ReRingDelay escalates 5m 10m 20m 40m then stops", func(t *testing.T) {
+	t.Run("Delivered mail is never re-sent as time passes", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
 		now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
@@ -443,41 +443,25 @@ func TestFlushPending_ShouldRingKindAndReRingDelay(t *testing.T) {
 		if got := sentCount(); got != 1 {
 			t.Fatalf("t=0 sent=%d, want 1", got)
 		}
-		// Before 5m -> still 1.
-		now = now.Add(4*time.Minute + 59*time.Second)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 1 {
-			t.Fatalf("t=4m59s sent=%d, want 1", got)
-		}
-		// Attempt 0 (+5m) -> 2.
-		now = now.Add(1 * time.Second)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 2 {
-			t.Fatalf("t=5m sent=%d, want 2", got)
-		}
-		// Attempt 1 (+10m) -> 3.
-		now = now.Add(10 * time.Minute)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 3 {
-			t.Fatalf("t=15m sent=%d, want 3", got)
-		}
-		// Attempt 2 (+20m) -> 4.
-		now = now.Add(20 * time.Minute)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 4 {
-			t.Fatalf("t=35m sent=%d, want 4", got)
-		}
-		// Attempt 3 (+40m) -> 5, then stopped (ReRingDelay(4)==0).
-		now = now.Add(40 * time.Minute)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 5 {
-			t.Fatalf("t=75m sent=%d, want 5", got)
-		}
-		// Far future -> still 5 (no more re-rings).
-		now = now.Add(5 * time.Hour)
-		_ = srv.FlushPending(context.Background())
-		if got := sentCount(); got != 5 {
-			t.Fatalf("t=5h+ sent=%d, want 5 (stopped)", got)
+		// Delivery is idempotent per (lineage, message id): no re-ring
+		// escalation may ever re-paste a delivered message, however long the
+		// recipient stays unacked (unacked sessions get replays only by
+		// reading the mailbox, never from the flush loop).
+		for _, step := range []struct {
+			d time.Duration
+			l string
+		}{
+			{5 * time.Minute, "t=5m"},
+			{10 * time.Minute, "t=15m"},
+			{20 * time.Minute, "t=35m"},
+			{40 * time.Minute, "t=75m"},
+			{5 * time.Hour, "t=5h+"},
+		} {
+			now = now.Add(step.d)
+			_ = srv.FlushPending(context.Background())
+			if got := sentCount(); got != 1 {
+				t.Fatalf("%s sent=%d, want 1 (delivered mail is never re-sent)", step.l, got)
+			}
 		}
 	})
 }
