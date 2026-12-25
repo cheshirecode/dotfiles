@@ -109,6 +109,15 @@ Optional override flags (`--harness`, `--model`) participate at precedence level
 - `absent`: `FLEET_ROUTER_LOCAL_URL` is unset; built-in `rules` backend is in use (reported distinctly so operators know no local classifier is configured).
 - `broken`: `FLEET_ROUTER_LOCAL_URL` is set but unreachable, times out past `200 ms`, or returns an invalid payload; `fleet route` falls back to `rules` until repaired.
 
+### 5. Dynamic per-harness model-catalog cache
+
+To prevent model-tier drift without launching LLM sessions on every route lookup:
+
+- **Per-harness non-LLM probes:** when refreshing, reuse each harness's native non-LLM probe or local cache (e.g., `opencode models --pure`, Codex/Claude local picker caches, `agy models` and local CLI state), falling back to static tier defaults when a probe is unavailable or offline.
+- **Cache path and TTL:** store per-harness catalogs at `$XDG_CACHE_HOME/herdr-fleet/catalog.<harness>.json` (default `~/.cache/herdr-fleet/`) with a 1–2 day TTL (default `48h`, configurable via `FLEET_CATALOG_TTL`).
+- **On-demand busting and weird-cache recovery:** support explicit invalidation via `fleet route --refresh-catalog` / `--bust-cache`, and automatically rebuild whenever a cache file is corrupt, unreadable, schema-mismatched, empty, or reports an unknown model ("stale/weird" state).
+- **Strict idempotency:** write via a unique temp file in the cache directory followed by atomic rename (`os.replace`-equivalent with cleanup on error), treat fresh cache hits as zero-write no-ops, and ensure repeated refreshes converge to identical normalized output with zero duplicate entries.
+
 ## Alternatives and consequences
 
 - **Call an LLM for every routing decision:** Rejected. Violates [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md); adds hundreds of milliseconds to seconds of latency and burns tokens before the worker starts.
