@@ -830,6 +830,21 @@ func TestEvaluate_BackslashEscapes(t *testing.T) {
 			t.Fatalf("agy CommandLine read-only: %+v, want allow", d)
 		}
 	})
+
+	t.Run("agy capital Path arg key is parsed from protojson, not failed closed", func(t *testing.T) {
+		t.Parallel()
+		in, err := ParseInput("agy", []byte(`{"toolCall":{"name":"write_file","args":{"Path":"/tmp/note.md"}}}`))
+		if err != nil {
+			t.Fatalf("ParseInput() error: %v", err)
+		}
+		if got := argPath(in.Args); got != "/tmp/note.md" {
+			t.Fatalf("argPath = %q, want %q", got, "/tmp/note.md")
+		}
+		d := evalWith(t, in, env, nil)
+		if d.Decision != DecisionAllow {
+			t.Fatalf("agy capital Path tmp write: %+v, want allow", d)
+		}
+	})
 }
 
 func TestInstall_AgyHookNameNesting(t *testing.T) {
