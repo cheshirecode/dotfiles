@@ -29,6 +29,8 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md) | Harness startup overhead, token budgets, and script-first loops | Accepted |
 | [0024](0024-idle-child-close-todo-gate-and-unified-deferral.md) | Idle child close TODO gate and unified deferral | Accepted |
 | [0025](0025-deterministic-harness-and-model-routing.md) | Deterministic harness and model routing | Proposed |
+| [0026](0026-internal-fleet-kanban-board.md) | Internal fleet kanban board | Proposed |
+| [0027](0027-seamless-cross-platform-fleet-updates.md) | Seamless cross-platform fleet updates | Proposed |
 
 ## Format
 
