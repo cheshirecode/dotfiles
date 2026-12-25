@@ -1524,17 +1524,44 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 
 	delivered := false
 	targetAddr := ""
+	// Serialize with FlushPending (which holds s.mu for its whole pass) so the
+	// immediate delivery here and a flush tick cannot both deliver the same
+	// message. A concurrent flush pass may have delivered it between Append
+	// and this lock, so re-check the mailbox before delivering.
+	s.mu.Lock()
 	if live && targetPeer.Address != "" {
 		targetAddr = targetPeer.Address
 		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil {
-			if _, err := s.hc.Deliver(r.Context(), targetPeer.Address, FormatNotice(msg), hc.DeliverOptions{AllowNonFleet: true}); err == nil {
-				if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
-					msg.Delivered = true
-					delivered = true
+			deliverNow := true
+			flushDelivered := false
+			if cur, err := mail.Inbox(s.stateDir, lineageID, false); err == nil {
+				for _, m := range cur {
+					if m.ID == msg.ID && m.Delivered {
+						deliverNow = false
+						flushDelivered = true
+						break
+					}
 				}
+			} else {
+				// Unverifiable mailbox state: leave the message queued for the
+				// flush loop instead of risking a duplicate delivery.
+				deliverNow = false
+			}
+			if deliverNow {
+				if _, err := s.hc.Deliver(r.Context(), targetPeer.Address, FormatNotice(msg), hc.DeliverOptions{AllowNonFleet: true}); err == nil {
+					if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
+						msg.Delivered = true
+						delivered = true
+					}
+				}
+			} else if flushDelivered {
+				// A flush tick delivered it between Append and this lock.
+				msg.Delivered = true
+				delivered = true
 			}
 		}
 	}
+	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, SendMailResponse{
 		Message:       msg,
