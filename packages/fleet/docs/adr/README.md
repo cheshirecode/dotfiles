@@ -25,6 +25,8 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) | Bounded storage, lifecycle log, deslop, and sweep | Proposed |
 | [0020](0020-event-driven-dashboard-and-control-hardening.md) | Event-driven dashboard and control hardening | Proposed |
 | [0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) | Tab naming, non-LLM command tabs, and deterministic telemetry | Accepted |
+| [0022](0022-two-phase-lineage-messaging-and-space-isolation.md) | Two-phase lineage messaging and per-space coordinator isolation | Accepted |
+| [0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md) | Harness startup overhead, token budgets, and script-first loops | Accepted |
 
 ## Format
 

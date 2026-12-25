@@ -1,6 +1,6 @@
 # 0009: Dumb station mail daemon and scoped coordinator hierarchy
 
-Status: Accepted (station, mail, and bridge notes implemented; scoped `who`/`discover` planned).
+Status: Accepted (station, mail, and bridge notes implemented; hierarchical `fleet.scope` `FilterScope`/`CanReachScope` implemented per [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md)).
 
 ## Context
 
