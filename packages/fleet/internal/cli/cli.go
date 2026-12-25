@@ -213,6 +213,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdLayout(ctx, args[1:], deps)
 	case "sweep":
 		return cmdSweep(ctx, args[1:], deps)
+	case "board":
+		return cmdBoard(ctx, args[1:], deps)
 	default:
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
@@ -283,6 +285,8 @@ func printUsage(w io.Writer) {
                                  Rename live Herdr tab(s) (preserving existing unless --force)
   layout new-space <name> [--id ID] [--json]
                                  Create a new Herdr space in the herdr-app layout doc
+  board add|move|update|ls|next|seed-hint [opts] [--json]
+                                 Fast internal kanban board (ADR-0026)
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
