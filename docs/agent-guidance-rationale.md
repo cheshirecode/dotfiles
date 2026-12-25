@@ -117,3 +117,20 @@ targeted mutation that keeps the interface.
   lets a missing reader read as a passing one.
 - **wall clock**: a timed pipeline measures its slowest participant, so the
   assertion turns on the harness.
+- **spawn ≠ spawned (fleet lanes, 2026-12-25)**: a personal-tasks orchestrator
+  running `fleet new --role mechanic` during an agy quota outage got a spawn
+  that *accepted*, but the lane template's default harness was the degraded
+  one. The failure surfaced minutes later as a peer-error mail showing the
+  provider's quota screen, not at the spawn step. Classification:
+  diagnostic-from-wrong-vantage (assumed state) — the orchestrator assumed the
+  lane default was healthy instead of reading the constraint the handoff
+  already carried. Guard: after every spawn, assert `fleet get NAME`'s
+  `fleet.harness` label against the harness the handoff designates, and pass
+  `--harness` explicitly whenever a handoff names one degraded. Red-check: the
+  same read on the failed spawn returned `fleet.harness: agy` before any mail
+  arrived — the guard fires at the spawn step, not minutes later.
+- **stale peer-error mail (same run)**: the station re-delivered the error
+  notification for the first, already-closed worker under the same mail id;
+  a second read of `fleet get` returned not_found, which is the absent state,
+  not a new failure. Single incident — kept as a rule note, not a class:
+  before acting on peer-error mail, confirm the terminal still exists.

@@ -171,3 +171,14 @@ above: the check measures something adjacent to what was meant.
   subject itself carries — compute the count, match a marker in the source,
   assert the exit code. Then add the inert-lane guard: fail when *fewer* cases
   ran than expected.
+- **A spawn is not evidence of the spawn.** `fleet new` accepting the task
+  proves nothing about which harness actually came up. After every spawn, read
+  the live record (`fleet get NAME`) and assert the `fleet.harness` label
+  against what the handoff designated — when the handoff names a harness
+  degraded, pass `--harness` explicitly instead of trusting the lane default.
+  The failure mode is delayed: the error surfaces as a peer-error mail minutes
+  later, after the spawn chain has moved on.
+- **Confirm a peer still exists before acting on its error mail.** Stations
+  re-deliver notifications; a peer-error mail for a terminal already closed is
+  not a new incident. `fleet get NAME` first — absent is a state, not a
+  failure (diagnostic must separate absent from ok).
