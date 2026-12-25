@@ -1,6 +1,6 @@
 # 0024: Idle child close TODO gate and unified deferral
 
-Status: Proposed.
+Status: Accepted.
 
 ## Context
 
@@ -45,6 +45,8 @@ Added to the [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.m
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `close_warned_at` | RFC3339 timestamp (nullable) | Last idle-close advisory mail timestamp for deduplication |
+| `close_backoff_step` | int | Failed-close retry counter; 0 when the last close attempt succeeded or none has failed |
+| `close_backoff_until` | RFC3339 timestamp (nullable) | Deadline before which a failed close is not retried (bounded backoff) |
 | `ready_to_close` | bool | True when the session pushed `ready-to-close` |
 
 | Command | HTTP endpoint | Request JSON | Success JSON |
@@ -65,9 +67,22 @@ Exit codes follow [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-proto
 
 ## Planned implementation surface
 
-No code changes are part of this ADR. When approved, implementation will touch `packages/fleet/internal/station/station.go` (gate evaluation, `close_warned_at` / `ready_to_close` fields, `/respawn/ready-close`), `packages/fleet/internal/cli/cli.go` (`ready-to-close` command and usage), and the [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) supervise tick's close step, with tests proven red against the pre-fix tree per repo test discipline.
+Implemented 2026-12-24 (Wave 8) in `packages/fleet/internal/station/station.go` (gate evaluation, `close_warned_at` / `ready_to_close` per-peer fields, `POST /respawn/ready-close`), `packages/fleet/internal/cli/cli.go` (`ready-to-close` command and usage), and `packages/fleet/internal/config` (`IDLE_CLOSE_GRACE`), with tests proven red against the pre-fix tree per repo test discipline.
+
+Mechanical choices recorded at implementation time:
+
+- **Close dwell**: the advisory is emitted when the gate first passes; the close itself fires only after one further `IDLE_CLOSE_GRACE` has elapsed since `close_warned_at` (two grace periods total). `ready_to_close` bypasses both waits but still receives the advisory first and still obeys (b)-(f).
+- **Advisory mailbox exemption**: the advisory is a station-issued `system` mail (`From: station`, body prefixed `idle close eligible:`); gate (b) excludes exactly these from the emptiness check so the advisory cannot deadlock the gate it announces. Any other unacked item (including the ADR-0010 over-budget advisory) blocks the close until acked.
+- **Append before stamp**: the advisory mail is appended *before* `close_warned_at` is stamped; a failed append stamps nothing and fires no close, so the session's one guaranteed chance to defer is never consumed by an advisory that was never delivered.
+- **Mid-gate re-check**: the gate's `hc.List`/`hc.Get` window can run for seconds, so immediately before `closeFunc` the station re-reads the fresh state (`busy_until`, `ready_to_close`) and re-checks gate (b); a `fleet busy` or a report that lands mid-gate blocks the close at the end of that tick.
+- **Close-failure backoff**: a failed `closeFunc` arms a bounded per-peer exponential backoff (`close_backoff_step`, `close_backoff_until`; 1m doubling to a 30m cap) so a persistently failing close is not retried on every budget tick; a successful close, a working episode, or a lease expiry resets it.
+- **Dirty-diff probe**: `git -C <peer cwd> status --porcelain` — applied to any git worktree the peer's `Cwd` points at (main checkout included); an empty cwd, a nil probe, or any git failure fails closed.
+- **Worklog-task scan**: deferred to the [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) supervise tick; the shipped gate scans the bridge note mechanically.
+- **Idle tracking**: per-peer continuous-idle tracking (`closeIdleSince`) is in-memory; a station restart restarts the grace, which errs closed (delays the close).
 
 ## Evidence / History
 
-- Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md), [ADR-0014](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md), [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md), [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md).
-- Drafted 2026-12-24 (Wave 7); planned only, no implementation or tests yet.
+ - Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md), [ADR-0014](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md), [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md), [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md).
+ - Drafted 2026-12-24 (Wave 7); planned only, no implementation or tests yet.
+ - Implemented 2026-12-24 (Wave 8): `packages/fleet/internal/station/station.go` (`evaluateIdleCloses`, `idleCloseGate`, `hasLiveChildren`, `POST /respawn/ready-close`, `RespawnState.CloseWarnedAt`/`ReadyToClose`, `ServerOptions.IdleCloseGrace`/`CloseFunc`/`WorktreeDirty`), `packages/fleet/internal/cli/cli.go` (`fleet ready-to-close`, `IDLE_CLOSE_GRACE` wiring, `station.ErrBadRequest` -> exit 2), `packages/fleet/internal/config` (`IdleCloseGrace`), `config.example`. Tests in `internal/station/station_test.go` (`TestIdleClose_*`, `TestReadyCloseEndpoint_*`, `TestRespawnState_CloseFieldsRoundTrip`) and `internal/cli/cli_test.go` (`TestReadyToCloseCLI`) proven red on a disposable `.git`-less pre-fix copy (endpoint 404; compile red enumerating the new API surface) and green after the fix (`go test -race -count=1 ./...`, `go vet ./...`).
+ - Review fixes 2026-12-24 (Wave 8): mid-gate `busy_until`/`ready_to_close`/mailbox re-check before `closeFunc` (TOCTOU), append-before-stamp for the advisory, deterministic `handleMailSend` vs `FlushPending` exactly-once regression test, and bounded failed-close backoff (`close_backoff_step`/`close_backoff_until`); each proven assertion-red on disposable pre-fix copies and green after.

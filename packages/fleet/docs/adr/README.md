@@ -27,7 +27,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) | Tab naming, non-LLM command tabs, and deterministic telemetry | Accepted |
 | [0022](0022-two-phase-lineage-messaging-and-space-isolation.md) | Two-phase lineage messaging and per-space coordinator isolation | Accepted |
 | [0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md) | Harness startup overhead, token budgets, and script-first loops | Accepted |
-| [0024](0024-idle-child-close-todo-gate-and-unified-deferral.md) | Idle child close TODO gate and unified deferral | Proposed |
+| [0024](0024-idle-child-close-todo-gate-and-unified-deferral.md) | Idle child close TODO gate and unified deferral | Accepted |
 
 ## Format
 
