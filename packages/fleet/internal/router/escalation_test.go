@@ -10,9 +10,11 @@ import (
 	"testing"
 )
 
-// TestRulesOrchestratorEscalation proves the cost-tiered orchestrator lane:
-// simple coordinator starts stay on the cheap Gemini Helium tier and complex
-// planning/research keywords escalate to Orchestrator (Neon).
+// TestRulesOrchestratorEscalation proves the cost-tiered three-step
+// orchestrator ladder: routine coordination starts on the Orchestrator
+// (Carbon) tier, planning/research keywords escalate to Gemini Helium
+// (Medium), and fleet-scale pressure keywords escalate to Orchestrator
+// (Neon).
 func TestRulesOrchestratorEscalation(t *testing.T) {
 	b := &RulesBackend{}
 
@@ -20,22 +22,33 @@ func TestRulesOrchestratorEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Route default: %v", err)
 	}
-	if res.Model != "Gemini Helium (Medium)" {
-		t.Errorf("default orchestrator model = %q, want Gemini Helium (Medium)", res.Model)
+	if res.Model != "Orchestrator (Carbon)" {
+		t.Errorf("default orchestrator model = %q, want Orchestrator (Carbon)", res.Model)
 	}
 	if res.Reason != "default orchestrator tier on primary agy" {
 		t.Errorf("default orchestrator reason = %q, want %q", res.Reason, "default orchestrator tier on primary agy")
 	}
 
-	res, err = b.Route(context.Background(), "orchestrator", "architect the migration research across lanes")
+	res, err = b.Route(context.Background(), "orchestrator", "architect the migration research plan")
 	if err != nil {
-		t.Fatalf("Route complex: %v", err)
+		t.Fatalf("Route hard: %v", err)
+	}
+	if res.Model != "Gemini Helium (Medium)" {
+		t.Errorf("hard orchestrator model = %q, want Gemini Helium (Medium)", res.Model)
+	}
+	if !strings.Contains(res.Reason, "complex orchestrator task matched helium tier") {
+		t.Errorf("hard orchestrator reason = %q, want helium-tier escalation reason", res.Reason)
+	}
+
+	res, err = b.Route(context.Background(), "orchestrator", "drive the multi-lane incident response")
+	if err != nil {
+		t.Fatalf("Route pressure: %v", err)
 	}
 	if res.Model != "Orchestrator (Neon)" {
-		t.Errorf("complex orchestrator model = %q, want Orchestrator (Neon)", res.Model)
+		t.Errorf("pressure orchestrator model = %q, want Orchestrator (Neon)", res.Model)
 	}
-	if !strings.Contains(res.Reason, "complex orchestrator task matched neon tier") {
-		t.Errorf("complex orchestrator reason = %q, want neon-tier escalation reason", res.Reason)
+	if !strings.Contains(res.Reason, "pressure orchestrator task matched neon tier") {
+		t.Errorf("pressure orchestrator reason = %q, want neon-tier escalation reason", res.Reason)
 	}
 }
 
@@ -76,16 +89,17 @@ func TestOpenCodeVariantForLane(t *testing.T) {
 }
 
 // TestOpenCodeVariantForTask pins the task-escalated oc ladder: hard
-// coding/research keywords reach HIGH, fleet-scale pressure work reaches MAX,
-// and plain coordinator tasks stay LOW.
+// coding/review keywords reach HIGH, fleet-scale pressure work reaches MAX
+// on worker lanes, and the coordinator lane (orchestrator) is clamped to LOW
+// on every task — coordinators never sit above LOW fleet-wide.
 func TestOpenCodeVariantForTask(t *testing.T) {
 	tests := []struct {
 		lane, task, want string
 	}{
 		{"orchestrator", "review the plan", "low"},
-		{"orchestrator", "research the migration options", "high"},
-		{"orchestrator", "drive the incident response", "max"},
-		{"orchestrator", "design review of the router", "max"},
+		{"orchestrator", "research the migration options", "low"},
+		{"orchestrator", "drive the incident response", "low"},
+		{"orchestrator", "design review of the router", "low"},
 		{"mechanic", "", "low"},
 		{"mechanic", "fix the typo", "low"},
 		{"mechanic", "refactor the parser", "high"},
@@ -104,21 +118,23 @@ func TestOpenCodeVariantForTask(t *testing.T) {
 	}
 }
 
-// TestResolveOpenCodeEffortTiering proves the oc ladder flows through Resolve
-// when the harness settles to opencode without an explicit model: the model
-// reference is default#<variant> (default = the opencode.jsonc model).
+// TestResolveOpenCodeEffortTiering proves the lane-determined oc model flows
+// through Resolve when the harness settles to opencode without an explicit
+// model: light lanes ride the small model, coordinators stay flash #low,
+// hard coding escalates to GLM 5.2, and the reviewer escalates effort on
+// GLM Flash Latest.
 func TestResolveOpenCodeEffortTiering(t *testing.T) {
 	tests := []struct {
 		name      string
 		req       Request
 		wantModel string
 	}{
-		{"coordinator lane starts low", Request{Lane: "orchestrator", Harness: "oc"}, "default#low"},
-		{"mechanic starts low", Request{Lane: "mechanic", Harness: "oc"}, "default#low"},
-		{"plain coder stays low", Request{Lane: "coder", Harness: "oc", Task: "fix the typo"}, "default#low"},
-		{"hard coder escalates high", Request{Lane: "coder", Harness: "oc", Task: "refactor the router package"}, "default#high"},
-		{"reviewer starts low, escalates on deep keywords", Request{Lane: "reviewer", Harness: "oc", Task: "security audit of the auth path"}, "default#high"},
-		{"pressure task reaches max", Request{Lane: "orchestrator", Harness: "oc", Task: "incident storm"}, "default#max"},
+		{"coordinator lane starts low", Request{Lane: "orchestrator", Harness: "oc"}, "openrouter/~z-ai/glm-flash-latest#low"},
+		{"mechanic rides the small model", Request{Lane: "mechanic", Harness: "oc"}, "openrouter/deepseek/deepseek-v4.1-flash"},
+		{"plain coder stays low", Request{Lane: "coder", Harness: "oc", Task: "fix the typo"}, "openrouter/~z-ai/glm-flash-latest#low"},
+		{"hard coder escalates to glm 5.2", Request{Lane: "coder", Harness: "oc", Task: "refactor the router package"}, "openrouter/z-ai/glm-5.2"},
+		{"reviewer starts low, escalates on deep keywords", Request{Lane: "reviewer", Harness: "oc", Task: "security audit of the auth path"}, "openrouter/~z-ai/glm-flash-latest#high"},
+		{"coordinator pressure task stays low", Request{Lane: "orchestrator", Harness: "oc", Task: "incident storm"}, "openrouter/~z-ai/glm-flash-latest#low"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,8 +164,8 @@ func TestResolveOpenCodeFallbackLadder(t *testing.T) {
 	if res.Harness != "opencode" {
 		t.Fatalf("harness = %q, want opencode", res.Harness)
 	}
-	if res.Model != "default#low" {
-		t.Errorf("fallback model = %q, want default#low", res.Model)
+	if res.Model != "openrouter/~z-ai/glm-flash-latest#low" {
+		t.Errorf("fallback model = %q, want openrouter/~z-ai/glm-flash-latest#low", res.Model)
 	}
 
 	env = testEnv(
@@ -160,8 +176,8 @@ func TestResolveOpenCodeFallbackLadder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve fallback hard: %v", err)
 	}
-	if res.Model != "default#high" {
-		t.Errorf("fallback hard model = %q, want default#high", res.Model)
+	if res.Model != "openrouter/z-ai/glm-5.2" {
+		t.Errorf("fallback hard model = %q, want openrouter/z-ai/glm-5.2", res.Model)
 	}
 }
 
@@ -178,5 +194,49 @@ func TestOpenCodeExplicitModelWins(t *testing.T) {
 	}
 	if res.Model != "Env Model" {
 		t.Errorf("model = %q, want Env Model (explicit candidate wins)", res.Model)
+	}
+}
+
+// TestOpenCodeVariantForTaskCoordinatorClamp pins the coordinator rule on the
+// oc ladder: the orchestrator lane never sits above LOW, even on fleet-scale
+// pressure keywords.
+func TestOpenCodeVariantForTaskCoordinatorClamp(t *testing.T) {
+	if got := OpenCodeVariantForTask("orchestrator", "incident storm"); got != "low" {
+		t.Errorf("OpenCodeVariantForTask(orchestrator, incident storm) = %q, want low", got)
+	}
+	if got := OpenCodeVariantForTask("orchestrator", "multi-lane design review"); got != "low" {
+		t.Errorf("OpenCodeVariantForTask(orchestrator, multi-lane design review) = %q, want low", got)
+	}
+}
+
+// TestOpenCodeModelForLane pins the lane-to-model mapping (verified against
+// ~/.config/opencode/opencode.jsonc and `opencode models`): light lanes ride
+// the small model, coordinators stay GLM Flash Latest #low, heavy coding
+// keywords escalate to GLM 5.2, and the reviewer keeps the GLM Flash effort
+// ladder.
+func TestOpenCodeModelForLane(t *testing.T) {
+	const flash = "openrouter/~z-ai/glm-flash-latest"
+	const small = "openrouter/deepseek/deepseek-v4.1-flash"
+	const heavy = "openrouter/z-ai/glm-5.2"
+
+	tests := []struct {
+		lane, task, want string
+	}{
+		{"orchestrator", "", flash + "#low"},
+		{"orchestrator", "incident storm", flash + "#low"},
+		{"mechanic", "refactor the parser", small},
+		{"mechanic", "", small},
+		{"coder", "fix the typo", flash + "#low"},
+		{"coder", "refactor the router package", heavy},
+		{"coder", "multi-lane incident storm", heavy},
+		{"reviewer", "routine spot check", flash + "#low"},
+		{"reviewer", "security audit", flash + "#high"},
+		{"reviewer", "multi-lane incident", flash + "#max"},
+		{"unknown-lane", "", ""},
+	}
+	for _, tt := range tests {
+		if got := OpenCodeModelForLane(tt.lane, tt.task); got != tt.want {
+			t.Errorf("OpenCodeModelForLane(%q, %q) = %q, want %q", tt.lane, tt.task, got, tt.want)
+		}
 	}
 }

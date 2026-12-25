@@ -72,10 +72,13 @@ var laneSpecs = map[string]LaneSpec{
 	"orchestrator": {
 		Lane:           "orchestrator",
 		PrimaryHarness: "agy",
-		// Cost-tiered default (ADR-0025 §2): coordinators start on the cheap
-		// Helium tier; the expensive Orchestrator (Neon) tier is reserved for
-		// complex planning/research keyword escalation.
-		DefaultModels: []string{"Gemini Helium (Medium)", "Orchestrator (Neon)"},
+		// Cost-tiered default (ADR-0025 §2): coordinators start on the lightest
+		// Carbon tier (skills/which-model/references/routing.md documents
+		// Orchestrator (Carbon) for routine coordination — suitable, not just
+		// cheap), escalate to Helium on planning/research keywords, and reach
+		// the expensive Orchestrator (Neon) tier only on fleet-scale pressure
+		// keyword escalation.
+		DefaultModels: []string{"Orchestrator (Carbon)", "Gemini Helium (Medium)", "Orchestrator (Neon)"},
 	},
 	"coder": {
 		Lane:           "coder",
@@ -215,9 +218,11 @@ func DefaultModelsForHarness(harness string) []string {
 
 // OpenCode effort ladder for the GLM Flash Latest default model
 // (openrouter/~z-ai/glm-flash-latest). The ladder is low / high / max and has
-// NO medium tier: every lane starts LOW, hard coding/research keywords
-// escalate to HIGH, and only fleet-scale pressure work takes the top MAX
-// budget.
+// NO medium tier: lanes start LOW, hard coding/review keywords escalate to
+// HIGH, and only fleet-scale pressure work takes the top MAX budget. The
+// effort ladder applies only where the lane keeps the flash model (reviewer);
+// coder escalation switches to the heavier glm-5.2 id and coordinators are
+// clamped to LOW (OpenCodeModelForLane).
 var ocMaxKeywords = []string{"incident", "storm", "multi-lane", "design review"}
 
 // ocHardKeywordsByLane maps a lane to the keywords that escalate its oc
@@ -228,6 +233,17 @@ var ocHardKeywordsByLane = map[string][]string{
 	"mechanic":     {"architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex"},
 	"reviewer":     {"security", "audit", "deep", "thorough", "threat", "architect"},
 }
+
+// OpenCode model ids used by the lane-determined main-loop mapping
+// (ADR-0025 §2). Each id is verified against ~/.config/opencode/opencode.jsonc
+// and the `opencode models` listing: the flash id is the opencode.jsonc
+// `model` entry, the small id is the `small_model` entry, and the heavy id is
+// the GLM flagship configured for heavy coding lanes.
+const (
+	ocFlashModel = "openrouter/~z-ai/glm-flash-latest"
+	ocSmallModel = "openrouter/deepseek/deepseek-v4.1-flash"
+	ocHeavyModel = "openrouter/z-ai/glm-5.2"
+)
 
 // OpenCodeVariantForLane returns the GLM Flash effort variant a lane starts
 // on when the routed harness is opencode and no explicit model is set: every
@@ -247,8 +263,13 @@ func OpenCodeVariantForLane(lane string) string {
 // OpenCodeVariantForTask returns the task-escalated GLM Flash effort variant
 // for a lane: the lane default (LOW), HIGH when the task text names hard
 // work per the lane's escalation set, and MAX only when it names fleet-scale
-// pressure work.
+// pressure work. Coordinator lanes (orchestrator) are clamped to LOW
+// regardless of task text — coordinators never sit above LOW fleet-wide;
+// their tier moves live on the agy side and in the lane-to-model mapping.
 func OpenCodeVariantForTask(lane, task string) string {
+	if NormalizeLane(lane) == "orchestrator" {
+		return "low"
+	}
 	lower := strings.ToLower(task)
 	if containsAny(lower, ocMaxKeywords...) {
 		return "max"
@@ -259,22 +280,35 @@ func OpenCodeVariantForTask(lane, task string) string {
 	return OpenCodeVariantForLane(lane)
 }
 
-// OpenCodeModelForLane returns the OpenCode model reference for a lane/task:
-// the harness's configured default model ("default" — the `model` entry in
-// opencode.jsonc, GLM Flash Latest on this fleet) with the OpenCode
-// "provider/model#variant" effort suffix. Unknown lanes return "".
+// OpenCodeModelForLane returns the OpenCode main-loop model reference for a
+// lane/task (ADR-0025 §2, directive B): the LANE determines the MODEL, not
+// just the effort variant. Light mechanical lanes ride the small_model
+// (openrouter/deepseek/deepseek-v4.1-flash); coordinators stay on GLM Flash
+// Latest at #low; heavy coding keywords escalate the coder lane to GLM 5.2
+// (a model switch, replacing the effort step on the same id); the reviewer
+// lane keeps GLM Flash Latest and escalates effort (#low/#high/#max). Model
+// ids are verified against ~/.config/opencode/opencode.jsonc and `opencode
+// models`. Unknown lanes return "".
 func OpenCodeModelForLane(lane, task string) string {
 	variant := OpenCodeVariantForTask(lane, task)
-	if variant == "" {
+	switch NormalizeLane(lane) {
+	case "orchestrator":
+		return ocFlashModel + "#low"
+	case "mechanic":
+		return ocSmallModel
+	case "coder":
+		if variant == "high" || variant == "max" {
+			return ocHeavyModel
+		}
+		return ocFlashModel + "#low"
+	case "reviewer":
+		if variant == "" {
+			return ""
+		}
+		return ocFlashModel + "#" + variant
+	default:
 		return ""
 	}
-	return DefaultModelsForHarness("opencode")[0] + "#" + variant
-}
-
-// complexOrchestratorTask reports whether task text names multi-lane planning
-// or research work that justifies the expensive Neon tier on agy.
-func complexOrchestratorTask(lower string) bool {
-	return containsAny(lower, "architect", "research", "migration", "multi-lane", "incident", "storm", "design review")
 }
 
 // RulesBackend is the pure-Go, zero-dependency deterministic scorer (ADR-0025 §3).
@@ -297,9 +331,15 @@ func (r *RulesBackend) Route(_ context.Context, lane string, task string) (Decis
 	if lower != "" {
 		switch spec.Lane {
 		case "orchestrator":
-			if complexOrchestratorTask(lower) {
+			// Three-step ladder (ADR-0025 §2): planning/research keywords
+			// escalate Carbon -> Helium; fleet-scale pressure keywords
+			// escalate to Orchestrator (Neon).
+			if containsAny(lower, ocMaxKeywords...) {
+				model = spec.DefaultModels[2]
+				reason = fmt.Sprintf("pressure orchestrator task matched neon tier on primary %s", spec.PrimaryHarness)
+			} else if containsAny(lower, ocHardKeywordsByLane["orchestrator"]...) {
 				model = spec.DefaultModels[1]
-				reason = fmt.Sprintf("complex orchestrator task matched neon tier on primary %s", spec.PrimaryHarness)
+				reason = fmt.Sprintf("complex orchestrator task matched helium tier on primary %s", spec.PrimaryHarness)
 			}
 		case "coder":
 			if containsAny(lower, "architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex") {

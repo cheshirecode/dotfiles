@@ -29,6 +29,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/merge"
+	"github.com/cheshirecode/fleet/internal/router"
 	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/sweep"
 	"github.com/cheshirecode/fleet/internal/telemetry"
@@ -1555,6 +1556,10 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	harness := agent.NormalizeHarness(opts.harness)
+	// ADR-0025 §2: consult the deterministic router for the spawn tier when
+	// flags left harness/model unset, and carry the resolved model as the
+	// fleet.model label the child's agent-exec will honor.
+	harness, model := routeSpawn(ctx, lane, taskBody, harness, opts.model, cfg, deps)
 	lineage := opts.lineage
 	if lineage == "" {
 		lineage = name
@@ -1573,8 +1578,8 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if harness != "" {
 		labels = append(labels, "fleet.harness="+harness)
 	}
-	if opts.model != "" {
-		labels = append(labels, "fleet.model="+opts.model)
+	if model != "" {
+		labels = append(labels, "fleet.model="+model)
 	}
 	if wtPath != "" {
 		labels = append(labels, "fleet.worktree="+wtPath)
@@ -1670,7 +1675,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 			Lineage:  lineage,
 			Gen:      nextGen,
 			Harness:  harness,
-			Model:    opts.model,
+			Model:    model,
 			Worktree: wtPath,
 			TaskSent: sent,
 		}
@@ -2971,6 +2976,11 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
 
+	// ADR-0025 §2: when the old terminal carried no explicit model, route the
+	// replacement's tier from the lane and the handoff text; an explicit
+	// fleet.model label keeps winning (routeSpawn returns early).
+	harness, model = routeSpawn(ctx, lane, handoffBody, harness, model, cfg, deps)
+
 	// ADR-0016 item 4: startup-size pre-check. After the handoff is written
 	// and before the replacement starts, estimate first reply + handoff
 	// bytes/3 against the startup line. Over it, stop with startup_too_big
@@ -3594,6 +3604,18 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	// ADR-0025 §2: with a --lane but no explicit model, consult the router
+	// for the lane-default tier (the task text is not available at
+	// agent-exec resolution time — it is delivered as the session's first
+	// message by the template mechanism). For agy this flows onto --model
+	// in the built argv; for opencode the model stays codified-but-latent
+	// (the interactive root command takes no model flag).
+	if opts.Model == "" && opts.Lane != "" {
+		if rCfg, cfgErr := config.Load(config.ConfigFile(deps.Getenv)); cfgErr == nil {
+			opts.Harness, opts.Model = routeSpawn(ctx, opts.Lane, "", opts.Harness, "", rCfg, deps)
+		}
+	}
+
 	resolved, err := agent.Resolve(ctx, opts, deps.AgentEnv)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: agent-exec: %v\n", err)
@@ -3613,8 +3635,38 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
-func parentContext(ctx context.Context, parentID string, deps Deps) (int, string, string) {
-	termID := parentID
+// routeSpawn consults router.Resolve (ADR-0025 §1 level 5) for the spawn
+// path when harness or model are otherwise unset, and carries the resolved
+// decision: the fleet.model terminal label (fleet new / fleet cycle) or
+// --model on argv (agy via agent-exec). The router carries tier models only
+// for the agy and opencode harnesses — other harnesses keep their own
+// default model and no fleet.model label is stamped. Best-effort: on a
+// router error the previous flags/labels/config/env resolution applies
+// unchanged.
+func routeSpawn(ctx context.Context, lane, task, harness, model string, cfg *config.Config, deps Deps) (string, string) {
+	if harness != "" && model != "" {
+		return harness, model
+	}
+	env := router.Env{
+		Getenv:   deps.Getenv,
+		LookPath: deps.LookPath,
+		Config:   cfg,
+	}
+	res, err := router.Resolve(ctx, router.Request{Lane: lane, Task: task, Harness: harness, Model: model}, env)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: router: %v (falling back to flags/labels/config/env)\n", err)
+		return harness, model
+	}
+	if harness == "" {
+		harness = res.Harness
+	}
+	if model == "" && (res.Harness == "agy" || res.Harness == "opencode") {
+		model = res.Model
+	}
+	return harness, model
+}
+
+func parentContext(ctx context.Context, parentID string, deps Deps) (int, string, string) {	termID := parentID
 	if termID == "" {
 		termID = deps.Getenv("HC_TERMINAL_ID")
 	}
