@@ -267,9 +267,10 @@ func (r *RateLimiter) Allow(sender string) bool {
 // ---- Pruning ----
 
 // PruneOlderThan removes, under each mailbox's flock, messages that are
-// acknowledged and older than readAge, and body files whose mtime is older
-// than bodyAge. Unread messages are never pruned. It returns the total number
-// of removed messages and body files. A missing mail dir prunes nothing.
+// acknowledged and older than readAge, and unreferenced body files whose mtime
+// is older than bodyAge. Unread messages and any body file still referenced by
+// a surviving message are never pruned. It returns the total number of removed
+// messages and body files. A missing mail dir prunes nothing.
 func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Time) (int, error) {
 	mailDir := filepath.Join(stateDir, "mail")
 	entries, err := os.ReadDir(mailDir)
@@ -281,13 +282,14 @@ func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Ti
 	}
 
 	removed := 0
+	referenced := map[string]bool{}
 	readCutoff := now.Add(-readAge)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
 		}
 		mboxPath := filepath.Join(mailDir, entry.Name())
-		count, err := pruneMailbox(mboxPath, readCutoff)
+		count, err := pruneMailbox(mboxPath, readCutoff, referenced)
 		if err != nil {
 			return removed, err
 		}
@@ -307,6 +309,9 @@ func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Ti
 		if entry.IsDir() {
 			continue
 		}
+		if referenced[entry.Name()] {
+			continue
+		}
 		path := filepath.Join(bodies, entry.Name())
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -323,7 +328,7 @@ func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Ti
 	return removed, nil
 }
 
-func pruneMailbox(mboxPath string, readCutoff time.Time) (int, error) {
+func pruneMailbox(mboxPath string, readCutoff time.Time, referenced map[string]bool) (int, error) {
 	unlock, err := lockMailbox(mboxPath, true)
 	if err != nil {
 		return 0, err
@@ -340,6 +345,9 @@ func pruneMailbox(mboxPath string, readCutoff time.Time) (int, error) {
 		if m.Acked && messageTime(m).Before(readCutoff) {
 			removed++
 			continue
+		}
+		if ref := strings.TrimSpace(m.BodyRef); ref != "" {
+			referenced[ref] = true
 		}
 		kept = append(kept, m)
 	}

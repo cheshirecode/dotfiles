@@ -189,8 +189,8 @@ func argPath(args map[string]any) string {
 	for _, key := range []string{
 		"file_path", "filePath",
 		"notebook_path", "notebookPath",
-		"target_file", "targetFile",
-		"path", "filename", "file",
+		"target_file", "targetFile", "TargetFile",
+		"path", "Path", "filename", "file",
 	} {
 		if v, ok := args[key]; ok {
 			if s, ok := v.(string); ok && s != "" {
@@ -297,7 +297,9 @@ var approvedStandalone = map[string]bool{
 }
 
 var knownDenials = map[string]string{
-	"hc":     "raw hc commands are not allowed here — orchestrate with fleet (new/send/report/await) instead",
+	"hc":     "raw hc commands are not allowed here — orchestrate with fleet (new/send/read/stop/close/report) instead",
+	"sleep":  "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
+	"watch":  "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
 	"rm":     "file deletion is hands-on work",
 	"mv":     "file moves are hands-on work",
 	"cp":     "file copies are hands-on work",
@@ -324,6 +326,23 @@ var knownDenials = map[string]string{
 	"pip":    "package mutation is hands-on work",
 	"ruff":   "lint/fix commands are hands-on work",
 	"shellcheck": "lint commands are hands-on work",
+}
+
+var fleetOrchestratorAllowed = map[string]bool{
+	"new": true, "send": true, "read": true, "stop": true, "close": true,
+	"cycle": true, "ls": true, "status": true, "get": true, "tree": true,
+	"telemetry": true, "who": true, "discover": true, "gen": true,
+	"mail": true, "report": true, "busy": true, "bridge": true,
+	"ready-to-cycle": true, "doctor": true, "sweep": true, "layout": true,
+}
+
+var fleetOrchestratorDenials = map[string]string{
+	"run":        "fleet run executes hands-on work directly; delegate to a worker with fleet new --role coder|mechanic or fleet send",
+	"await":      "fleet await blocks the coordinator turn; dispatch async with fleet new/send and yield the turn so fleet report wakes you",
+	"agent-exec": "fleet agent-exec starts an interactive agent session directly; delegate with fleet new instead",
+	"setup":      "fleet setup mutates harness configuration and is not allowed in orchestrator sessions",
+	"station":    "fleet station manages the daemon lifecycle and is not allowed in orchestrator sessions",
+	"hook":       "fleet hook is an internal hook handler and is not an orchestrator control command",
 }
 
 var gitReadOnly = map[string]bool{
@@ -386,6 +405,28 @@ func gitBranchAllowed(args []string) (bool, string) {
 	return true, ""
 }
 
+// tailHasFollow reports whether tail args request follow mode (-f, -F,
+// --follow, --follow=..., or combined short flags containing f/F).
+// Scanning stops at "--".
+func tailHasFollow(args []string) (bool, string) {
+	for _, a := range args {
+		unquoted := strings.Trim(a, `'"`)
+		if unquoted == "--" {
+			break
+		}
+		if unquoted == "-" || !strings.HasPrefix(unquoted, "-") {
+			continue
+		}
+		if unquoted == "-f" || unquoted == "-F" || unquoted == "--follow" || strings.HasPrefix(unquoted, "--follow=") {
+			return true, unquoted
+		}
+		if !strings.HasPrefix(unquoted, "--") && strings.ContainsAny(unquoted[1:], "fF") {
+			return true, unquoted
+		}
+	}
+	return false, ""
+}
+
 // segmentAllowed checks one chained/piped shell segment. It reports the raw
 // failing token in the reason so the deny message names the offending command.
 func segmentAllowed(seg string) (bool, string) {
@@ -404,6 +445,24 @@ func segmentAllowed(seg string) (bool, string) {
 	args := fields[i+1:]
 	switch name {
 	case "fleet":
+		if len(args) == 0 {
+			return false, `fleet subcommand "" is not on the orchestrator fast/async allowlist`
+		}
+		sub := args[0]
+		if strings.HasPrefix(sub, "-") {
+			return false, fmt.Sprintf("fleet flags before subcommand (%q) are not allowed on the orchestrator allowlist", sub)
+		}
+		if reason, denied := fleetOrchestratorDenials[sub]; denied {
+			return false, reason
+		}
+		if fleetOrchestratorAllowed[sub] {
+			return true, ""
+		}
+		return false, fmt.Sprintf("fleet subcommand %q is not on the orchestrator fast/async allowlist", sub)
+	case "tail":
+		if follow, flag := tailHasFollow(args); follow {
+			return false, fmt.Sprintf("tail %s blocks the coordinator turn — dispatch async via fleet new/send and yield the turn", flag)
+		}
 		return true, ""
 	case "git":
 		if len(args) == 0 {

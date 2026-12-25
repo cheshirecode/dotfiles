@@ -248,6 +248,9 @@ func TestEvaluate_OrchestratorEdits(t *testing.T) {
 		{name: "repo file denied", tool: "edit_file", args: map[string]any{"filePath": "/srv/x/repo/main.go"}, allow: false},
 		{name: "notebook denied", tool: "NotebookEdit", args: map[string]any{"notebook_path": "/repo/n.ipynb"}, allow: false},
 		{name: "tmp outside", tool: "edit", args: map[string]any{"path": "/var/tmp/evil"}, allow: false},
+		{name: "agy capital Path tmp allowed", tool: "write_file", args: map[string]any{"Path": "/tmp/note.md"}, allow: true},
+		{name: "agy capital Path repo denied", tool: "edit_file", args: map[string]any{"Path": "/srv/x/repo/main.go"}, allow: false},
+		{name: "agy capital TargetFile tmp allowed", tool: "write_to_file", args: map[string]any{"TargetFile": "/tmp/target.md"}, allow: true},
 		{name: "missing path fails closed", tool: "edit", args: map[string]any{"old_string": "a"}, allow: false},
 	}
 
@@ -266,6 +269,9 @@ func TestEvaluate_OrchestratorEdits(t *testing.T) {
 					if !strings.Contains(d.Reason, want) {
 						t.Fatalf("deny reason %q missing %q", d.Reason, want)
 					}
+				}
+				if tc.name == "agy capital Path repo denied" && strings.Contains(d.Reason, "could not determine the target path") {
+					t.Fatalf("deny reason %q failed closed instead of recognizing capital Path", d.Reason)
 				}
 			}
 		})
@@ -870,5 +876,136 @@ func TestInstall_AgyHookNameNesting(t *testing.T) {
 	raw2, _ := os.ReadFile(filepath.Join(home, ".gemini", "config", "hooks.json"))
 	if string(raw2) != before {
 		t.Fatalf("second Install rewrote agy hooks.json:\n%s\nvs\n%s", before, raw2)
+	}
+}
+
+func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+
+	tests := []struct {
+		name       string
+		command    string
+		allow      bool
+		wantSubstr string
+	}{
+		// Denied fleet subcommands (fail-closed + tailored nudges).
+		{
+			name:       "fleet run bash python heredoc denied",
+			command:    `fleet run -- bash -lc "python3 -c 'print(1)'"`,
+			allow:      false,
+			wantSubstr: "fleet run executes hands-on work directly; delegate to a worker with fleet new --role coder|mechanic or fleet send",
+		},
+		{
+			name:       "fleet await denied with async-yield nudge",
+			command:    "fleet await t2k --timeout 60",
+			allow:      false,
+			wantSubstr: "fleet await blocks the coordinator turn; dispatch async with fleet new/send and yield the turn so fleet report wakes you",
+		},
+		{
+			name:       "fleet agent-exec denied",
+			command:    "fleet agent-exec --role coder",
+			allow:      false,
+			wantSubstr: "starts an interactive agent session directly",
+		},
+		{
+			name:       "fleet setup denied",
+			command:    "fleet setup",
+			allow:      false,
+			wantSubstr: "not allowed",
+		},
+		{
+			name:       "fleet station serve denied",
+			command:    "fleet station serve",
+			allow:      false,
+			wantSubstr: "not allowed",
+		},
+		{
+			name:       "fleet hook denied",
+			command:    "fleet hook pre-tool --harness agy",
+			allow:      false,
+			wantSubstr: "not an orchestrator control command",
+		},
+		{
+			name:       "bare fleet denied fail-closed",
+			command:    "fleet",
+			allow:      false,
+			wantSubstr: "not on the orchestrator fast/async allowlist",
+		},
+		{
+			name:       "unknown fleet subcommand denied fail-closed",
+			command:    "fleet unknown",
+			allow:      false,
+			wantSubstr: `fleet subcommand "unknown" is not on the orchestrator fast/async allowlist`,
+		},
+		{
+			name:       "fleet flag before subcommand denied",
+			command:    "fleet --help",
+			allow:      false,
+			wantSubstr: `fleet flags before subcommand ("--help") are not allowed on the orchestrator allowlist`,
+		},
+		{
+			name:       "fleet short flag before subcommand denied",
+			command:    "fleet -v ls",
+			allow:      false,
+			wantSubstr: `fleet flags before subcommand ("-v") are not allowed on the orchestrator allowlist`,
+		},
+
+		// Allowed fast async control commands.
+		{name: "fleet new allowed", command: "fleet new --role coder -- fix it", allow: true},
+		{name: "fleet send allowed", command: "fleet send t2k status?", allow: true},
+		{name: "fleet ls allowed", command: "fleet ls --all", allow: true},
+		{name: "fleet mail inbox allowed", command: "fleet mail inbox --unread", allow: true},
+		{name: "fleet busy allowed", command: "fleet busy --ttl 10m", allow: true},
+		{name: "fleet report allowed", command: "fleet report done", allow: true},
+		{name: "fleet ready-to-cycle allowed", command: "fleet ready-to-cycle --note ok", allow: true},
+		{name: "fleet layout new-space allowed", command: "fleet layout new-space work", allow: true},
+
+		// tail following flags denied; non-following allowed.
+		{name: "tail -f denied", command: "tail -f /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail -Fn 20 denied", command: "tail -Fn 20 /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail -nf denied", command: "tail -nf /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail --follow denied", command: "tail --follow /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail --follow=descriptor denied", command: "tail --follow=descriptor /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail single-quoted -f denied", command: "tail '-f' /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail double-quoted --follow denied", command: `tail "--follow" /tmp/x`, allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail single-quoted -Fn denied", command: "tail '-Fn' 20 /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},
+		{name: "tail -n 20 allowed", command: "tail -n 20 /tmp/x", allow: true},
+		{name: "tail -- -f allowed", command: "tail -- -f", allow: true},
+
+		// Foreground wait commands denied with async-yield nudge.
+		{
+			name:       "sleep denied",
+			command:    "sleep 5",
+			allow:      false,
+			wantSubstr: "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
+		},
+		{
+			name:       "watch denied",
+			command:    "watch fleet ls",
+			allow:      false,
+			wantSubstr: "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": tc.command}}, env, nil)
+			if tc.allow && d.Decision != DecisionAllow {
+				t.Fatalf("command %q: decision = %+v, want allow", tc.command, d)
+			}
+			if !tc.allow {
+				if d.Decision != DecisionDeny {
+					t.Fatalf("command %q: decision = %+v, want deny", tc.command, d)
+				}
+				if tc.wantSubstr != "" && !strings.Contains(d.Reason, tc.wantSubstr) {
+					t.Fatalf("command %q: reason %q missing %q", tc.command, d.Reason, tc.wantSubstr)
+				}
+				if !strings.Contains(d.Reason, "FLEET_ALLOW_DIRECT=1") {
+					t.Fatalf("command %q: deny reason %q missing bypass hint", tc.command, d.Reason)
+				}
+			}
+		})
 	}
 }

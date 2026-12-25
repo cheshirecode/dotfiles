@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
@@ -34,6 +35,9 @@ const (
 
 	// DefaultBudgetInterval is how often the station checks peer context budgets.
 	DefaultBudgetInterval = 15 * time.Second
+
+	// DefaultDigestInterval is how often suppressed status/done mail becomes due for a digest ring.
+	DefaultDigestInterval = 15 * time.Minute
 
 	// DefaultBusyTTL is the default lease duration for POST /respawn/busy.
 	DefaultBusyTTL = 10 * time.Minute
@@ -138,6 +142,7 @@ type Peer struct {
 	Gen           string `json:"gen,omitempty"`
 	Lane          string `json:"lane,omitempty"`
 	Harness       string `json:"harness,omitempty"`
+	Scope         string `json:"scope,omitempty"`
 	Space         string `json:"space,omitempty"`
 	Lifecycle     string `json:"lifecycle,omitempty"`
 	DieWithParent bool   `json:"die_with_parent,omitempty"`
@@ -317,6 +322,19 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 	}
 	caller := peers[callerIdx]
 
+	if strings.TrimSpace(caller.Scope) != "" {
+		out := []Peer{}
+		for _, p := range peers {
+			if p.Address == caller.Address {
+				continue
+			}
+			if CanReachScope(caller, p) {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
 	children := []Peer{}
 	for _, p := range peers {
 		if p.Address == caller.Address {
@@ -357,6 +375,31 @@ func FilterScope(peers []Peer, callerAddr string, all bool) []Peer {
 	}
 
 	return []Peer{}
+}
+
+// CanReachScope reports whether caller may see or reach target under ADR-0018
+// hierarchical fleet.scope rules. Root callers (empty/invalid normalized scope)
+// reach everything; scoped callers reach targets in S or under S/, their direct
+// parent one hop up, and coordinators (fleet-orchestrator or gen 0).
+func CanReachScope(caller, target Peer) bool {
+	s, err := config.NormalizeScope(caller.Scope)
+	if err != nil || s == "" {
+		return true
+	}
+	t, err := config.NormalizeScope(target.Scope)
+	if err != nil {
+		t = ""
+	}
+	if t == s || strings.HasPrefix(t, s+"/") {
+		return true
+	}
+	if isChildPeer(caller, target) {
+		return true
+	}
+	if target.Lane == "fleet-orchestrator" || target.Gen == "0" {
+		return true
+	}
+	return false
 }
 
 func isChildPeer(child, parent Peer) bool {
@@ -461,6 +504,7 @@ func ListPeers(ctx context.Context, client *hc.Client) ([]Peer, error) {
 			Gen:           labels["fleet.gen"],
 			Lane:          labels["fleet.lane"],
 			Harness:       labels["fleet.harness"],
+			Scope:         labels["fleet.scope"],
 			Space:         labels["herdr.space"],
 			Lifecycle:     DeriveLifecycle(labels, dwp),
 			DieWithParent: dwp,
@@ -521,6 +565,7 @@ type ServerOptions struct {
 	AutoRespawn    bool
 	RespawnTokens  int
 	BudgetInterval time.Duration
+	DigestInterval time.Duration
 	Getenv         func(string) string
 	CycleFunc      func(ctx context.Context, addr string) error
 	StateDir       string
@@ -562,6 +607,16 @@ type Server struct {
 	respawnStates  map[string]RespawnState
 	workProbe      ActiveWorkProbe
 	storm          *StormGuard
+	digestInterval time.Duration
+	ringStates     map[string]ringTrack
+	lastDigest     map[string]time.Time
+}
+
+type ringTrack struct {
+	attempts int
+	lastRing time.Time
+	nextRing time.Time
+	stopped  bool
 }
 
 // NewServer constructs a station Server.
@@ -573,6 +628,10 @@ func NewServer(cfg ServerConfig) *Server {
 	budgetInterval := cfg.Options.BudgetInterval
 	if budgetInterval <= 0 {
 		budgetInterval = DefaultBudgetInterval
+	}
+	digestInterval := cfg.Options.DigestInterval
+	if digestInterval <= 0 {
+		digestInterval = DefaultDigestInterval
 	}
 	stateDir := cfg.StateDir
 	if cfg.Options.StateDir != "" {
@@ -606,6 +665,9 @@ func NewServer(cfg ServerConfig) *Server {
 		respawnStates:  map[string]RespawnState{},
 		workProbe:      cfg.Options.ActiveWorkProbe,
 		storm:          cfg.Options.StormGuard,
+		digestInterval: digestInterval,
+		ringStates:     map[string]ringTrack{},
+		lastDigest:     map[string]time.Time{},
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -1093,6 +1155,14 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 	// gate above rather than disabling auto-respawn outright.
 	if s.workProbe != nil && pid > 0 {
 		if res, err := s.workProbe.Probe(pid); err == nil && res == WorkRunning {
+			holdMsg := fmt.Sprintf("held: active tool subprocess (pid %d)", pid)
+			s.budgetMu.Lock()
+			st := s.respawnStates[key]
+			st.LastError = truncateLastError(holdMsg)
+			s.respawnStates[key] = st
+			s.saveRespawnStatesLocked()
+			s.budgetMu.Unlock()
+			_, _ = fmt.Fprintf(os.Stderr, "station: auto-cycle %s (%s) %s\n", addr, key, holdMsg)
 			return
 		}
 	}
@@ -1133,7 +1203,8 @@ func (s *Server) tryAutoCycle(ctx context.Context, addr, key string, now time.Ti
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
-// live peers whose status is not "working".
+// live peers whose status is not "working", applying ShouldRingKind triage
+// and ReRingDelay escalating re-ring scheduling for unacked messages.
 func (s *Server) FlushPending(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1145,6 +1216,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := s.nowFunc().UTC()
 	for _, p := range peers {
 		if p.Address == "" || strings.EqualFold(p.Status, "working") {
 			continue
@@ -1157,15 +1229,79 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		subtreeQuiet := true
 		for _, m := range msgs {
-			if m.Delivered || m.Acked {
+			if m.Acked {
+				continue
+			}
+			k := normalizeKind(m.Kind)
+			if k != "status" && k != "done" {
+				subtreeQuiet = false
+				break
+			}
+		}
+		last := s.lastDigest[lineageKey]
+		digestDue := !last.IsZero() && !now.Before(last.Add(s.digestInterval))
+		for _, m := range msgs {
+			if m.Acked {
+				continue
+			}
+			rkey := lineageKey + "\x00" + m.ID
+			if !m.Delivered {
+				if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
+					if s.lastDigest[lineageKey].IsZero() {
+						s.lastDigest[lineageKey] = now
+					}
+					continue
+				}
+				if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
+					// Leave queued for the next flush tick.
+					continue
+				}
+				_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
+				if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
+					s.lastDigest[lineageKey] = now
+				}
+				delay := ReRingDelay(0)
+				s.ringStates[rkey] = ringTrack{
+					attempts: 0,
+					lastRing: now,
+					nextRing: now.Add(delay),
+					stopped:  delay == 0,
+				}
+				continue
+			}
+			// Already delivered, still unacked: escalate re-rings per ReRingDelay.
+			rt, ok := s.ringStates[rkey]
+			if !ok {
+				delay := ReRingDelay(0)
+				s.ringStates[rkey] = ringTrack{
+					attempts: 0,
+					lastRing: now,
+					nextRing: now.Add(delay),
+					stopped:  delay == 0,
+				}
+				continue
+			}
+			if rt.stopped || now.Before(rt.nextRing) {
+				continue
+			}
+			if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
 				continue
 			}
 			if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
-				// Leave queued for the next flush tick.
 				continue
 			}
-			_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
+			rt.attempts++
+			rt.lastRing = now
+			nextDelay := ReRingDelay(rt.attempts)
+			if nextDelay == 0 {
+				rt.stopped = true
+				rt.nextRing = time.Time{}
+			} else {
+				rt.nextRing = now.Add(nextDelay)
+			}
+			s.ringStates[rkey] = rt
 		}
 	}
 	return nil

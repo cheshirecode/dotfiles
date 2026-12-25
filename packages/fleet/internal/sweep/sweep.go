@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cheshirecode/fleet/internal/mail"
 )
 
 // MaxNoteBytes is the hard 3 KiB bridge/note memory cap (ADR-0011).
@@ -34,6 +36,12 @@ const MaxWalkPaths = 500000
 // DefaultStaleAfter is the age at which a closed, unreferenced note becomes a
 // stale_candidate (reported only; never removed automatically).
 const DefaultStaleAfter = 30 * 24 * time.Hour
+
+// DefaultMailReadAge is the default retention for acknowledged mail entries.
+const DefaultMailReadAge = 14 * 24 * time.Hour
+
+// DefaultMailBodyAge is the default retention for stored long-body mail files.
+const DefaultMailBodyAge = 30 * 24 * time.Hour
 
 // openWorkWords mark sections that may still be load-bearing.
 var openWorkWords = []string{"TODO", "FIXME", "BLOCKED", "reminder", "pending", "follow-up", "waiting"}
@@ -64,6 +72,10 @@ type Options struct {
 	LiveLineages map[string]bool
 	// StaleAfter overrides DefaultStaleAfter.
 	StaleAfter time.Duration
+	// MailReadAge overrides DefaultMailReadAge for pruning acknowledged mail.
+	MailReadAge time.Duration
+	// MailBodyAge overrides DefaultMailBodyAge for pruning stored body files.
+	MailBodyAge time.Duration
 	// Now overrides time.Now for deterministic stale detection.
 	Now func() time.Time
 }
@@ -115,6 +127,7 @@ type Report struct {
 	WorklogOverCap  int              `json:"worklog_over_cap"`
 	Store           []StoreEntry     `json:"store,omitempty"`
 	StoreTruncated  bool             `json:"store_truncated,omitempty"`
+	PrunedMail      int              `json:"pruned_mail"`
 }
 
 // Run performs the audits configured in opts and returns a Report.
@@ -140,6 +153,21 @@ func Run(opts Options) (Report, error) {
 	if dir := strings.TrimSpace(opts.StateDir); dir != "" {
 		if err := auditStore(dir, &rep); err != nil {
 			return rep, err
+		}
+		if !opts.DryRun {
+			readAge := opts.MailReadAge
+			if readAge <= 0 {
+				readAge = DefaultMailReadAge
+			}
+			bodyAge := opts.MailBodyAge
+			if bodyAge <= 0 {
+				bodyAge = DefaultMailBodyAge
+			}
+			pruned, err := mail.PruneOlderThan(dir, readAge, bodyAge, opts.Now())
+			if err != nil {
+				return rep, fmt.Errorf("sweep: prune mail: %w", err)
+			}
+			rep.PrunedMail = pruned
 		}
 	}
 	return rep, nil

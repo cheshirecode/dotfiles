@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cheshirecode/fleet/internal/agent"
 	"github.com/cheshirecode/fleet/internal/bridge"
@@ -374,7 +375,7 @@ func TestListReportStopCloseAndSetup(t *testing.T) {
 			t.Fatalf("report rc=%d", rc)
 		}
 		sendArgs := mock.findCall("send")
-		if len(sendArgs) != 3 || sendArgs[1] != "t1" || sendArgs[2] != "done ok" {
+		if len(sendArgs) != 3 || sendArgs[1] != "t1" || sendArgs[2] != "[done] ok" {
 			t.Fatalf("unexpected send call: %v", sendArgs)
 		}
 
@@ -2200,7 +2201,7 @@ func TestMultiLevelCycle_LineageRoutingAndMail(t *testing.T) {
 		}
 	}
 
-	// 5. Ambiguous parent lineage fails closed (exit 3).
+	// 5. Ambiguous parent lineage queues unread in mailbox (ADR-0022: exit 0).
 	mock.getByID["t12"] = `{"address":"t12","name":"fl1-orchestrator-3","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-g1"}}`
 	mock.lsJSON = `{"terminals":[
 		{"address":"t11","name":"fl1-orchestrator-2","state":"live"},
@@ -2210,10 +2211,10 @@ func TestMultiLevelCycle_LineageRoutingAndMail(t *testing.T) {
 	mock.calls = nil
 	out.Reset()
 	stderr.Reset()
-	if rc := Run(context.Background(), []string{"report", "ambig"}, deps); rc != 3 {
-		t.Fatalf("ambiguous report rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+	if rc := Run(context.Background(), []string{"report", "ambig"}, deps); rc != 0 {
+		t.Fatalf("ambiguous report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "ambiguous live parent lineage lin-g1") {
+	if !strings.Contains(stderr.String(), "queued in mailbox for lineage lin-g1") || !strings.Contains(stderr.String(), "ambiguous live parent lineage") {
 		t.Fatalf("unexpected stderr: %q", stderr.String())
 	}
 }
@@ -3386,5 +3387,785 @@ func TestCmdDoctor_Fix(t *testing.T) {
 		}
 		cancel()
 		<-errCh
+	})
+}
+
+func TestADR0018_Wave1_LimitsBudgetsAndScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("new validates --scope and inherits from parent", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME":  t.TempDir(),
+			"XDG_CONFIG_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--scope", "bad/../scope", "--", "task"}, deps); rc != 2 {
+			t.Fatalf("invalid scope rc=%d, want 2 (stderr=%q)", rc, stderr.String())
+		}
+
+		mock = newMockHC()
+		mock.getByID["tP"] = `{"address":"tP","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lineage":"lin-p","fleet.scope":"team/a"}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID":  "tP",
+			"XDG_STATE_HOME":  t.TempDir(),
+			"XDG_CONFIG_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "inherited task"}, deps); rc != 0 {
+			t.Fatalf("inherited scope rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if runArgs := strings.Join(mock.findCall("run"), " "); !strings.Contains(runArgs, "fleet.scope=team/a") {
+			t.Fatalf("run args %q missing inherited fleet.scope=team/a", runArgs)
+		}
+	})
+
+	t.Run("new enforces limits.toml depth, children, local_tabs and budgets.toml ancestor scope", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		emptyCfg := filepath.Join(dir, "config")
+		_ = os.WriteFile(emptyCfg, []byte(""), 0o600)
+
+		// depth = 0 refuses gen 0.
+		limDepth := filepath.Join(dir, "limits-depth.toml")
+		_ = os.WriteFile(limDepth, []byte("depth = 0\nunknown_key = 42\n"), 0o600)
+		mock := newMockHC()
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HERDR_FLEET_LIMITS": limDepth,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("depth=0 rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "unknown_key") {
+			t.Errorf("expected unknown_key warning on stderr, got %q", stderr.String())
+		}
+
+		// local_tabs = 0 refuses local start even when 0 tabs exist.
+		limLocal := filepath.Join(dir, "limits-local.toml")
+		_ = os.WriteFile(limLocal, []byte("local_tabs = 0\n"), 0o600)
+		mock = newMockHC()
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HERDR_FLEET_LIMITS": limLocal,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("local_tabs=0 rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+
+		// children = 1 refuses when parent already has 1 live child.
+		limChildren := filepath.Join(dir, "limits-children.toml")
+		_ = os.WriteFile(limChildren, []byte("children = 1\n"), 0o600)
+		mock = newMockHC()
+		mock.getByID["tP"] = `{"address":"tP","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lineage":"lin-p"}}`
+		mock.lsJSON = `{"terminals":[{"address":"tC1","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.parent_lineage":"lin-p"}}]}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"HERDR_FLEET_LIMITS": limChildren,
+			"HC_TERMINAL_ID":     "tP",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("children=1 rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+
+		// budgets.toml ancestor scope cap: scope:a = 1 blocks new tab in a/b when a/c exists.
+		budFile := filepath.Join(dir, "budgets.toml")
+		_ = os.WriteFile(budFile, []byte("\"scope:a\" = 1\n"), 0o600)
+		mock = newMockHC()
+		mock.lsJSON = `{"terminals":[{"address":"t1","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.scope":"a/c"}}]}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG":  emptyCfg,
+			"HERDR_FLEET_BUDGETS": budFile,
+			"XDG_STATE_HOME":      t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--scope", "a/b", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("ancestor scope budget rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), `scope "a"`) {
+			t.Errorf("expected ancestor scope refusal message, got %q", stderr.String())
+		}
+	})
+
+	t.Run("cycle preserves fleet.scope", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t1"] = `{"address":"t1","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-sc","fleet.scope":"team/x"}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME":  t.TempDir(),
+			"XDG_CONFIG_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"cycle", "--force", "t1"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if runArgs := strings.Join(mock.findCall("run"), " "); !strings.Contains(runArgs, "fleet.scope=team/x") {
+			t.Fatalf("cycle run args %q missing fleet.scope=team/x", runArgs)
+		}
+	})
+
+	t.Run("send and read enforce caller scope reachability", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["tA"] = `{"address":"tA","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.scope":"a"}}`
+		mock.getByID["tB"] = `{"address":"tB","name":"fl1-coder-2","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.scope":"b"}}`
+		mock.getByID["tAB"] = `{"address":"tAB","name":"fl2-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.scope":"a/b"}}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tA",
+			"XDG_STATE_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"send", "tB", "hello"}, deps); rc != 3 {
+			t.Fatalf("out-of-scope send rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if rc := Run(context.Background(), []string{"read", "tB"}, deps); rc != 3 {
+			t.Fatalf("out-of-scope read rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if rc := Run(context.Background(), []string{"send", "tAB", "hello"}, deps); rc != 0 {
+			t.Fatalf("in-scope send rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if rc := Run(context.Background(), []string{"read", "tAB"}, deps); rc != 0 {
+			t.Fatalf("in-scope read rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+	})
+
+	t.Run("doctor surfaces limits and budgets parse warnings", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config")
+		_ = os.WriteFile(cfgPath, []byte(""), 0o600)
+		limPath := filepath.Join(dir, "limits.toml")
+		_ = os.WriteFile(limPath, []byte("weird_limit = 7\n"), 0o600)
+		budPath := filepath.Join(dir, "budgets.toml")
+		_ = os.WriteFile(budPath, []byte("weird_budget = 9\n"), 0o600)
+		deps, out, _ := testDeps(newMockHC(), map[string]string{
+			"HERDR_FLEET_CONFIG":  cfgPath,
+			"HERDR_FLEET_LIMITS":  limPath,
+			"HERDR_FLEET_BUDGETS": budPath,
+			"XDG_STATE_HOME":      t.TempDir(),
+			"HOME":                t.TempDir(),
+		}, map[string]bool{"hc": true, "claude": true})
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+			t.Fatalf("doctor rc=%d, want 0 (out=%q)", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "limits warning:") || !strings.Contains(out.String(), "weird_limit") {
+			t.Errorf("doctor missing limits warning: %q", out.String())
+		}
+		if !strings.Contains(out.String(), "budgets warning:") || !strings.Contains(out.String(), "weird_budget") {
+			t.Errorf("doctor missing budgets warning: %q", out.String())
+		}
+	})
+
+	t.Run("new --scope strips contradictory fleet.scope label", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		emptyCfg := filepath.Join(dir, "config")
+		_ = os.WriteFile(emptyCfg, []byte(""), 0o600)
+
+		mock := newMockHC()
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+			"XDG_CONFIG_HOME":    t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--scope", "team/a", "--label", "fleet.scope=other", "--", "task"}, deps); rc != 0 {
+			t.Fatalf("new with --scope and --label rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		if !strings.Contains(runArgs, "fleet.scope=team/a") {
+			t.Fatalf("run args %q missing fleet.scope=team/a", runArgs)
+		}
+		if strings.Contains(runArgs, "fleet.scope=other") {
+			t.Fatalf("run args %q should not contain contradictory fleet.scope=other", runArgs)
+		}
+
+		// Enforces budget against team/a (not other).
+		budFile := filepath.Join(dir, "budgets.toml")
+		_ = os.WriteFile(budFile, []byte("\"scope:team/a\" = 1\n\"scope:other\" = 5\n"), 0o600)
+		mock = newMockHC()
+		mock.lsJSON = `{"terminals":[{"address":"t1","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.scope":"team/a"}}]}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG":  emptyCfg,
+			"HERDR_FLEET_BUDGETS": budFile,
+			"XDG_STATE_HOME":      t.TempDir(),
+			"XDG_CONFIG_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--scope", "team/a", "--label", "fleet.scope=other", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("expected team/a budget refusal rc=3, got %d (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), `scope "team/a"`) {
+			t.Errorf("expected refusal for scope \"team/a\", got %q", stderr.String())
+		}
+	})
+
+	t.Run("new enforces budgets.toml total_local_tabs including 0 cap", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		emptyCfg := filepath.Join(dir, "config")
+		_ = os.WriteFile(emptyCfg, []byte(""), 0o600)
+
+		budZero := filepath.Join(dir, "budgets-zero.toml")
+		_ = os.WriteFile(budZero, []byte("total_local_tabs = 0\n"), 0o600)
+		mock := newMockHC()
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG":  emptyCfg,
+			"HERDR_FLEET_BUDGETS": budZero,
+			"XDG_STATE_HOME":      t.TempDir(),
+			"XDG_CONFIG_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("total_local_tabs=0 rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "total_local_tabs cap 0") {
+			t.Errorf("expected total_local_tabs cap 0 refusal, got %q", stderr.String())
+		}
+
+		budOne := filepath.Join(dir, "budgets-one.toml")
+		_ = os.WriteFile(budOne, []byte("total_local_tabs = 1\n"), 0o600)
+		mock = newMockHC()
+		mock.lsJSON = `{"terminals":[{"address":"t1","name":"fl1-coder-1","state":"live","labels":{"fleet":"1"}}]}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG":  emptyCfg,
+			"HERDR_FLEET_BUDGETS": budOne,
+			"XDG_STATE_HOME":      t.TempDir(),
+			"XDG_CONFIG_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--", "task"}, deps); rc != 3 {
+			t.Fatalf("total_local_tabs=1 rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "total_local_tabs cap 1") {
+			t.Errorf("expected total_local_tabs cap 1 refusal, got %q", stderr.String())
+		}
+	})
+}
+
+func TestCmdLayoutNewSpace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	_ = os.WriteFile(cfgPath, []byte(""), 0o600)
+	env := map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": t.TempDir()}
+
+	store := newFakeDocStore(`{"extra":"keep","spaces":[{"id":"sp1","folder":"/tmp","name":"main","tabs":[]}]}`, 1)
+	mock := newMockHC()
+	mock.connectFn = store.handle
+
+	// Generated ID plain stdout.
+	deps, out, stderr := testDeps(mock, env, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"layout", "new-space", "scratch"}, deps); rc != 0 {
+		t.Fatalf("layout new-space rc=%d stderr=%q", rc, stderr.String())
+	}
+	createdID := strings.TrimSpace(out.String())
+	if len(createdID) != 34 || !strings.HasPrefix(createdID, "sp") {
+		t.Fatalf("createdID = %q, want sp<32-hex>", createdID)
+	}
+
+	// Explicit ID with --json.
+	depsJSON, outJSON, stderrJSON := testDeps(mock, env, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"layout", "new-space", "team-a", "--id", "spcustom", "--json"}, depsJSON); rc != 0 {
+		t.Fatalf("layout new-space --json rc=%d stderr=%q", rc, stderrJSON.String())
+	}
+	var res layoutNewSpaceResult
+	if err := json.Unmarshal(outJSON.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal json stdout %q: %v", outJSON.String(), err)
+	}
+	if res.ID != "spcustom" || res.Name != "team-a" {
+		t.Fatalf("unexpected json result: %+v", res)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(store.doc, &doc); err != nil {
+		t.Fatalf("unmarshal doc: %v", err)
+	}
+	if doc["extra"] != "keep" {
+		t.Errorf("lost top-level extra field: %v", doc["extra"])
+	}
+	spaces := doc["spaces"].([]any)
+	if len(spaces) != 3 {
+		t.Fatalf("got %d spaces, want 3", len(spaces))
+	}
+	sp2 := spaces[2].(map[string]any)
+	if sp2["id"] != "spcustom" || sp2["name"] != "team-a" || sp2["folder"] != "" {
+		t.Errorf("unexpected created space: %#v", sp2)
+	}
+	if tabs, ok := sp2["tabs"].([]any); !ok || len(tabs) != 0 {
+		t.Errorf("unexpected tabs: %#v", sp2["tabs"])
+	}
+
+	// Duplicate ID fails with exit 1.
+	depsDup, _, _ := testDeps(mock, env, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"layout", "new-space", "dup", "--id", "spcustom"}, depsDup); rc != 1 {
+		t.Fatalf("duplicate id rc=%d, want 1", rc)
+	}
+
+	// Missing/whitespace name fails with exit 2.
+	depsEmpty, _, _ := testDeps(mock, env, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"layout", "new-space", "   "}, depsEmpty); rc != 2 {
+		t.Fatalf("whitespace name rc=%d, want 2", rc)
+	}
+	depsMissing, _, _ := testDeps(mock, env, map[string]bool{"hc": true})
+	if rc := Run(context.Background(), []string{"layout", "new-space"}, depsMissing); rc != 2 {
+		t.Fatalf("missing name rc=%d, want 2", rc)
+	}
+}
+
+func TestADR0022_Wave2_TwoPhaseReportAndDetached(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two-phase report live unambiguous parent delivers and acks", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.getByID["tParent"] = `{"address":"tParent","name":"fl0-orchestrator-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[{"address":"tParent","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-parent"}}]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "wave2 ok"}, deps); rc != 0 {
+			t.Fatalf("report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		stateDir := config.StateDir(deps.Getenv)
+		unread, err := mail.Inbox(stateDir, "lin-parent", true)
+		if err != nil {
+			t.Fatalf("Inbox(unread) err: %v", err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("got %d unread messages, want 0 (acked on live delivery)", len(unread))
+		}
+		all, err := mail.Inbox(stateDir, "lin-parent", false)
+		if err != nil {
+			t.Fatalf("Inbox(all) err: %v", err)
+		}
+		if len(all) != 1 || !all[0].Acked || all[0].From != "lin-child" || all[0].Kind != "status" {
+			t.Fatalf("unexpected mailbox contents: %+v", all)
+		}
+	})
+
+	t.Run("two-phase report mid-respawn 2 live tabs queues unread", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[
+			{"address":"tP1","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-parent"}},
+			{"address":"tP2","name":"fl0-orchestrator-2","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-parent"}}
+		]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "cutover msg"}, deps); rc != 0 {
+			t.Fatalf("report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "queued in mailbox for lineage lin-parent") {
+			t.Errorf("expected queued notice on stderr, got %q", stderr.String())
+		}
+		unread, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", true)
+		if err != nil || len(unread) != 1 || unread[0].Body != "cutover msg" {
+			t.Fatalf("unread=%+v err=%v, want 1 queued message", unread, err)
+		}
+	})
+
+	t.Run("two-phase report 0 live tabs queues unread", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "offline msg"}, deps); rc != 0 {
+			t.Fatalf("report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "queued in mailbox for lineage lin-parent") {
+			t.Errorf("expected queued notice on stderr, got %q", stderr.String())
+		}
+		unread, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", true)
+		if err != nil || len(unread) != 1 || unread[0].Body != "offline msg" {
+			t.Fatalf("unread=%+v err=%v, want 1 queued message", unread, err)
+		}
+	})
+
+	t.Run("two-phase report deliver error queues unread", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.getByID["tParent"] = `{"address":"tParent","name":"fl0-orchestrator-1","state":"live","status":{"state":"blocked"},"labels":{"fleet":"1","fleet.lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[{"address":"tParent","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-parent"}}]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "blocked msg"}, deps); rc != 0 {
+			t.Fatalf("report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "queued in mailbox for lineage lin-parent") {
+			t.Errorf("expected queued notice on stderr, got %q", stderr.String())
+		}
+		unread, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", true)
+		if err != nil || len(unread) != 1 || unread[0].Body != "blocked msg" {
+			t.Fatalf("unread=%+v err=%v, want 1 queued message", unread, err)
+		}
+	})
+
+	t.Run("two-phase report refuses secrets before enqueue", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "leaked", "$GITHUB_TOKEN"}, deps); rc != 3 {
+			t.Fatalf("secret report rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		all, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", false)
+		if err != nil || len(all) != 0 {
+			t.Fatalf("expected 0 enqueued messages on secret refusal, got %+v (err=%v)", all, err)
+		}
+	})
+
+	t.Run("new --detached isolates root coordinator from caller", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		emptyCfg := filepath.Join(dir, "config")
+		_ = os.WriteFile(emptyCfg, []byte(""), 0o600)
+
+		mock := newMockHC()
+		mock.getByID["tCaller"] = `{"address":"tCaller","name":"fl1-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lineage":"parent-lin","herdr.space":"sp-parent","fleet.scope":"parent-scope"}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID":     "tCaller",
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+			"XDG_CONFIG_HOME":    t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--detached", "--lane", "orchestrator", "--space", "sp-new", "--lineage", "personal-tasks", "--scope", "personal-tasks", "--", "coord"}, deps); rc != 0 {
+			t.Fatalf("detached new rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		runArgs := strings.Join(mock.findCall("run"), " ")
+		for _, want := range []string{"fleet.gen=0", "fleet.lineage=personal-tasks", "fleet.scope=personal-tasks", "herdr.space=sp-new"} {
+			if !strings.Contains(runArgs, want) {
+				t.Errorf("detached run args %q missing %q", runArgs, want)
+			}
+		}
+		if strings.Contains(runArgs, "fleet.parent_lineage=") {
+			t.Errorf("detached run args %q must omit fleet.parent_lineage", runArgs)
+		}
+
+		// When --space and --scope are omitted, must NOT inherit from caller.
+		mock = newMockHC()
+		mock.getByID["tCaller"] = `{"address":"tCaller","name":"fl1-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"1","fleet.lineage":"parent-lin","herdr.space":"sp-parent","fleet.scope":"parent-scope"}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		deps, _, stderr = testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID":     "tCaller",
+			"HERDR_FLEET_CONFIG": emptyCfg,
+			"XDG_STATE_HOME":     t.TempDir(),
+			"XDG_CONFIG_HOME":    t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"new", "--detached", "--lane", "orchestrator", "--", "coord2"}, deps); rc != 0 {
+			t.Fatalf("detached new (no space/scope) rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		runArgs = strings.Join(mock.findCall("run"), " ")
+		for _, forbid := range []string{"herdr.space=sp-parent", "fleet.scope=parent-scope", "fleet.parent_lineage="} {
+			if strings.Contains(runArgs, forbid) {
+				t.Errorf("detached run args %q must not contain %q", runArgs, forbid)
+			}
+		}
+		if !strings.Contains(runArgs, "fleet.gen=0") {
+			t.Errorf("detached run args %q missing fleet.gen=0", runArgs)
+		}
+	})
+
+	t.Run("two-phase report list error queues unread and returns 0", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{not valid json`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "list err msg"}, deps); rc != 0 {
+			t.Fatalf("report rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "queued in mailbox for lineage lin-parent") || !strings.Contains(stderr.String(), "list failed:") {
+			t.Errorf("expected queued list-failed notice on stderr, got %q", stderr.String())
+		}
+		unread, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", true)
+		if err != nil || len(unread) != 1 || unread[0].Body != "list err msg" {
+			t.Fatalf("unread=%+v err=%v, want 1 queued message", unread, err)
+		}
+	})
+
+	t.Run("structured report verbs, 300-rune cap, and legacy compatibility", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			verb     string
+			wantKind string
+		}{
+			{"progress", "status"},
+			{"blocked", "ask"},
+			{"done", "done"},
+			{"failed", "status"},
+		}
+		for _, tc := range cases {
+			stateHome := t.TempDir()
+			mock := newMockHC()
+			mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+			mock.lsJSON = `{"terminals":[]}`
+			deps, _, stderr := testDeps(mock, map[string]string{
+				"HC_TERMINAL_ID": "tChild",
+				"XDG_STATE_HOME": stateHome,
+			}, map[string]bool{"hc": true})
+			if rc := Run(context.Background(), []string{"report", tc.verb, "hello", "world"}, deps); rc != 0 {
+				t.Fatalf("report %s rc=%d, want 0 (stderr=%q)", tc.verb, rc, stderr.String())
+			}
+			msgs, err := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", true)
+			if err != nil || len(msgs) != 1 {
+				t.Fatalf("verb %s: msgs=%+v err=%v, want 1", tc.verb, msgs, err)
+			}
+			wantBody := "[" + tc.verb + "] hello world"
+			if msgs[0].Body != wantBody || msgs[0].Kind != tc.wantKind {
+				t.Errorf("verb %s: got (body=%q, kind=%q), want (%q, %q)", tc.verb, msgs[0].Body, msgs[0].Kind, wantBody, tc.wantKind)
+			}
+		}
+
+		// Empty verb text refused with exit 2 and 0 stored.
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[]}`
+		deps, _, _ := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "done", "   "}, deps); rc != 2 {
+			t.Fatalf("empty verb text rc=%d, want 2", rc)
+		}
+		if msgs, _ := mail.Inbox(config.StateDir(deps.Getenv), "lin-parent", false); len(msgs) != 0 {
+			t.Fatalf("expected 0 messages for empty verb text, got %+v", msgs)
+		}
+
+		// Exactly 300 runes passes; 301 runes refused with exit 2 and 0 stored.
+		ok300 := strings.Repeat("é", 300)
+		deps300, _, stderr300 := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "progress", ok300}, deps300); rc != 0 {
+			t.Fatalf("300-rune report rc=%d, want 0 (stderr=%q)", rc, stderr300.String())
+		}
+
+		stateHome301 := t.TempDir()
+		bad301 := strings.Repeat("é", 301)
+		deps301, _, stderr301 := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHome301,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "progress", bad301}, deps301); rc != 2 {
+			t.Fatalf("301-rune report rc=%d, want 2", rc)
+		}
+		if !strings.Contains(stderr301.String(), "exceeds 300 characters (301)") {
+			t.Errorf("unexpected 301-rune stderr: %q", stderr301.String())
+		}
+		if msgs, _ := mail.Inbox(config.StateDir(deps301.Getenv), "lin-parent", false); len(msgs) != 0 {
+			t.Fatalf("expected 0 messages for 301-rune refusal, got %+v", msgs)
+		}
+
+		// Legacy verb-less report: no cap, no prefix, kind status.
+		stateHomeLeg := t.TempDir()
+		longLegacy := strings.Repeat("x", 350)
+		depsLeg, _, stderrLeg := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID": "tChild",
+			"XDG_STATE_HOME": stateHomeLeg,
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", longLegacy}, depsLeg); rc != 0 {
+			t.Fatalf("legacy long report rc=%d, want 0 (stderr=%q)", rc, stderrLeg.String())
+		}
+		msgs, err := mail.Inbox(config.StateDir(depsLeg.Getenv), "lin-parent", true)
+		if err != nil || len(msgs) != 1 || msgs[0].Body != longLegacy || msgs[0].Kind != "status" {
+			t.Fatalf("legacy report msgs=%+v err=%v", msgs, err)
+		}
+	})
+}
+
+type fnRunner func(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error)
+
+func (f fnRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+	return f(ctx, dir, args...)
+}
+
+func TestWave4_CutoverDriftStoreBodyAndSweepPrune(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cmdCycle aborts and rolls back replacement on cutover drift", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		cfgPath := filepath.Join(t.TempDir(), "empty.cfg")
+		_ = os.WriteFile(cfgPath, nil, 0o600)
+		mock := newMockHC()
+		mock.getByID["tOld"] = `{"address":"tOld","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-drift"}}`
+		mock.getByID["t9"] = `{"address":"t9","state":"live","labels":{"fleet":"1"},"first_message":{"sent":true}}`
+		mock.lsJSON = `{"terminals":[{"address":"tOld","name":"fl1-coder-1","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-drift"}}]}`
+
+		var mu sync.Mutex
+		runSeen := false
+		var r hc.Runner = fnRunner(func(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+			if len(args) > 0 && args[0] == "run" {
+				mu.Lock()
+				runSeen = true
+				mu.Unlock()
+			}
+			if len(args) >= 2 && args[0] == "get" && args[1] == "tOld" {
+				mu.Lock()
+				drifted := runSeen
+				mu.Unlock()
+				if drifted {
+					mock.mu.Lock()
+					mock.calls = append(mock.calls, append([]string{}, args...))
+					mock.mu.Unlock()
+					return []byte(`{"address":"tOld","name":"fl1-coder-1","state":"live","status":{"state":"working"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-drift"}}`), nil, 0, nil
+				}
+			}
+			return mock.Run(ctx, dir, args...)
+		})
+
+		deps := Deps{
+			Client:         hc.New(r),
+			Stdout:         &bytes.Buffer{},
+			Stderr:         &bytes.Buffer{},
+			Getenv:         func(k string) string { return map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}[k] },
+			Getwd:          func() (string, error) { return "/tmp", nil },
+			LookPath:       func(name string) (string, error) { return "/bin/" + name, nil },
+			Sleep:          func(time.Duration) {},
+			Worktree:       func(context.Context, string, string, string) (string, error) { return "", nil },
+			WorktreeAttach: func(_ context.Context, p string) (string, error) { return p, nil },
+		}
+		rc := Run(context.Background(), []string{"cycle", "--force", "tOld"}, deps)
+		if rc != 3 {
+			t.Fatalf("drift cycle rc=%d, want 3 (stderr=%q)", rc, deps.Stderr.(*bytes.Buffer).String())
+		}
+		stderr := deps.Stderr.(*bytes.Buffer).String()
+		if !strings.Contains(stderr, "cutover aborted") || !strings.Contains(stderr, "rolled back replacement t9") {
+			t.Fatalf("unexpected stderr: %q", stderr)
+		}
+		killedNew, killedOld := false, false
+		mock.mu.Lock()
+		for _, c := range mock.calls {
+			if len(c) >= 2 && c[0] == "kill" {
+				if c[1] == "t9" {
+					killedNew = true
+				}
+				if c[1] == "tOld" {
+					killedOld = true
+				}
+			}
+		}
+		mock.mu.Unlock()
+		if !killedNew || killedOld {
+			t.Fatalf("killedNew=%v killedOld=%v, want true/false", killedNew, killedOld)
+		}
+	})
+
+	t.Run("mail send and report store bodies >1000B and reject >256KiB", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		rtDir := t.TempDir()
+		mock := newMockHC()
+		mock.getByID["tChild"] = `{"address":"tChild","name":"fl1-coder-1","state":"live","labels":{"fleet":"1","fleet.lineage":"lin-child","fleet.parent_lineage":"lin-parent"}}`
+		mock.lsJSON = `{"terminals":[]}`
+
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HC_TERMINAL_ID":  "tChild",
+			"XDG_STATE_HOME":  stateHome,
+			"XDG_RUNTIME_DIR": rtDir,
+		}, map[string]bool{"hc": true})
+
+		// Multi-byte UTF-8 body exceeding InlineBodyLimit (1000B).
+		longUTF8 := strings.Repeat("é", 600) // 1200 bytes, valid UTF-8
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-dst", longUTF8}, deps); rc != 0 {
+			t.Fatalf("mail send long rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		stateDir := config.StateDir(deps.Getenv)
+		msgs, err := mail.Inbox(stateDir, "lin-dst", false)
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("mail inbox = %+v err=%v", msgs, err)
+		}
+		if msgs[0].BodyRef == "" || len(msgs[0].Body) > mail.InlineBodyLimit || !utf8.ValidString(msgs[0].Body) {
+			t.Fatalf("unexpected stored mail message: ref=%q inlineLen=%d validUTF8=%v", msgs[0].BodyRef, len(msgs[0].Body), utf8.ValidString(msgs[0].Body))
+		}
+		loaded, err := mail.LoadBody(stateDir, msgs[0].BodyRef)
+		if err != nil || loaded != longUTF8 {
+			t.Fatalf("LoadBody mismatch: err=%v len=%d want=%d", err, len(loaded), len(longUTF8))
+		}
+
+		// Legacy report >1000B also stores via StoreBody.
+		if rc := Run(context.Background(), []string{"report", longUTF8}, deps); rc != 0 {
+			t.Fatalf("report long rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		rm, err := mail.Inbox(stateDir, "lin-parent", false)
+		if err != nil || len(rm) != 1 || rm[0].BodyRef == "" || len(rm[0].Body) > mail.InlineBodyLimit || !utf8.ValidString(rm[0].Body) {
+			t.Fatalf("unexpected stored report: %+v err=%v", rm, err)
+		}
+
+		// >MaxBodySize (256 KiB) rejected with exit 2 and 0 stored.
+		tooBig := strings.Repeat("z", mail.MaxBodySize+1)
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-big", tooBig}, deps); rc != 2 {
+			t.Fatalf("oversize mail send rc=%d, want 2", rc)
+		}
+		if bigMsgs, _ := mail.Inbox(stateDir, "lin-big", false); len(bigMsgs) != 0 {
+			t.Fatalf("oversize mail should not be stored, got %+v", bigMsgs)
+		}
+		if rc := Run(context.Background(), []string{"report", tooBig}, deps); rc != 2 {
+			t.Fatalf("oversize report rc=%d, want 2", rc)
+		}
+	})
+
+	t.Run("cmdSweep reports pruned_mail in text and JSON", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		stateDir := config.StateDir(deps.Getenv)
+		oldTime := time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+		m, err := mail.Append(stateDir, "lin-sw", mail.Message{From: "w1", To: "lin-sw", Body: "done", CreatedAt: oldTime})
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		if err := mail.Ack(stateDir, "lin-sw", m.ID); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		if rc := Run(context.Background(), []string{"sweep"}, deps); rc != 0 {
+			t.Fatalf("sweep text rc=%d stderr=%q", rc, stderr.String())
+		}
+		if !strings.Contains(out.String(), "pruned_mail=1") {
+			t.Fatalf("sweep text missing pruned_mail=1: %q", out.String())
+		}
+		out.Reset()
+		if rc := Run(context.Background(), []string{"sweep", "--json"}, deps); rc != 0 {
+			t.Fatalf("sweep json rc=%d stderr=%q", rc, stderr.String())
+		}
+		if !strings.Contains(out.String(), `"pruned_mail": 0`) {
+			t.Fatalf("sweep json missing pruned_mail: %q", out.String())
+		}
 	})
 }

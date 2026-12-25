@@ -87,7 +87,7 @@ func TestResolve_Precedence(t *testing.T) {
 				"HERDR_HARNESS":      "codex",
 				"HERDR_MODEL":        "env-m",
 			},
-			wantCmd: []string{"opencode", "-m", "cfg-default"},
+			wantCmd: []string{"opencode"},
 		},
 		{
 			name: "config lane overrides config default",
@@ -119,10 +119,10 @@ func TestResolve_Precedence(t *testing.T) {
 			wantCmd: []string{"claude", "--model", "cli-m"},
 		},
 		{
-			name:    "oc alias normalizes to opencode with -m",
+			name:    "oc alias normalizes to opencode without -m",
 			opts:    Options{Harness: "oc", Model: "m-oc"},
 			envMap:  map[string]string{"HERDR_FLEET_CONFIG": emptyCfg},
-			wantCmd: []string{"opencode", "-m", "m-oc"},
+			wantCmd: []string{"opencode"},
 		},
 		{
 			name:    "custom harness passes --model and extra args",
@@ -345,11 +345,11 @@ func TestResolve_HarnessModelPrecedence(t *testing.T) {
 			wantCmd:   []string{"agy", "--model", "cli-override"},
 		},
 		{
-			name:      "oc alias resolves HARNESS_OPENCODE_MODEL",
+			name:      "oc alias resolves HARNESS_OPENCODE_MODEL without -m",
 			opts:      Options{Harness: "oc"},
 			envMap:    map[string]string{"HERDR_FLEET_CONFIG": cfgPath},
 			wantModel: "oc-default-model",
-			wantCmd:   []string{"opencode", "-m", "oc-default-model"},
+			wantCmd:   []string{"opencode"},
 		},
 		{
 			name:      "auto-detected harness applies HARNESS_<KEY>_MODEL",
@@ -383,6 +383,47 @@ func TestResolve_HarnessModelPrecedence(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Cmd, tc.wantCmd) {
 				t.Errorf("got cmd %v, want %v", got.Cmd, tc.wantCmd)
+			}
+		})
+	}
+}
+
+func TestBuildCommand_OpencodeOmitsDashM(t *testing.T) {
+	t.Parallel()
+	for _, h := range []string{"opencode", "oc"} {
+		got := BuildCommand(h, "some-model", nil)
+		if slices.Contains(got, "-m") || slices.Contains(got, "some-model") {
+			t.Errorf("BuildCommand(%q, %q, nil) = %v, must not pass -m or model flag", h, "some-model", got)
+		}
+		if !reflect.DeepEqual(got, []string{"opencode"}) {
+			t.Errorf("BuildCommand(%q, %q, nil) = %v, want [opencode]", h, "some-model", got)
+		}
+	}
+	if got := BuildCommand("gemini", "g-model", nil); !reflect.DeepEqual(got, []string{"gemini", "-m", "g-model"}) {
+		t.Errorf("BuildCommand(gemini) = %v, want [gemini -m g-model]", got)
+	}
+	if got := BuildCommand("codex", "c-model", nil); !reflect.DeepEqual(got, []string{"codex", "--no-daemon", "-m", "c-model"}) {
+		t.Errorf("BuildCommand(codex) = %v, want [codex --no-daemon -m c-model]", got)
+	}
+}
+
+func TestPrintCmdDiagnostic_OpencodeIgnoredModel(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		resolved Resolved
+		want     string
+	}{
+		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "m-1"}, want: "model=ignored-for-opencode"},
+		{name: "oc alias with model", resolved: Resolved{Harness: "oc", Model: "m-1"}, want: "model=ignored-for-opencode"},
+		{name: "opencode without model", resolved: Resolved{Harness: "opencode", Model: ""}, want: ""},
+		{name: "claude with model", resolved: Resolved{Harness: "claude", Model: "m-1"}, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := PrintCmdDiagnostic(tc.resolved); got != tc.want {
+				t.Fatalf("PrintCmdDiagnostic(%+v) = %q, want %q", tc.resolved, got, tc.want)
 			}
 		})
 	}

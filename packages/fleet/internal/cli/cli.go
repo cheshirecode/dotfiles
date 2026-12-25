@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cheshirecode/fleet/internal/agent"
 	"github.com/cheshirecode/fleet/internal/bridge"
@@ -235,7 +236,8 @@ func printUsage(w io.Writer) {
   cycle NAME [opts]              Stateless respawn preserving lineage/worktree/gen
   stop NAME                      Interrupt a session's current turn
   close [--cascade] NAME         Kill and remove a session (refuses die_with_parent children)
-  report MSG...                  Child-side: send result/blocker to parent session
+  report [progress|blocked|done|failed] MSG...
+                                 Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
   agent-exec [opts] [-- ARGS...] Resolve harness/model and exec interactively
   station serve|start|stop|status [--json]
@@ -271,6 +273,8 @@ func printUsage(w io.Writer) {
                                  Pin orchestrator tab(s) to left-most spot (tabs[0])
   layout rename [--addr ADDR | --all] [--name NAME] [--space ID] [--force] [--json]
                                  Rename live Herdr tab(s) (preserving existing unless --force)
+  layout new-space <name> [--id ID] [--json]
+                                 Create a new Herdr space in the herdr-app layout doc
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
@@ -289,6 +293,7 @@ new options:
   --parent ID           Bind child to this terminal
   --worktree            Create git worktree under $HERDR_FLEET_TREES/<repo>/<name>
   --outlive             Keep running when parent ends (default; compat flag)
+  --detached            Start a root coordinator (gen=0, no parent_lineage, no inherited space/scope)
   --bound, --die-with-parent
                         Bind lifecycle to live owner terminal (exit 2/3 if missing/not live)
   --label K=V           Extra hc label (repeatable)
@@ -487,6 +492,25 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		}
 		if okHooks > 0 {
 			hookSummary = fmt.Sprintf("; hooks: ok (%d)", okHooks)
+		}
+	}
+
+	limitsPath := config.LimitsFile(deps.Getenv)
+	if _, limWarns, lErr := config.LoadLimits(limitsPath); lErr != nil {
+		_, _ = fmt.Fprintf(deps.Stdout, "limits: unknown (%v)\n", lErr)
+		rc = 1
+	} else {
+		for _, w := range limWarns {
+			_, _ = fmt.Fprintf(deps.Stdout, "limits warning: %s\n", w)
+		}
+	}
+	budgetsPath := config.BudgetsFile(deps.Getenv)
+	if _, budWarns, bErr := config.LoadBudgets(budgetsPath); bErr != nil {
+		_, _ = fmt.Fprintf(deps.Stdout, "budgets: unknown (%v)\n", bErr)
+		rc = 1
+	} else {
+		for _, w := range budWarns {
+			_, _ = fmt.Fprintf(deps.Stdout, "budgets warning: %s\n", w)
 		}
 	}
 
@@ -766,6 +790,8 @@ type newOptions struct {
 	lineage        string
 	space          string
 	noSpace        bool
+	scope          string
+	hasScope       bool
 	name           string
 	tabName        string
 	cwd            string
@@ -773,6 +799,7 @@ type newOptions struct {
 	parent         string
 	worktree       bool
 	outlive        bool
+	detached       bool
 	labels         []string
 	genCap         int
 	maxTabs        int
@@ -796,6 +823,11 @@ func parseNewArgs(args []string) (newOptions, error) {
 		}
 		if strings.HasPrefix(arg, "--tab-name=") {
 			opts.tabName = strings.TrimPrefix(arg, "--tab-name=")
+			continue
+		}
+		if strings.HasPrefix(arg, "--scope=") {
+			opts.scope = strings.TrimPrefix(arg, "--scope=")
+			opts.hasScope = true
 			continue
 		}
 		switch arg {
@@ -843,6 +875,12 @@ func parseNewArgs(args []string) (newOptions, error) {
 			opts.space, i = v, next
 		case "--no-space":
 			opts.noSpace = true
+		case "--scope":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.scope, opts.hasScope, i = v, true, next
 		case "--name":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -904,6 +942,9 @@ func parseNewArgs(args []string) (newOptions, error) {
 			opts.worktree = true
 		case "--outlive":
 			opts.outlive = true
+		case "--detached":
+			opts.detached = true
+			opts.outlive = true
 		case "--bound", "--die-with-parent":
 			opts.outlive = false
 		case "--json":
@@ -954,6 +995,64 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	gen, parentSpace, parentLineage := parentContext(ctx, opts.parent, deps)
+	parentScope := parentScopeOf(ctx, opts.parent, deps)
+	if opts.detached {
+		opts.outlive = true
+		gen = 0
+		parentSpace = ""
+		parentLineage = ""
+		parentScope = ""
+	}
+
+	if opts.hasScope {
+		norm, sErr := config.NormalizeScope(opts.scope)
+		if sErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", sErr)
+			return 2
+		}
+		opts.scope = norm
+		filtered := opts.labels[:0]
+		for _, lbl := range opts.labels {
+			if !strings.HasPrefix(lbl, "fleet.scope=") {
+				filtered = append(filtered, lbl)
+			}
+		}
+		opts.labels = filtered
+	}
+	effectiveScope := ""
+	if opts.hasScope {
+		effectiveScope = opts.scope
+	} else if lblScope, ok := labelValue(opts.labels, "fleet.scope"); ok {
+		norm, sErr := config.NormalizeScope(lblScope)
+		if sErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: invalid fleet.scope label: %v\n", sErr)
+			return 2
+		}
+		effectiveScope = norm
+	} else if parentScope != "" {
+		norm, sErr := config.NormalizeScope(parentScope)
+		if sErr == nil {
+			effectiveScope = norm
+		}
+	}
+
+	limits, limWarns, limErr := config.LoadLimits(config.LimitsFile(deps.Getenv))
+	if limErr != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", limErr)
+		return 1
+	}
+	for _, w := range limWarns {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: limits warning: %s\n", w)
+	}
+	budgets, budWarns, budErr := config.LoadBudgets(config.BudgetsFile(deps.Getenv))
+	if budErr != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", budErr)
+		return 1
+	}
+	for _, w := range budWarns {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: budgets warning: %s\n", w)
+	}
+
 	if !opts.outlive {
 		ownerTarget := strings.TrimSpace(opts.parent)
 		if ownerTarget == "" {
@@ -978,8 +1077,12 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 			opts.parent = ownerTarget
 		}
 	}
-	if gen >= opts.genCap {
-		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: generation %d reached cap %d — children of children stop here\n", gen, opts.genCap)
+	effectiveGenCap := opts.genCap
+	if limits.Depth != nil && *limits.Depth < effectiveGenCap {
+		effectiveGenCap = *limits.Depth
+	}
+	if gen >= effectiveGenCap {
+		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: generation %d reached cap %d — children of children stop here\n", gen, effectiveGenCap)
 		return 3
 	}
 
@@ -998,9 +1101,44 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
 		return 1
 	}
-	if maxTabs > 0 && countFleetTerminals(liveTerms) >= maxTabs {
+	liveFleetCount := countFleetTerminals(liveTerms)
+	if maxTabs > 0 && liveFleetCount >= maxTabs {
 		_, _ = fmt.Fprintf(deps.Stderr, "new: refused: live fleet count reached --max-tabs %d\n", maxTabs)
 		return 3
+	}
+	if limits.Children != nil {
+		parentAddr := strings.TrimSpace(opts.parent)
+		if parentAddr == "" {
+			parentAddr = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+		}
+		childCount := len(liveChildrenOf(ctx, liveTerms, parentAddr, parentLineage, deps))
+		if childCount >= *limits.Children {
+			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: parent has %d live child(ren), reached limits.toml children cap %d\n", childCount, *limits.Children)
+			return 3
+		}
+	}
+	if opts.on == "" {
+		if limits.LocalTabs != nil && liveFleetCount >= *limits.LocalTabs {
+			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: live local fleet tabs %d reached limits.toml local_tabs cap %d\n", liveFleetCount, *limits.LocalTabs)
+			return 3
+		}
+		if budgets.TotalLocalTabs != nil && liveFleetCount >= *budgets.TotalLocalTabs {
+			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: live local fleet tabs %d reached budgets.toml total_local_tabs cap %d\n", liveFleetCount, *budgets.TotalLocalTabs)
+			return 3
+		}
+		if effectiveScope != "" && len(budgets.Scopes) > 0 {
+			for _, prefix := range scopePrefixes(effectiveScope) {
+				capVal, ok := budgets.Scopes[prefix]
+				if !ok {
+					continue
+				}
+				scopedCount := countFleetInScope(ctx, liveTerms, prefix, deps)
+				if scopedCount >= capVal {
+					_, _ = fmt.Fprintf(deps.Stderr, "new: refused: scope %q has %d live local fleet tab(s), reached budgets.toml cap %d\n", prefix, scopedCount, capVal)
+					return 3
+				}
+			}
+		}
 	}
 
 	templates, err := deps.Client.Templates(ctx)
@@ -1025,6 +1163,9 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 
 	shortLane := strings.TrimPrefix(lane, "fleet-")
 	nextGen := gen + 1
+	if opts.detached {
+		nextGen = 0
+	}
 	name := opts.name
 	if name == "" {
 		name = nextName(nextGen, shortLane, liveTerms)
@@ -1095,6 +1236,9 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	}
 	if parentLineage != "" && !hasLabelKey(opts.labels, "fleet.parent_lineage") {
 		labels = append(labels, "fleet.parent_lineage="+parentLineage)
+	}
+	if effectiveScope != "" && !hasLabelKey(opts.labels, "fleet.scope") {
+		labels = append(labels, "fleet.scope="+effectiveScope)
 	}
 	labels = append(labels, opts.labels...)
 
@@ -1575,6 +1719,10 @@ func cmdRead(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: read: unknown option %s\n", args[i])
 		return 2
 	}
+	if err := checkCallerScopeReach(ctx, "read", target, deps); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
+		return 3
+	}
 	out, err := deps.Client.Read(ctx, target, lines)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: read: %v\n", err)
@@ -1593,6 +1741,10 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 	msg := strings.Join(args[1:], " ")
 	if findings := hooks.CheckSecrets(msg); len(findings) > 0 {
 		printSecretRefusal(deps.Stderr, "send", findings)
+		return 3
+	}
+	if err := checkCallerScopeReach(ctx, "send", target, deps); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
 		return 3
 	}
 	if _, err := deps.Client.Deliver(ctx, target, msg, hc.DeliverOptions{}); err != nil {
@@ -2459,6 +2611,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if parentLineage != "" {
 		labels = append(labels, "fleet.parent_lineage="+parentLineage)
 	}
+	if scope := term.Labels["fleet.scope"]; scope != "" {
+		labels = append(labels, "fleet.scope="+scope)
+	}
 	if harness != "" {
 		labels = append(labels, "fleet.harness="+harness)
 	}
@@ -2473,6 +2628,21 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	taskFull := handoffBody + "\n\n" + reportLine
+	// Two-phase cutover snapshot: capture old terminal state before spawning replacement.
+	workProbe := station.NewProcWorkProbe()
+	beforeActiveWork := false
+	if term.PID > 0 {
+		if res, pErr := workProbe.Probe(term.PID); pErr == nil && res == station.WorkRunning {
+			beforeActiveWork = true
+		}
+	}
+	beforeBoundChildren := false
+	if !keepOld {
+		bDeps, lDeps, dErr := dieWithParentChildren(ctx, liveTerms, oldAddr, "", deps)
+		beforeBoundChildren = dErr != nil || len(bDeps) > 0 || len(lDeps) > 0
+	}
+	beforeSnap := station.SnapshotTerminal(term, beforeActiveWork, beforeBoundChildren)
+
 	newTerm, err := deps.Client.Run(ctx, hc.RunOptions{
 		Name:          repName,
 		Cwd:           cwd,
@@ -2495,6 +2665,30 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if !ok {
 		_, _ = fmt.Fprintf(deps.Stderr, "cycle: %s exited before readiness — check the lane command in the template\n", repName)
 		return 4
+	}
+
+	if !keepOld {
+		afterTerm, _, afterErr := deps.Client.Get(ctx, oldAddr)
+		if afterErr == nil {
+			afterActiveWork := false
+			if afterTerm.PID > 0 {
+				if res, pErr := workProbe.Probe(afterTerm.PID); pErr == nil && res == station.WorkRunning {
+					afterActiveWork = true
+				}
+			}
+			afterBoundChildren := beforeBoundChildren
+			if afterTerms, lErr := deps.Client.List(ctx, false); lErr == nil {
+				bDeps, lDeps, dErr := dieWithParentChildren(ctx, afterTerms, oldAddr, "", deps)
+				afterBoundChildren = dErr != nil || len(bDeps) > 0 || len(lDeps) > 0
+			}
+			afterSnap := station.SnapshotTerminal(afterTerm, afterActiveWork, afterBoundChildren)
+			if driftErr := station.VerifyCutoverUnchanged(beforeSnap, afterSnap); driftErr != nil {
+				_ = deps.Client.Kill(ctx, newTerm.Address)
+				_ = deps.Client.Remove(ctx, newTerm.Address)
+				_, _ = fmt.Fprintf(deps.Stderr, "%v (rolled back replacement %s)\n", driftErr, newTerm.Address)
+				return 3
+			}
+		}
 	}
 
 	if space != "" {
@@ -2718,8 +2912,38 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 
 func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	if len(args) < 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: usage: fleet report MSG...")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG...")
 		return 2
+	}
+	msgKind := "status"
+	msgBody := strings.Join(args, " ")
+	if len(args) >= 2 {
+		switch args[0] {
+		case "progress", "blocked", "done", "failed":
+			verb := args[0]
+			text := strings.TrimSpace(strings.Join(args[1:], " "))
+			if text == "" {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG...")
+				return 2
+			}
+			if n := utf8.RuneCountInString(text); n > 300 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
+				return 2
+			}
+			msgBody = fmt.Sprintf("[%s] %s", verb, text)
+			switch verb {
+			case "done":
+				msgKind = "done"
+			case "blocked":
+				msgKind = "ask"
+			default:
+				msgKind = "status"
+			}
+		}
+	}
+	if findings := hooks.CheckSecrets(msgBody); len(findings) > 0 {
+		printSecretRefusal(deps.Stderr, "report", findings)
+		return 3
 	}
 	termID := deps.Getenv("HC_TERMINAL_ID")
 	if termID == "" {
@@ -2733,47 +2957,80 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	}
 	target := term.Parent
 	isBound := station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound"
-	// ADR-0014 §2: bound sessions resolve term.Parent first, falling back to
-	// fleet.parent_lineage only when term.Parent is empty.
+	// ADR-0014 §2 / ADR-0022: bound sessions resolve term.Parent first, falling
+	// back to two-phase lineage delivery only when term.Parent is empty.
 	if parentLin := term.Labels["fleet.parent_lineage"]; parentLin != "" && (!isBound || target == "") {
-		liveTerms, listErr := deps.Client.List(ctx, false)
-		if listErr != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", listErr)
+		fromLin := term.Labels["fleet.lineage"]
+		if fromLin == "" {
+			fromLin = term.Name
+		}
+		if fromLin == "" {
+			fromLin = termID
+		}
+		stateDir := config.StateDir(deps.Getenv)
+		inlineBody, bodyRef, bodyErr := prepareMailBody(stateDir, msgBody)
+		if bodyErr != nil {
+			if len(msgBody) > mail.MaxBodySize {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", bodyErr)
+				return 2
+			}
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", bodyErr)
 			return 1
 		}
-		retired, _ := lineage.RetiredAddresses(config.StateDir(deps.Getenv), parentLin)
+		// Phase 1: durably enqueue into recipient lineage mailbox before delivery.
+		msg, appendErr := mail.Append(stateDir, parentLin, mail.Message{
+			From:    fromLin,
+			To:      parentLin,
+			Body:    inlineBody,
+			BodyRef: bodyRef,
+			Kind:    msgKind,
+		})
+		if appendErr != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", appendErr)
+			return 1
+		}
+		// Phase 2: attempt live delivery to the unambiguous active generation.
+		liveTerms, listErr := deps.Client.List(ctx, false)
 		var matches []hc.Terminal
-		for _, t := range liveTerms {
-			if t.Address != "" && retired[t.Address] {
-				continue
-			}
-			lin := t.Labels["fleet.lineage"]
-			if lin == "" && t.Address != "" && isFleetName(t.Name) {
-				if full, _, getErr := deps.Client.Get(ctx, t.Address); getErr == nil {
-					lin = full.Labels["fleet.lineage"]
+		if listErr == nil {
+			retired, _ := lineage.RetiredAddresses(stateDir, parentLin)
+			for _, t := range liveTerms {
+				if t.Address != "" && retired[t.Address] {
+					continue
+				}
+				lin := t.Labels["fleet.lineage"]
+				if lin == "" && t.Address != "" && isFleetName(t.Name) {
+					if full, _, getErr := deps.Client.Get(ctx, t.Address); getErr == nil {
+						lin = full.Labels["fleet.lineage"]
+					}
+				}
+				if lin == parentLin {
+					matches = append(matches, t)
 				}
 			}
-			if lin == parentLin {
-				matches = append(matches, t)
+		}
+		if listErr == nil && len(matches) == 1 {
+			if _, deliverErr := deps.Client.Deliver(ctx, matches[0].Address, msgBody, hc.DeliverOptions{AllowNonFleet: true}); deliverErr == nil {
+				if ackErr := mail.Ack(stateDir, parentLin, msg.ID); ackErr != nil {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: warning: ack %s: %v\n", msg.ID, ackErr)
+				}
+				return 0
+			} else {
+				_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; deliver failed: %v)\n", parentLin, msg.ID, deliverErr)
+				return 0
 			}
 		}
-		if len(matches) == 0 {
-			_, _ = fmt.Fprintf(deps.Stderr, "report: no live parent terminal found for lineage %s — write findings to a file instead\n", parentLin)
-			return 3
+		reason := "no live parent terminal"
+		if listErr != nil {
+			reason = fmt.Sprintf("list failed: %v", listErr)
+		} else if len(matches) > 1 {
+			reason = fmt.Sprintf("ambiguous live parent lineage %s", formatTermList(matches))
 		}
-		if len(matches) > 1 {
-			_, _ = fmt.Fprintf(deps.Stderr, "report: ambiguous live parent lineage %s matches %s\n", parentLin, formatTermList(matches))
-			return 3
-		}
-		target = matches[0].Address
+		_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; %s)\n", parentLin, msg.ID, reason)
+		return 0
 	}
 	if target == "" {
 		_, _ = fmt.Fprintln(deps.Stderr, "report: no parent terminal to receive it — write findings to a file instead")
-		return 3
-	}
-	msgBody := strings.Join(args, " ")
-	if findings := hooks.CheckSecrets(msgBody); len(findings) > 0 {
-		printSecretRefusal(deps.Stderr, "report", findings)
 		return 3
 	}
 	if _, err := deps.Client.Deliver(ctx, target, msgBody, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
@@ -2844,6 +3101,9 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 	}
 	if opts.PrintCmd {
 		_, _ = fmt.Fprintln(deps.Stdout, agent.FormatCommand(resolved.Cmd))
+		if diag := agent.PrintCmdDiagnostic(resolved); diag != "" {
+			_, _ = fmt.Fprintln(deps.Stderr, diag)
+		}
 		return 0
 	}
 	if err := agent.Exec(ctx, resolved, deps.AgentEnv); err != nil {
@@ -2887,6 +3147,107 @@ func hasLabelKey(labels []string, key string) bool {
 		}
 	}
 	return false
+}
+
+func labelValue(labels []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, lbl := range labels {
+		if strings.HasPrefix(lbl, prefix) {
+			return strings.TrimPrefix(lbl, prefix), true
+		}
+	}
+	return "", false
+}
+
+func parentScopeOf(ctx context.Context, parentID string, deps Deps) string {
+	termID := strings.TrimSpace(parentID)
+	if termID == "" {
+		termID = strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	}
+	if termID == "" {
+		return ""
+	}
+	term, _, err := deps.Client.Get(ctx, termID)
+	if err != nil {
+		return ""
+	}
+	return term.Labels["fleet.scope"]
+}
+
+func scopePrefixes(normScope string) []string {
+	if normScope == "" {
+		return nil
+	}
+	parts := strings.Split(normScope, "/")
+	out := make([]string, 0, len(parts))
+	for i := len(parts); i >= 1; i-- {
+		out = append(out, strings.Join(parts[:i], "/"))
+	}
+	return out
+}
+
+func countFleetInScope(ctx context.Context, terms []hc.Terminal, prefix string, deps Deps) int {
+	count := 0
+	for _, t := range terms {
+		if !isFleetName(t.Name) {
+			continue
+		}
+		raw := t.Labels["fleet.scope"]
+		if len(t.Labels) == 0 && t.Address != "" {
+			if detail, _, err := deps.Client.Get(ctx, t.Address); err == nil {
+				raw = detail.Labels["fleet.scope"]
+			}
+		}
+		norm, err := config.NormalizeScope(raw)
+		if err != nil || norm == "" {
+			continue
+		}
+		if norm == prefix || strings.HasPrefix(norm, prefix+"/") {
+			count++
+		}
+	}
+	return count
+}
+
+func peerFromTerminal(t hc.Terminal) station.Peer {
+	return station.Peer{
+		Address:       t.Address,
+		Name:          t.Name,
+		Parent:        t.Parent,
+		ParentLineage: t.Labels["fleet.parent_lineage"],
+		Lineage:       t.Labels["fleet.lineage"],
+		Gen:           t.Labels["fleet.gen"],
+		Lane:          t.Labels["fleet.lane"],
+		Harness:       t.Labels["fleet.harness"],
+		Scope:         t.Labels["fleet.scope"],
+		Space:         t.Labels["herdr.space"],
+		Lifecycle:     station.DeriveLifecycle(t.Labels, t.DiesWithParent()),
+		DieWithParent: t.DiesWithParent(),
+		State:         t.State,
+	}
+}
+
+func checkCallerScopeReach(ctx context.Context, cmd, target string, deps Deps) error {
+	callerID := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	if callerID == "" {
+		return nil
+	}
+	callerTerm, _, err := deps.Client.Get(ctx, callerID)
+	if err != nil {
+		return nil
+	}
+	callerNorm, err := config.NormalizeScope(callerTerm.Labels["fleet.scope"])
+	if err != nil || callerNorm == "" {
+		return nil
+	}
+	targetTerm, _, err := deps.Client.Get(ctx, target)
+	if err != nil {
+		return nil
+	}
+	if !station.CanReachScope(peerFromTerminal(callerTerm), peerFromTerminal(targetTerm)) {
+		return fmt.Errorf("%s: refused: target %s (scope=%q) is out of scope for caller %s (scope=%q)", cmd, target, targetTerm.Labels["fleet.scope"], callerID, callerNorm)
+	}
+	return nil
 }
 
 func isFleetName(name string) bool {
@@ -3001,11 +3362,12 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			StateDir:   stateDir,
 			SocketPath: sockPath,
 			Options: station.ServerOptions{
-				AutoRespawn:    cfg.AutoRespawn(),
-				RespawnTokens:  cfg.RespawnTokens(),
-				BudgetInterval: cfg.RespawnCheckInterval(),
-				Getenv:         deps.Getenv,
-				StateDir:       stateDir,
+				AutoRespawn:     cfg.AutoRespawn(),
+				RespawnTokens:   cfg.RespawnTokens(),
+				BudgetInterval:  cfg.RespawnCheckInterval(),
+				Getenv:          deps.Getenv,
+				StateDir:        stateDir,
+				ActiveWorkProbe: station.NewProcWorkProbe(),
 				StormGuard: station.NewStormGuard(station.StormGuardOptions{
 					StatePath: filepath.Join(stateDir, "storm.json"),
 				}),
@@ -3254,10 +3616,21 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	if from == "" {
 		from = resolveCallerLineage(ctx, deps)
 	}
+	stateDir := config.StateDir(deps.Getenv)
+	inlineBody, bodyRef, bodyErr := prepareMailBody(stateDir, body)
+	if bodyErr != nil {
+		if len(body) > mail.MaxBodySize {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", bodyErr)
+			return 2
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", bodyErr)
+		return 1
+	}
 	candidate := mail.Message{
 		From:    from,
 		To:      to,
-		Body:    body,
+		Body:    inlineBody,
+		BodyRef: bodyRef,
 		Kind:    kind,
 		Options: options,
 		ReplyTo: replyTo,
@@ -3272,7 +3645,8 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	resp, err := client.SendMail(ctx, station.SendMailRequest{
 		From:    from,
 		To:      to,
-		Body:    body,
+		Body:    inlineBody,
+		BodyRef: bodyRef,
 		Kind:    kind,
 		Options: options,
 		ReplyTo: replyTo,
@@ -3284,7 +3658,6 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			return 1
 		}
 		// Fallback directly to durable JSONL mailbox when station daemon is stopped.
-		stateDir := config.StateDir(deps.Getenv)
 		lineageID := to
 		if peers, listErr := station.ListPeers(ctx, deps.Client); listErr == nil {
 			if p, ok := station.ResolvePeer(peers, to); ok {
@@ -3421,6 +3794,31 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
+func prepareMailBody(stateDir, body string) (inlineBody, bodyRef string, err error) {
+	if len(body) > mail.MaxBodySize {
+		return "", "", fmt.Errorf("body is %d bytes, exceeds the %d byte limit", len(body), mail.MaxBodySize)
+	}
+	if len(body) <= mail.InlineBodyLimit {
+		return body, "", nil
+	}
+	ref, err := mail.StoreBody(stateDir, body)
+	if err != nil {
+		return "", "", err
+	}
+	return truncateUTF8(body, mail.InlineBodyLimit), ref, nil
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
 func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 	dryRun := false
 	worklogDir := strings.TrimSpace(deps.Getenv("WORKLOG_DIR"))
@@ -3487,7 +3885,7 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 	}
 	_, _ = fmt.Fprintf(
 		deps.Stdout,
-		"sweep: dry_run=%v notes=%d over_cap=%d trimmed=%d (%dB) stale=%d worklog_over_cap=%d store_areas=%d\n",
+		"sweep: dry_run=%v notes=%d over_cap=%d trimmed=%d (%dB) stale=%d worklog_over_cap=%d store_areas=%d pruned_mail=%d\n",
 		rep.DryRun,
 		len(rep.Notes),
 		rep.NotesOverCap,
@@ -3496,6 +3894,7 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 		rep.StaleCandidates,
 		rep.WorklogOverCap,
 		len(rep.Store),
+		rep.PrunedMail,
 	)
 	for _, n := range rep.Notes {
 		if n.OverCap || n.StaleCandidate || n.Trimmed || len(n.Refusals) > 0 {
@@ -4421,9 +4820,10 @@ func envWithoutKey(env []string, key string) []string {
 
 func cmdLayout(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left|rename [options]")
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout pin-left|rename|new-space [options]")
 		_, _ = fmt.Fprintln(deps.Stdout, "  pin-left [--space ID] [--addr ADDR] [--all] [--json]")
 		_, _ = fmt.Fprintln(deps.Stdout, "  rename [--addr ADDR | --all] [--name NAME] [--space ID] [--force] [--json]")
+		_, _ = fmt.Fprintln(deps.Stdout, "  new-space <name> [--id ID] [--json]")
 		return 0
 	}
 	switch args[0] {
@@ -4431,10 +4831,70 @@ func cmdLayout(ctx context.Context, args []string, deps Deps) int {
 		return cmdLayoutPinLeft(ctx, args[1:], deps)
 	case "rename":
 		return cmdLayoutRename(ctx, args[1:], deps)
+	case "new-space":
+		return cmdLayoutNewSpace(ctx, args[1:], deps)
 	default:
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout: unknown subcommand %q (expected pin-left or rename)\n", args[0])
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout: unknown subcommand %q (expected pin-left, rename, or new-space)\n", args[0])
 		return 2
 	}
+}
+
+type layoutNewSpaceResult struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func cmdLayoutNewSpace(ctx context.Context, args []string, deps Deps) int {
+	var (
+		spaceID string
+		jsonOut bool
+		posArgs []string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--id":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout new-space: %v\n", err)
+				return 2
+			}
+			spaceID, i = v, next
+		case strings.HasPrefix(arg, "--id="):
+			spaceID = strings.TrimPrefix(arg, "--id=")
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h" || arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet layout new-space <name> [--id ID] [--json]")
+			return 0
+		case strings.HasPrefix(arg, "-"):
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout new-space: unknown option %s\n", arg)
+			return 2
+		default:
+			posArgs = append(posArgs, arg)
+		}
+	}
+	if len(posArgs) != 1 || strings.TrimSpace(posArgs[0]) == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: layout new-space: provide a non-empty space name")
+		return 2
+	}
+	name := strings.TrimSpace(posArgs[0])
+	createdID, err := hc.CreateSpace(ctx, deps.Client, spaceID, name)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout new-space: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		b, err := json.Marshal(layoutNewSpaceResult{ID: createdID, Name: name})
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: layout new-space: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(deps.Stdout, string(b))
+		return 0
+	}
+	_, _ = fmt.Fprintln(deps.Stdout, createdID)
+	return 0
 }
 
 type layoutRenameResult struct {

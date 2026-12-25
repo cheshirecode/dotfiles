@@ -3,6 +3,8 @@ package hc
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,6 +329,99 @@ func SetTabNameDoc(docBytes []byte, spaceID, addr string, nameFn func(existing s
 		return nil, false, fmt.Errorf("set tab name: marshal doc: %w", err)
 	}
 	return out, true, nil
+}
+
+func generateSpaceID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("create space: generate id: %w", err)
+	}
+	return "sp" + hex.EncodeToString(b[:]), nil
+}
+
+// CreateSpaceDoc appends a new space with the given name and spaceID (or a
+// generated sp<32-hex> ID when spaceID is empty) to doc["spaces"], preserving
+// all existing spaces and unknown top-level fields.
+func CreateSpaceDoc(docBytes []byte, spaceID, name string) (updated []byte, createdID string, err error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, "", errors.New("create space: empty name")
+	}
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		spaceID, err = generateSpaceID()
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(docBytes, &doc); err != nil {
+		return nil, "", fmt.Errorf("create space: parse doc: %w", err)
+	}
+	if doc == nil {
+		return nil, "", errors.New("create space: doc is null")
+	}
+
+	rawSpaces, ok := doc["spaces"]
+	if !ok {
+		return nil, "", errors.New("create space: missing spaces array")
+	}
+	spaces, ok := rawSpaces.([]any)
+	if !ok {
+		return nil, "", errors.New("create space: spaces is not an array")
+	}
+
+	for _, raw := range spaces {
+		sp, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := sp["id"].(string); id == spaceID {
+			return nil, "", fmt.Errorf("create space: space %q already exists", spaceID)
+		}
+	}
+
+	newSpace := map[string]any{
+		"folder": "",
+		"id":     spaceID,
+		"name":   name,
+		"tabs":   []any{},
+	}
+	spaces = append(spaces, newSpace)
+	doc["spaces"] = spaces
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, "", fmt.Errorf("create space: marshal doc: %w", err)
+	}
+	return out, spaceID, nil
+}
+
+// CreateSpace appends a new space to the herdr-app document via
+// updateDocWithRetry and returns the created space ID.
+func CreateSpace(ctx context.Context, client *Client, spaceID, name string) (string, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		id, err := generateSpaceID()
+		if err != nil {
+			return "", err
+		}
+		spaceID = id
+	}
+	var createdID string
+	_, err := updateDocWithRetry(ctx, client, func(val []byte) ([]byte, bool, error) {
+		updated, id, err := CreateSpaceDoc(val, spaceID, name)
+		if err != nil {
+			return nil, false, err
+		}
+		createdID = id
+		return updated, true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return createdID, nil
 }
 
 func updateDocWithRetry(ctx context.Context, client *Client, transform func([]byte) ([]byte, bool, error)) (bool, error) {

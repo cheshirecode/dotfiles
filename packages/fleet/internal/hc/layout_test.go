@@ -562,3 +562,156 @@ func TestPinAndReplaceWithName_UpdatesNameWithoutMove(t *testing.T) {
 		t.Fatalf("got name %v, want coordinator #3", name2)
 	}
 }
+
+func TestCreateSpaceDoc(t *testing.T) {
+	t.Parallel()
+	baseDoc := `{
+		"extra_top": "keep",
+		"spaces": [
+			{"id": "sp1", "folder": "/tmp/a", "name": "existing", "tabs": []}
+		]
+	}`
+
+	t.Run("generates sp<32-hex> id and preserves existing fields", func(t *testing.T) {
+		t.Parallel()
+		got, id, err := CreateSpaceDoc([]byte(baseDoc), "", "  feature-x  ")
+		if err != nil {
+			t.Fatalf("CreateSpaceDoc() error: %v", err)
+		}
+		if len(id) != 34 || id[:2] != "sp" {
+			t.Fatalf("generated id = %q, want sp<32-hex>", id)
+		}
+		for _, ch := range id[2:] {
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+				t.Fatalf("generated id %q contains non-lowercase-hex char %q", id, ch)
+			}
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(got, &doc); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if doc["extra_top"] != "keep" {
+			t.Errorf("lost top-level unknown field: %v", doc["extra_top"])
+		}
+		spaces := doc["spaces"].([]any)
+		if len(spaces) != 2 {
+			t.Fatalf("got %d spaces, want 2", len(spaces))
+		}
+		if spaces[0].(map[string]any)["id"] != "sp1" {
+			t.Errorf("existing space altered: %v", spaces[0])
+		}
+		created := spaces[1].(map[string]any)
+		if created["id"] != id || created["name"] != "feature-x" || created["folder"] != "" {
+			t.Errorf("unexpected created space: %#v", created)
+		}
+		tabs, ok := created["tabs"].([]any)
+		if !ok || len(tabs) != 0 {
+			t.Errorf("created tabs = %#v, want empty []any{}", created["tabs"])
+		}
+	})
+
+	t.Run("explicit id", func(t *testing.T) {
+		t.Parallel()
+		got, id, err := CreateSpaceDoc([]byte(baseDoc), "spcustom", "alpha")
+		if err != nil {
+			t.Fatalf("CreateSpaceDoc() error: %v", err)
+		}
+		if id != "spcustom" {
+			t.Fatalf("id = %q, want spcustom", id)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(got, &doc)
+		created := doc["spaces"].([]any)[1].(map[string]any)
+		if created["id"] != "spcustom" || created["name"] != "alpha" {
+			t.Fatalf("unexpected space: %#v", created)
+		}
+	})
+
+	t.Run("rejects empty name and duplicate id", func(t *testing.T) {
+		t.Parallel()
+		if _, _, err := CreateSpaceDoc([]byte(baseDoc), "", "   "); err == nil {
+			t.Errorf("expected error for whitespace name")
+		}
+		if _, _, err := CreateSpaceDoc([]byte(baseDoc), "sp1", "dup"); err == nil {
+			t.Errorf("expected error for duplicate spaceID")
+		}
+		if _, _, err := CreateSpaceDoc([]byte(`{}`), "", "no-spaces"); err == nil {
+			t.Errorf("expected error for missing spaces array")
+		}
+	})
+}
+
+func TestCreateSpace_RetriesOnVersionConflict(t *testing.T) {
+	t.Parallel()
+	step := 0
+	var firstSetID string
+	fr := &fakeStdinRunner{
+		reply: func(stdin []byte, args []string) ([]byte, []byte, int, error) {
+			var req rpcRequest
+			if err := json.Unmarshal(stdin, &req); err != nil {
+				t.Fatalf("unmarshal req: %v", err)
+			}
+			step++
+			switch req.Method {
+			case "doc.get":
+				ver := 10
+				if step > 2 {
+					ver = 11
+				}
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"version": ver,
+						"value": map[string]any{
+							"spaces": []any{},
+						},
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			case "doc.set":
+				params := req.Params.(map[string]any)
+				val := params["value"].(map[string]any)
+				spID := val["spaces"].([]any)[0].(map[string]any)["id"].(string)
+				if step == 2 {
+					firstSetID = spID
+					resp := map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error": map[string]any{
+							"code":    -32009,
+							"message": "version conflict: expected 11",
+						},
+					}
+					b, _ := json.Marshal(resp)
+					return append(b, '\n'), nil, 0, nil
+				}
+				if spID != firstSetID {
+					t.Errorf("retry changed generated ID: got %q, want %q", spID, firstSetID)
+				}
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"version": 12},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			default:
+				t.Fatalf("unexpected method: %s", req.Method)
+				return nil, nil, 1, nil
+			}
+		},
+	}
+
+	gotID, err := CreateSpace(context.Background(), New(fr), "", "new-space")
+	if err != nil {
+		t.Fatalf("CreateSpace() error: %v", err)
+	}
+	if gotID != firstSetID || len(gotID) != 34 {
+		t.Fatalf("gotID = %q, firstSetID = %q", gotID, firstSetID)
+	}
+	if len(fr.calls) != 4 {
+		t.Fatalf("got %d RPC calls, want 4", len(fr.calls))
+	}
+}

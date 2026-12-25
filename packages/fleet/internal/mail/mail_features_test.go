@@ -371,3 +371,51 @@ func TestPruneOlderThan_MissingMailboxOK(t *testing.T) {
 		t.Fatalf("PruneOlderThan() removed = %d, want 0", removed)
 	}
 }
+
+func TestPruneOlderThan_PreservesReferencedBodyOfOldUnreadMessage(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-45 * 24 * time.Hour).Format(time.RFC3339)
+
+	keptRef, err := StoreBody(stateDir, strings.Repeat("k", 1200))
+	if err != nil {
+		t.Fatalf("StoreBody(kept): %v", err)
+	}
+	orphanRef, err := StoreBody(stateDir, strings.Repeat("o", 1200))
+	if err != nil {
+		t.Fatalf("StoreBody(orphan): %v", err)
+	}
+	stale := now.Add(-45 * 24 * time.Hour)
+	for _, ref := range []string{keptRef, orphanRef} {
+		p := filepath.Join(stateDir, "mail", "bodies", ref)
+		if err := os.Chtimes(p, stale, stale); err != nil {
+			t.Fatalf("Chtimes(%s): %v", ref, err)
+		}
+	}
+
+	if _, err := Append(stateDir, "lin-ref", Message{
+		ID:        "old-unread-with-body",
+		From:      "w1",
+		To:        "lin-ref",
+		Body:      "preview",
+		BodyRef:   keptRef,
+		CreatedAt: old,
+	}); err != nil {
+		t.Fatalf("Append(old-unread-with-body): %v", err)
+	}
+
+	removed, err := PruneOlderThan(stateDir, 14*24*time.Hour, 30*24*time.Hour, now)
+	if err != nil {
+		t.Fatalf("PruneOlderThan(): %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("PruneOlderThan() removed = %d, want 1 (only unreferenced expired body)", removed)
+	}
+	if _, err := LoadBody(stateDir, keptRef); err != nil {
+		t.Fatalf("referenced body of old unread message was pruned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "mail", "bodies", orphanRef)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unreferenced expired body survived prune: %v", err)
+	}
+}

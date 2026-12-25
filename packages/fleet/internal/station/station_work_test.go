@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/hc"
+	"github.com/cheshirecode/fleet/internal/mail"
 )
 
 // --- mail triage ---
@@ -245,6 +246,12 @@ func TestServer_WorkRunningHoldsAutoCycle(t *testing.T) {
 		if got := runner.cycledList(); len(got) != 0 {
 			t.Fatalf("cycled = %v, want none while work_running", got)
 		}
+		srv.budgetMu.Lock()
+		lastErr := srv.respawnStates["lin-owner"].LastError
+		srv.budgetMu.Unlock()
+		if !strings.Contains(lastErr, "active tool subprocess") {
+			t.Fatalf("LastError = %q, want hold reason mentioning active tool subprocess", lastErr)
+		}
 	})
 
 	t.Run("no_work lets the cycle proceed", func(t *testing.T) {
@@ -334,6 +341,143 @@ func TestServer_StormGuardStopsAutoCycle(t *testing.T) {
 		}
 		if !guard.Stopped("lin-owner") {
 			t.Fatalf("guard must be stopped after reaching the limit")
+		}
+	})
+}
+
+func TestFlushPending_ShouldRingKindAndReRingDelay(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ShouldRingKind suppresses status while ask is unacked until digestDue", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+		runner := &fakeRunner{
+			terms: []hc.Terminal{
+				{
+					Address: "t1", Name: "fl0-orchestrator-1", State: "live",
+					Status: &hc.Status{State: "idle"},
+					Labels: map[string]string{"fleet": "1", "fleet.lineage": "lin-orch"},
+				},
+			},
+		}
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(runner),
+			StateDir: stateDir,
+			Options: ServerOptions{
+				DigestInterval: 15 * time.Minute,
+				Now:            func() time.Time { return now },
+			},
+		})
+		if _, err := mail.Append(stateDir, "lin-orch", mail.Message{From: "w1", To: "lin-orch", Body: "need help", Kind: "ask"}); err != nil {
+			t.Fatalf("append ask: %v", err)
+		}
+		if _, err := mail.Append(stateDir, "lin-orch", mail.Message{From: "w2", To: "lin-orch", Body: "still working", Kind: "status"}); err != nil {
+			t.Fatalf("append status: %v", err)
+		}
+
+		// First flush: ask rings immediately; status is suppressed because subtreeQuiet=false.
+		if err := srv.FlushPending(context.Background()); err != nil {
+			t.Fatalf("FlushPending #1: %v", err)
+		}
+		runner.mu.Lock()
+		sent1 := len(runner.sent)
+		firstMsg := ""
+		if sent1 > 0 {
+			firstMsg = runner.sent[0][1]
+		}
+		runner.mu.Unlock()
+		if sent1 != 1 || !strings.Contains(firstMsg, "need help") {
+			t.Fatalf("flush #1 sent %d msgs (first=%q), want 1 (ask only)", sent1, firstMsg)
+		}
+
+		// After DigestInterval elapses, digestDue=true so status rings.
+		now = now.Add(15 * time.Minute)
+		if err := srv.FlushPending(context.Background()); err != nil {
+			t.Fatalf("FlushPending #2: %v", err)
+		}
+		runner.mu.Lock()
+		gotStatus := false
+		for _, s := range runner.sent {
+			if strings.Contains(s[1], "still working") {
+				gotStatus = true
+			}
+		}
+		runner.mu.Unlock()
+		if !gotStatus {
+			t.Fatalf("expected status digest to ring once digestDue=true; sent=%v", runner.sent)
+		}
+	})
+
+	t.Run("ReRingDelay escalates 5m 10m 20m 40m then stops", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+		runner := &fakeRunner{
+			terms: []hc.Terminal{
+				{
+					Address: "t1", Name: "fl0-orchestrator-1", State: "live",
+					Status: &hc.Status{State: "idle"},
+					Labels: map[string]string{"fleet": "1", "fleet.lineage": "lin-orch"},
+				},
+			},
+		}
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(runner),
+			StateDir: stateDir,
+			Options: ServerOptions{
+				Now: func() time.Time { return now },
+			},
+		})
+		if _, err := mail.Append(stateDir, "lin-orch", mail.Message{From: "w1", To: "lin-orch", Body: "ping", Kind: "note"}); err != nil {
+			t.Fatalf("append note: %v", err)
+		}
+		sentCount := func() int {
+			runner.mu.Lock()
+			defer runner.mu.Unlock()
+			return len(runner.sent)
+		}
+
+		// Initial delivery at t=0 -> 1.
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 1 {
+			t.Fatalf("t=0 sent=%d, want 1", got)
+		}
+		// Before 5m -> still 1.
+		now = now.Add(4*time.Minute + 59*time.Second)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 1 {
+			t.Fatalf("t=4m59s sent=%d, want 1", got)
+		}
+		// Attempt 0 (+5m) -> 2.
+		now = now.Add(1 * time.Second)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 2 {
+			t.Fatalf("t=5m sent=%d, want 2", got)
+		}
+		// Attempt 1 (+10m) -> 3.
+		now = now.Add(10 * time.Minute)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 3 {
+			t.Fatalf("t=15m sent=%d, want 3", got)
+		}
+		// Attempt 2 (+20m) -> 4.
+		now = now.Add(20 * time.Minute)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 4 {
+			t.Fatalf("t=35m sent=%d, want 4", got)
+		}
+		// Attempt 3 (+40m) -> 5, then stopped (ReRingDelay(4)==0).
+		now = now.Add(40 * time.Minute)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 5 {
+			t.Fatalf("t=75m sent=%d, want 5", got)
+		}
+		// Far future -> still 5 (no more re-rings).
+		now = now.Add(5 * time.Hour)
+		_ = srv.FlushPending(context.Background())
+		if got := sentCount(); got != 5 {
+			t.Fatalf("t=5h+ sent=%d, want 5 (stopped)", got)
 		}
 	})
 }

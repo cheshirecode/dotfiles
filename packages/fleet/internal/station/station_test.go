@@ -1264,3 +1264,64 @@ func TestCheckBudgets_RecordsLastErrorOnCycleFailure(t *testing.T) {
 		t.Fatalf("expected last_error cleared on success, got %+v", row)
 	}
 }
+
+func TestCanReachScope_AndFilterScopeHierarchical(t *testing.T) {
+	t.Parallel()
+	root := Peer{Address: "tRoot", Name: "fl0-orchestrator-1", Gen: "0", Lane: "fleet-orchestrator", Scope: ""}
+	teamA := Peer{Address: "tA", Name: "fl1-orchestrator-1", Lineage: "lin-a", Scope: "a"}
+	teamAChild := Peer{Address: "tAB", Name: "fl2-coder-1", Parent: "tA", ParentLineage: "lin-a", Lineage: "lin-ab", Scope: "a/b"}
+	teamB := Peer{Address: "tB", Name: "fl1-coder-2", Scope: "b"}
+	teamAA := Peer{Address: "tAA", Name: "fl1-coder-3", Scope: "aa"}
+	otherCoord := Peer{Address: "tCoord", Name: "fl0-orchestrator-2", Gen: "0", Lane: "fleet-orchestrator", Scope: "z"}
+
+	// Root reaches everything.
+	for _, target := range []Peer{teamA, teamAChild, teamB, teamAA, otherCoord} {
+		if !CanReachScope(root, target) {
+			t.Errorf("root should reach %s (scope=%q)", target.Address, target.Scope)
+		}
+	}
+	// Scope "a" reaches "a/b", root/other coordinator, NOT "b" and NOT "aa" (prefix boundary).
+	if !CanReachScope(teamA, teamAChild) {
+		t.Error("scope a should reach a/b")
+	}
+	if !CanReachScope(teamA, root) {
+		t.Error("scope a should reach root coordinator")
+	}
+	if !CanReachScope(teamA, otherCoord) {
+		t.Error("scope a should reach other fleet-orchestrator coordinator")
+	}
+	if CanReachScope(teamA, teamB) {
+		t.Error("scope a must NOT reach scope b")
+	}
+	if CanReachScope(teamA, teamAA) {
+		t.Error("scope a must NOT reach scope aa (prefix boundary)")
+	}
+	// Child in "a/b" reaches its direct parent "a" one hop up, and coordinators, NOT "b".
+	if !CanReachScope(teamAChild, teamA) {
+		t.Error("child a/b should reach direct parent a")
+	}
+	if CanReachScope(teamAChild, teamB) {
+		t.Error("child a/b must NOT reach scope b")
+	}
+
+	peers := []Peer{root, teamA, teamAChild, teamB, teamAA, otherCoord}
+	got := FilterScope(peers, "tA", false)
+	wantAddrs := map[string]bool{"tRoot": true, "tAB": true, "tCoord": true}
+	if len(got) != len(wantAddrs) {
+		t.Fatalf("FilterScope(tA) len=%d, got=%+v, want %v", len(got), got, wantAddrs)
+	}
+	for _, p := range got {
+		if !wantAddrs[p.Address] {
+			t.Errorf("unexpected peer in FilterScope(tA): %+v", p)
+		}
+	}
+
+	// Unscoped callers keep ADR-0009 behavior (owner sees direct children only).
+	unscopedOwner := Peer{Address: "tO", Name: "fl0-o", Lineage: "lin-o"}
+	unscopedChild := Peer{Address: "tC", Name: "fl1-c", ParentLineage: "lin-o", Lineage: "lin-c"}
+	unscopedOther := Peer{Address: "tX", Name: "fl1-x", Lineage: "lin-x"}
+	legacy := FilterScope([]Peer{unscopedOwner, unscopedChild, unscopedOther}, "tO", false)
+	if len(legacy) != 1 || legacy[0].Address != "tC" {
+		t.Fatalf("unscoped ADR-0009 FilterScope = %+v, want [tC]", legacy)
+	}
+}

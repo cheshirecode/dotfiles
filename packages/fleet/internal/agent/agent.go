@@ -203,7 +203,9 @@ func BuildCommand(harness, model string, extraArgs []string) []string {
 		if model != "" {
 			cmd = append(cmd, "--model", model)
 		}
-	case "opencode", "gemini":
+	case "opencode":
+		// OpenCode v2 root command rejects -m; model selection comes from config/session.
+	case "gemini":
 		if model != "" {
 			cmd = append(cmd, "-m", model)
 		}
@@ -228,6 +230,15 @@ func FormatCommand(argv []string) string {
 		parts = append(parts, quoteToken(tok))
 	}
 	return strings.Join(parts, " ")
+}
+
+// PrintCmdDiagnostic returns an optional stderr diagnostic line for `--print-cmd`
+// when a resolved setting is intentionally not passed on argv.
+func PrintCmdDiagnostic(resolved Resolved) string {
+	if NormalizeHarness(resolved.Harness) == "opencode" && resolved.Model != "" {
+		return "model=ignored-for-opencode"
+	}
+	return ""
 }
 
 func quoteToken(tok string) string {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cheshirecode/fleet/internal/mail"
 )
 
 func writeNote(t *testing.T, dir, name, content string) string {
@@ -524,5 +526,87 @@ func TestSweep_H3AndFenceDoNotEndSection(t *testing.T) {
 	}
 	if !matched {
 		t.Fatalf("Refusals = %v, want code-fence", n.Refusals)
+	}
+}
+
+func TestSweep_PrunesOldMailAndBodies(t *testing.T) {
+	t.Parallel()
+	if DefaultMailReadAge != 14*24*time.Hour {
+		t.Fatalf("DefaultMailReadAge = %v, want 14d", DefaultMailReadAge)
+	}
+	if DefaultMailBodyAge != 30*24*time.Hour {
+		t.Fatalf("DefaultMailBodyAge = %v, want 30d", DefaultMailBodyAge)
+	}
+	stateDir := t.TempDir()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	oldTime := now.Add(-15 * 24 * time.Hour).Format(time.RFC3339)
+	ackedMsg, err := mail.Append(stateDir, "lin-a", mail.Message{
+		From:      "w1",
+		To:        "lin-a",
+		Body:      "old acked",
+		CreatedAt: oldTime,
+	})
+	if err != nil {
+		t.Fatalf("append acked: %v", err)
+	}
+	if err := mail.Ack(stateDir, "lin-a", ackedMsg.ID); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	if _, err := mail.Append(stateDir, "lin-a", mail.Message{
+		From:      "w1",
+		To:        "lin-a",
+		Body:      "old unread",
+		CreatedAt: oldTime,
+	}); err != nil {
+		t.Fatalf("append unread: %v", err)
+	}
+
+	oldRef, err := mail.StoreBody(stateDir, strings.Repeat("a", 1200))
+	if err != nil {
+		t.Fatalf("StoreBody old: %v", err)
+	}
+	oldBodyPath := filepath.Join(stateDir, "mail", "bodies", oldRef)
+	expired := now.Add(-31 * 24 * time.Hour)
+	if err := os.Chtimes(oldBodyPath, expired, expired); err != nil {
+		t.Fatalf("chtimes old body: %v", err)
+	}
+	freshRef, err := mail.StoreBody(stateDir, strings.Repeat("b", 1200))
+	if err != nil {
+		t.Fatalf("StoreBody fresh: %v", err)
+	}
+
+	dryRep, err := Run(Options{
+		StateDir: stateDir,
+		DryRun:   true,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("dry Run: %v", err)
+	}
+	if dryRep.PrunedMail != 0 {
+		t.Fatalf("dry run PrunedMail = %d, want 0", dryRep.PrunedMail)
+	}
+
+	rep, err := Run(Options{
+		StateDir: stateDir,
+		DryRun:   false,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if rep.PrunedMail != 2 {
+		t.Fatalf("PrunedMail = %d, want 2 (1 acked msg + 1 expired body)", rep.PrunedMail)
+	}
+	msgs, err := mail.Inbox(stateDir, "lin-a", false)
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "old unread" {
+		t.Fatalf("remaining msgs = %+v err=%v, want [old unread]", msgs, err)
+	}
+	if _, err := os.Stat(oldBodyPath); !os.IsNotExist(err) {
+		t.Fatalf("old body file should be removed, err=%v", err)
+	}
+	if _, err := mail.LoadBody(stateDir, freshRef); err != nil {
+		t.Fatalf("fresh body should remain: %v", err)
 	}
 }
