@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -67,4 +68,103 @@ export const FleetOrchestratorGuard = async () => ({
 			t.Fatalf("checkOpencode state = %q (%s), want ok", res.State, res.Detail)
 		}
 	})
+}
+
+// ---- Managed-hook change warning (ADR-0017 item 8) ----
+
+// claudeSpec is the pending claude install the tests warn against.
+func claudeSpec(t *testing.T) jsonSpec {
+	t.Helper()
+	for _, spec := range jsonSpecs {
+		if spec.harness == "claude" {
+			return spec
+		}
+	}
+	t.Fatalf("no claude jsonSpec")
+	return jsonSpec{}
+}
+
+func writeClaudeConfig(t *testing.T, home, content string) {
+	t.Helper()
+	dir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstall_WarnsWhenManagedHookMatcherChanged(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	spec := claudeSpec(t)
+	writeClaudeConfig(t, home, `{"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"`+spec.command+`"}]}]}}`)
+
+	var stdout, stderr bytes.Buffer
+	if err := Install(Options{Home: home, Stdout: &stdout, Stderr: &stderr}); err != nil {
+		t.Fatalf("Install() error: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "replacing managed hook entry") || !strings.Contains(stderr.String(), "matcher changed") {
+		t.Fatalf("Install() did not warn about the changed managed hook: stderr=%q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `was "Write|Edit"`) {
+		t.Fatalf("warning must name the old matcher: %q", stderr.String())
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), spec.matcher) {
+		t.Fatalf("managed entry not updated to pending matcher %q: %s", spec.matcher, raw)
+	}
+
+	// The hook is now unchanged: the next install stays silent about changes.
+	stderr.Reset()
+	stdout.Reset()
+	if err := Install(Options{Home: home, Stdout: &stdout, Stderr: &stderr}); err != nil {
+		t.Fatalf("second Install() error: %v", err)
+	}
+	if strings.Contains(stderr.String(), "replacing managed hook entry") {
+		t.Fatalf("unchanged hook warned on the second install: %q", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "already installed") {
+		t.Fatalf("second install lost the already-installed line: %q", stdout.String())
+	}
+}
+
+func TestInstall_FreshAdditionStaysSilent(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	var stderr bytes.Buffer
+	if err := Install(Options{Home: home, Stdout: io.Discard, Stderr: &stderr}); err != nil {
+		t.Fatalf("Install() error: %v", err)
+	}
+	if strings.Contains(stderr.String(), "replacing managed hook entry") {
+		t.Fatalf("a fresh addition warned: %q", stderr.String())
+	}
+}
+
+func TestInstall_WarnsWhenManagedHookTimeoutChanged(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	spec := claudeSpec(t)
+	writeClaudeConfig(t, home, `{"hooks":{"PreToolUse":[{"matcher":"`+spec.matcher+`","hooks":[{"type":"command","command":"`+spec.command+`","timeout":30000}]}]}}`)
+
+	var stderr bytes.Buffer
+	if err := Install(Options{Home: home, Stdout: io.Discard, Stderr: &stderr}); err != nil {
+		t.Fatalf("Install() error: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "timeout changed (was 30000ms, now unset)") {
+		t.Fatalf("Install() did not warn about the changed timeout: %q", stderr.String())
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "30000") {
+		t.Fatalf("pending install still carries the old timeout: %s", raw)
+	}
 }

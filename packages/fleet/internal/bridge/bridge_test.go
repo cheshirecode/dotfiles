@@ -190,3 +190,47 @@ func TestWrite_ConcurrentFlockSafety(t *testing.T) {
 func fixedTime() time.Time {
 	return time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
 }
+
+// ---- ReadRedacted: respawn copies never propagate secrets (ADR-0017 item 4) ----
+
+func TestReadRedacted_RemovesSecretValues(t *testing.T) {
+	t.Setenv("FLEET_TEST_SECRET", "supersecretvalue123")
+	stateDir := t.TempDir()
+	body := "handoff: deploy with supersecretvalue123, then echo $FLEET_TEST_SECRET for status"
+	if _, err := WriteRaw(stateDir, "lin-red", body); err != nil {
+		t.Fatalf("WriteRaw: %v", err)
+	}
+	got, n, err := ReadRedacted(stateDir, "lin-red")
+	if err != nil {
+		t.Fatalf("ReadRedacted: %v", err)
+	}
+	if strings.Contains(got, "supersecretvalue123") {
+		t.Fatalf("ReadRedacted() leaked the secret value: %q", got)
+	}
+	for _, want := range []string{
+		"[REDACTED:FLEET_TEST_SECRET]",
+		"[REDACTED-ENV-REF:FLEET_TEST_SECRET]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("ReadRedacted() missing %q: %q", want, got)
+		}
+	}
+	if n != len(got) {
+		t.Fatalf("n = %d, want len %d", n, len(got))
+	}
+	// Redaction is for the copy: the stored note itself stays untouched.
+	stored, _, err := Read(stateDir, "lin-red")
+	if err != nil {
+		t.Fatalf("Read after ReadRedacted: %v", err)
+	}
+	if !strings.Contains(stored, "supersecretvalue123") {
+		t.Fatalf("stored note was rewritten in place: %q", stored)
+	}
+}
+
+func TestReadRedacted_AbsentNote(t *testing.T) {
+	t.Parallel()
+	if _, _, err := ReadRedacted(t.TempDir(), "lin-absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+}

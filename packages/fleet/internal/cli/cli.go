@@ -2420,7 +2420,7 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 	}
 	stateDir := config.StateDir(deps.Getenv)
 	if stateDir != "" && lineageID != "" {
-		note, n, err := bridge.Read(stateDir, lineageID)
+		note, n, err := bridge.ReadRedacted(stateDir, lineageID)
 		if err == nil && n > 0 {
 			if n <= bridge.MaxBytes {
 				parts = append(parts, "## Bridge note\n"+strings.TrimSpace(note))
@@ -4174,10 +4174,30 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		if len(resp.Messages) == 0 {
 			return 0
 		}
-		rendered := mail.FormatText(resp.Messages, func(ref string) (string, error) {
+		alreadyAcked := make(map[string]bool, len(resp.Messages))
+		for _, m := range resp.Messages {
+			if m.Acked {
+				alreadyAcked[strings.TrimSpace(m.ID)] = true
+			}
+		}
+		rendered, shown := mail.FormatTextView(resp.Messages, func(ref string) (string, error) {
 			return mail.LoadBody(stateDir, ref)
 		})
 		_, _ = io.WriteString(deps.Stdout, rendered)
+		for _, id := range shown {
+			if alreadyAcked[id] {
+				continue
+			}
+			if ackErr := client.Ack(ctx, lineageID, id); ackErr != nil {
+				if errors.Is(ackErr, station.ErrUnavailable) {
+					if directErr := mail.Ack(stateDir, lineageID, id); directErr != nil {
+						_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: warning: mark read %s: %v\n", id, directErr)
+					}
+				} else {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: warning: mark read %s: %v\n", id, ackErr)
+				}
+			}
+		}
 		return 0
 	}
 	if len(resp.Messages) == 0 {

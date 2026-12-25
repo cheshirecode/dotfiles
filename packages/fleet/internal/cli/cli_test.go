@@ -4429,3 +4429,212 @@ func TestWave4_CutoverDriftStoreBodyAndSweepPrune(t *testing.T) {
 		}
 	})
 }
+
+func TestADR0017_MailInboxTextMarksShownAndCapsBodies(t *testing.T) {
+	t.Parallel()
+	stateHome := t.TempDir()
+	env := map[string]string{
+		"XDG_STATE_HOME":  stateHome,
+		"XDG_RUNTIME_DIR": t.TempDir(),
+	}
+	deps, out, stderr := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+	stateDir := config.StateDir(deps.Getenv)
+
+	ordFull := strings.Repeat("a", 10000)
+	ordRef, err := mail.StoreBody(stateDir, ordFull)
+	if err != nil {
+		t.Fatalf("StoreBody ordinary: %v", err)
+	}
+	askFull := strings.Repeat("b", 18000)
+	askRef, err := mail.StoreBody(stateDir, askFull)
+	if err != nil {
+		t.Fatalf("StoreBody ask: %v", err)
+	}
+
+	if _, err := mail.Append(stateDir, "lin-show", mail.Message{
+		From:    "worker-1",
+		To:      "lin-show",
+		Kind:    "note",
+		Body:    "ordinary preview",
+		BodyRef: ordRef,
+	}); err != nil {
+		t.Fatalf("append ordinary: %v", err)
+	}
+	if _, err := mail.Append(stateDir, "lin-show", mail.Message{
+		From:    "worker-2",
+		To:      "lin-show",
+		Kind:    "ask",
+		Body:    "ask preview",
+		BodyRef: askRef,
+	}); err != nil {
+		t.Fatalf("append ask: %v", err)
+	}
+	if _, err := mail.Append(stateDir, "lin-other", mail.Message{
+		From: "worker-3",
+		To:   "lin-other",
+		Kind: "note",
+		Body: "unshown message",
+	}); err != nil {
+		t.Fatalf("append other: %v", err)
+	}
+
+	if rc := Run(context.Background(), []string{"mail", "inbox", "--lineage", "lin-show", "--text"}, deps); rc != 0 {
+		t.Fatalf("mail inbox --text rc=%d stderr=%q", rc, stderr.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		"showing 8000 of 10000 bytes",
+		"showing 16000 of 18000 bytes",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("mail inbox --text missing cap notice %q", want)
+		}
+	}
+
+	unreadShown, err := mail.Inbox(stateDir, "lin-show", true)
+	if err != nil {
+		t.Fatalf("mail.Inbox lin-show unread: %v", err)
+	}
+	if len(unreadShown) != 0 {
+		t.Fatalf("expected shown messages marked read, got %d unread", len(unreadShown))
+	}
+
+	unreadOther, err := mail.Inbox(stateDir, "lin-other", true)
+	if err != nil {
+		t.Fatalf("mail.Inbox lin-other unread: %v", err)
+	}
+	if len(unreadOther) != 1 {
+		t.Fatalf("expected unshown unread message untouched, got %d unread", len(unreadOther))
+	}
+}
+
+func TestADR0017_CycleBriefRedactsBridgeNoteSecrets(t *testing.T) {
+	// Not parallel: uses t.Setenv for deterministic credential-shaped env value.
+	const envName = "FLEET_TEST_API_TOKEN"
+	const secretVal = "sk-fake-secret-value-9876543210"
+	t.Setenv(envName, secretVal)
+
+	stateHome := t.TempDir()
+	env := map[string]string{
+		"XDG_STATE_HOME": stateHome,
+	}
+	deps, _, _ := testDeps(newMockHC(), env, map[string]bool{"hc": true})
+	stateDir := config.StateDir(deps.Getenv)
+
+	rawBody := "resume with key " + secretVal + " or $" + envName
+	if _, err := bridge.Write(stateDir, "lin-redact", "slug", "abc1234", rawBody); err != nil {
+		t.Fatalf("bridge.Write: %v", err)
+	}
+
+	brief1 := buildCycleBrief(context.Background(), "lin-redact", "", "", nil, 0, deps)
+	brief2 := buildCycleBrief(context.Background(), "lin-redact", "", "", nil, 0, deps)
+	if brief1 != brief2 {
+		t.Fatalf("cycle brief redaction is non-deterministic")
+	}
+	if strings.Contains(brief1, secretVal) {
+		t.Fatalf("cycle brief leaked secret value in %q", brief1)
+	}
+	for _, want := range []string{
+		"[REDACTED:" + envName + "]",
+		"[REDACTED-ENV-REF:" + envName + "]",
+	} {
+		if !strings.Contains(brief1, want) {
+			t.Fatalf("cycle brief missing %q in %q", want, brief1)
+		}
+	}
+
+	// Stored bridge note itself stays untouched.
+	stored, _, err := bridge.Read(stateDir, "lin-redact")
+	if err != nil {
+		t.Fatalf("bridge.Read: %v", err)
+	}
+	if !strings.Contains(stored, secretVal) {
+		t.Fatalf("stored bridge note should remain untouched")
+	}
+}
+
+func TestADR0017_SetupHooksWarnsOnceOnChangedManagedHook(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	deps, out, stderr := testDeps(newMockHC(), map[string]string{"HOME": home}, map[string]bool{})
+
+	// Fresh install stays silent (no replacement warning).
+	if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+		t.Fatalf("fresh install rc=%d stderr=%s", rc, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "replacing managed hook entry") {
+		t.Fatalf("fresh install warned unexpectedly: %s", stderr.String())
+	}
+
+	// Unchanged reinstall stays silent.
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+		t.Fatalf("unchanged reinstall rc=%d stderr=%s", rc, stderr.String())
+	}
+	if !strings.Contains(out.String(), "already installed") {
+		t.Fatalf("expected already installed, got %q", out.String())
+	}
+	if strings.Contains(stderr.String(), "replacing managed hook entry") {
+		t.Fatalf("unchanged reinstall warned unexpectedly: %s", stderr.String())
+	}
+
+	// Mutate Claude hook matcher -> warns once on stderr and repairs in place.
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	raw, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatalf("read claude settings: %v", err)
+	}
+	mutated := strings.Replace(string(raw), "Write|Edit|MultiEdit|NotebookEdit|Bash", "Write|Edit", 1)
+	if mutated == string(raw) {
+		t.Fatal("failed to mutate matcher fixture")
+	}
+	if err := os.WriteFile(claudePath, []byte(mutated), 0o600); err != nil {
+		t.Fatalf("write mutated matcher settings: %v", err)
+	}
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+		t.Fatalf("matcher reinstall rc=%d stderr=%s", rc, stderr.String())
+	}
+	if got := strings.Count(stderr.String(), "replacing managed hook entry"); got != 1 {
+		t.Fatalf("expected 1 matcher warning, got %d in %q", got, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "matcher changed") {
+		t.Fatalf("expected matcher changed in stderr %q", stderr.String())
+	}
+
+	// Mutate Claude hook timeout -> warns once on stderr and removes stale timeout.
+	raw, err = os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatalf("read claude settings: %v", err)
+	}
+	mutated = strings.Replace(string(raw), `"command": "fleet hook pre-tool --harness claude"`, `"command": "fleet hook pre-tool --harness claude", "timeout": 1234`, 1)
+	if mutated == string(raw) {
+		t.Fatal("failed to mutate timeout fixture")
+	}
+	if err := os.WriteFile(claudePath, []byte(mutated), 0o600); err != nil {
+		t.Fatalf("write mutated timeout settings: %v", err)
+	}
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+		t.Fatalf("timeout reinstall rc=%d stderr=%s", rc, stderr.String())
+	}
+	if got := strings.Count(stderr.String(), "replacing managed hook entry"); got != 1 {
+		t.Fatalf("expected 1 timeout warning, got %d in %q", got, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "timeout changed") {
+		t.Fatalf("expected timeout changed in stderr %q", stderr.String())
+	}
+
+	// Following reinstall is silent again.
+	out.Reset()
+	stderr.Reset()
+	if rc := Run(context.Background(), []string{"setup", "--hooks-only"}, deps); rc != 0 {
+		t.Fatalf("post-repair reinstall rc=%d stderr=%s", rc, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "replacing managed hook entry") {
+		t.Fatalf("post-repair reinstall warned unexpectedly: %s", stderr.String())
+	}
+}

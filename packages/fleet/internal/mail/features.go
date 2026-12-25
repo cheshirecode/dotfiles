@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrInvalidMessage is returned (wrapped) for messages that violate the kind
@@ -144,6 +145,62 @@ func bodiesDir(stateDir string) (string, error) {
 	return dir, nil
 }
 
+// ---- Per-view body expansion limits (ADR-0017 item 3) ----
+
+const (
+	// ViewBodyLimit is the per-view cap on expanded body text for ordinary
+	// messages: 8,000 B.
+	ViewBodyLimit = 8000
+	// ViewBodyLimitAsk is the per-view cap for ask-kind messages: 16,000 B.
+	// A request for action deserves more context on screen.
+	ViewBodyLimitAsk = 16000
+)
+
+// viewBodyLimit returns the per-view body expansion cap for m: ask-kind
+// messages get ViewBodyLimitAsk, everything else ViewBodyLimit.
+func viewBodyLimit(m Message) int {
+	if m.Kind == "ask" {
+		return ViewBodyLimitAsk
+	}
+	return ViewBodyLimit
+}
+
+// truncateUTF8Safe cuts s to at most max bytes without splitting a UTF-8
+// rune at the cut.
+func truncateUTF8Safe(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	i := max
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+// expandBodyForView resolves the body text shown for m in a text view: the
+// stored body when a BodyRef loads, the inline body otherwise. The result is
+// capped at m's per-view limit; longer bodies are cut on a rune boundary and
+// end with a truncation notice naming how much stayed in the body store. A
+// load failure keeps the safe inline fallback.
+func expandBodyForView(m Message, load func(ref string) (string, error)) string {
+	body := m.Body
+	if m.BodyRef != "" && load != nil {
+		if full, err := load(m.BodyRef); err == nil {
+			body = full
+		} else {
+			return m.Body + " [body unavailable]"
+		}
+	}
+	limit := viewBodyLimit(m)
+	if len(body) <= limit {
+		return body
+	}
+	shown := truncateUTF8Safe(body, limit)
+	return fmt.Sprintf("%s [body truncated: showing %d of %d bytes; the rest stays in the body store]",
+		shown, len(shown), len(body))
+}
+
 // ---- FormatText ----
 
 // FormatText renders messages as a compact <fleet-mail ...> view for station
@@ -151,35 +208,45 @@ func bodiesDir(stateDir string) (string, error) {
 // values are escaped so a message body cannot inject or close a tag; and
 // consecutive duplicate messages fold into one line with an (xN) count. When
 // load is non-nil and a message carries BodyRef, the referenced body replaces
-// the inline preview.
+// the inline preview within the per-view expansion limit.
 func FormatText(msgs []Message, load func(ref string) (string, error)) string {
+	text, _ := FormatTextView(msgs, load)
+	return text
+}
+
+// FormatTextView renders messages like FormatText and additionally returns
+// the exact list of shown message IDs, in render order, so callers mark read
+// only what was displayed (never unshown items). Every message passed in is
+// rendered - folded duplicates count as shown - so the list carries each
+// distinct non-empty ID once. Bodies are expanded through load within the
+// per-view limits: ViewBodyLimit (8,000 B) for ordinary mail and
+// ViewBodyLimitAsk (16,000 B) for asks.
+func FormatTextView(msgs []Message, load func(ref string) (string, error)) (string, []string) {
 	var b strings.Builder
 	var prev renderedMail
 	prevCount := 0
+	shown := []string{}
+	seen := map[string]bool{}
 	flushPrev := func() {
 		if prevCount > 0 {
 			writeMailLine(&b, prev, prevCount)
 		}
 	}
 	for _, m := range msgs {
-		body := m.Body
-		if m.BodyRef != "" && load != nil {
-			if full, err := load(m.BodyRef); err == nil {
-				body = full
-			} else {
-				body = m.Body + " [body unavailable]"
-			}
-		}
-		cur := renderMail(m, body)
+		cur := renderMail(m, expandBodyForView(m, load))
 		if cur.foldKey == prev.foldKey && prevCount > 0 {
 			prevCount++
-			continue
+		} else {
+			flushPrev()
+			prev, prevCount = cur, 1
 		}
-		flushPrev()
-		prev, prevCount = cur, 1
+		if id := strings.TrimSpace(m.ID); id != "" && !seen[id] {
+			seen[id] = true
+			shown = append(shown, id)
+		}
 	}
 	flushPrev()
-	return b.String()
+	return b.String(), shown
 }
 
 // renderedMail is one rendered message plus the key it folds on.

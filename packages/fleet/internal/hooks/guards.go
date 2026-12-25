@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -180,4 +181,64 @@ func evaluateShellSecrets(command string) string {
 		return secretsDenyReason(findings)
 	}
 	return ""
+}
+
+// ---- Deterministic redaction for copied notes (ADR-0017 item 4) ----
+
+// Redaction placeholders carry at most the credential-shaped variable NAME,
+// never a value: names are what findings already print, while values never
+// reappear in any output.
+const (
+	redactedValueFmt = "[REDACTED:%s]"
+	redactedRefFmt   = "[REDACTED-ENV-REF:%s]"
+)
+
+// RedactSecrets returns text with secret-boundary matches replaced by fixed,
+// deterministic placeholders: every occurrence of a loaded credential-shaped
+// env value (>= secretMinValueLen) becomes [REDACTED:<VARNAME>], and shell
+// references to credential-shaped vars ($VAR, ${VAR}) become
+// [REDACTED-ENV-REF:<VARNAME>]. No secret value survives in the output and
+// the same input always yields the same output (no randomness). It is meant
+// for copied bridge notes and respawn handoffs.
+func RedactSecrets(text string) string {
+	out := text
+	for _, kv := range secretEnvValues() {
+		out = strings.ReplaceAll(out, kv.value, fmt.Sprintf(redactedValueFmt, kv.name))
+	}
+	out = secretEnvRefRe.ReplaceAllStringFunc(out, func(match string) string {
+		m := secretEnvRefRe.FindStringSubmatch(match)
+		if len(m) < 2 || !isSecretEnvName(m[1]) {
+			return match
+		}
+		return fmt.Sprintf(redactedRefFmt, m[1])
+	})
+	return out
+}
+
+type secretKV struct{ name, value string }
+
+// secretEnvValues returns the loaded credential-shaped env values eligible
+// for redaction, longest value first (name as tiebreak) so a value that
+// contains another value is replaced wholly instead of leaving the shorter
+// one to rewrite the placeholder.
+func secretEnvValues() []secretKV {
+	var out []secretKV
+	for _, kv := range os.Environ() {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		name, value := kv[:eq], kv[eq+1:]
+		if len(value) < secretMinValueLen || !isSecretEnvName(name) {
+			continue
+		}
+		out = append(out, secretKV{name: name, value: value})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i].value) != len(out[j].value) {
+			return len(out[i].value) > len(out[j].value)
+		}
+		return out[i].name < out[j].name
+	})
+	return out
 }

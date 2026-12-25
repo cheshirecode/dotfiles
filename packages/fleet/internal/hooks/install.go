@@ -46,6 +46,9 @@ type jsonSpec struct {
 	topKeys []string // nested path to the hook-entry array
 	matcher string
 	command string
+	// timeoutMS is the pending hook timeout in milliseconds; 0 = unset. An
+	// installed managed hook carrying a different timeout is a change.
+	timeoutMS int
 }
 
 var jsonSpecs = []jsonSpec{
@@ -246,8 +249,7 @@ func installJSON(opts Options, spec jsonSpec) error {
 	res := checkJSON(opts, spec)
 	switch res.State {
 	case StateOK:
-		_, _ = fmt.Fprintf(opts.out(), "hooks: %s ok (already installed: %s)\n", spec.harness, path)
-		return nil
+		return reinstallJSON(opts, spec, path)
 	case StateBroken:
 		return fmt.Errorf("hooks: %s: %s (%s) - fix or remove it first", spec.harness, res.State, res.Detail)
 	}
@@ -282,6 +284,191 @@ func installJSON(opts Options, spec jsonSpec) error {
 		return fmt.Errorf("hooks: %s: %w", spec.harness, err)
 	}
 
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("hooks: %s: encode: %w", spec.harness, err)
+	}
+	out = append(out, '\n')
+	return writeConfig(opts, spec.harness, path, out)
+}
+
+// ---- Managed-hook change warning (ADR-0017 item 8) ----
+
+// hookChange records how an installed managed hook entry differs from the
+// pending install. A replaced or changed hook must warn; fresh additions
+// (found == false) and unchanged hooks stay silent.
+type hookChange struct {
+	found        bool
+	matcher      bool
+	timeout      bool
+	oldMatcher   string
+	oldTimeoutMS int // 0 = unset
+}
+
+// changed reports whether the installed entry differs from the pending install.
+func (c hookChange) changed() bool { return c.found && (c.matcher || c.timeout) }
+
+// warning renders the change as one stderr line. Empty for fresh additions
+// and unchanged hooks.
+func (c hookChange) warning(harness string, spec jsonSpec) string {
+	if !c.changed() {
+		return ""
+	}
+	var parts []string
+	if c.matcher {
+		parts = append(parts, fmt.Sprintf("matcher changed (was %q, now %q)", c.oldMatcher, spec.matcher))
+	}
+	if c.timeout {
+		parts = append(parts, fmt.Sprintf("timeout changed (was %s, now %s)", timeoutRender(c.oldTimeoutMS), timeoutRender(spec.timeoutMS)))
+	}
+	return fmt.Sprintf("hooks: %s: replacing managed hook entry with %s - verify this change is intended",
+		harness, strings.Join(parts, " and "))
+}
+
+func timeoutRender(ms int) string {
+	if ms <= 0 {
+		return "unset"
+	}
+	return fmt.Sprintf("%dms", ms)
+}
+
+// inspectManagedHook locates the managed entry (matched by command) in arr
+// and compares its matcher and timeout against the pending spec. found stays
+// false when no managed entry exists.
+func inspectManagedHook(arr []any, spec jsonSpec) hookChange {
+	var c hookChange
+	for _, el := range arr {
+		obj, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		hookObjs, ok := obj["hooks"].([]any)
+		if !ok {
+			continue
+		}
+		for _, h := range hookObjs {
+			hookObj, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, ok := hookObj["command"].(string); !ok || cmd != spec.command {
+				continue
+			}
+			c.found = true
+			c.oldMatcher, _ = obj["matcher"].(string)
+			c.matcher = c.oldMatcher != spec.matcher
+			c.oldTimeoutMS = hookTimeoutMS(hookObj)
+			c.timeout = c.oldTimeoutMS != spec.timeoutMS
+			return c
+		}
+	}
+	return c
+}
+
+// hookTimeoutMS reads the hook's timeout field. JSON decoding yields float64;
+// a missing or non-numeric timeout counts as unset.
+func hookTimeoutMS(hookObj map[string]any) int {
+	switch v := hookObj["timeout"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return 0
+}
+
+// applyHookChange rewrites the managed entry in place to the pending matcher
+// and timeout (a pending timeout of 0 removes the field).
+func applyHookChange(arr []any, spec jsonSpec) bool {
+	for _, el := range arr {
+		obj, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		hookObjs, ok := obj["hooks"].([]any)
+		if !ok {
+			continue
+		}
+		for _, h := range hookObjs {
+			hookObj, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, ok := hookObj["command"].(string); !ok || cmd != spec.command {
+				continue
+			}
+			obj["matcher"] = spec.matcher
+			if spec.timeoutMS > 0 {
+				hookObj["timeout"] = spec.timeoutMS
+			} else {
+				delete(hookObj, "timeout")
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// reinstallJSON handles the already-installed state: unchanged hooks stay
+// silent, but a managed entry whose matcher/timeout differs from the pending
+// install is updated in place and warned about once on stderr (ADR-0017
+// item 8), so a changed hook cannot ship silently.
+func reinstallJSON(opts Options, spec jsonSpec, path string) error {
+	change, err := installedHookChange(opts, spec, path)
+	if err != nil {
+		return err
+	}
+	if !change.changed() {
+		_, _ = fmt.Fprintf(opts.out(), "hooks: %s ok (already installed: %s)\n", spec.harness, path)
+		return nil
+	}
+	if warn := change.warning(spec.harness, spec); warn != "" && opts.Stderr != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "%s\n", warn)
+	}
+	if opts.DryRun {
+		_, _ = fmt.Fprintf(opts.out(), "hooks: [dry-run] %s: would update managed hook entry at %s\n", spec.harness, path)
+		return nil
+	}
+	return updateManagedHook(opts, spec, path)
+}
+
+// installedHookChange parses the installed config and reports how its managed
+// entry differs from the pending spec. An unparseable or absent array counts
+// as not-found (nothing managed to warn about).
+func installedHookChange(opts Options, spec jsonSpec, path string) (hookChange, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return hookChange{}, fmt.Errorf("hooks: %s: read %s: %w", spec.harness, path, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return hookChange{}, fmt.Errorf("hooks: %s: invalid JSON in %s: %w", spec.harness, path, err)
+	}
+	arr, _, _ := hookArray(doc, spec.topKeys)
+	if arr == nil {
+		return hookChange{}, nil
+	}
+	return inspectManagedHook(arr, spec), nil
+}
+
+// updateManagedHook rewrites the installed config with the pending matcher
+// and timeout on the managed entry, preserving every other setting.
+func updateManagedHook(opts Options, spec jsonSpec, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("hooks: %s: read %s: %w", spec.harness, path, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("hooks: %s: invalid JSON in %s: %w", spec.harness, path, err)
+	}
+	arr, state, _ := hookArray(doc, spec.topKeys)
+	if state != "" {
+		return fmt.Errorf("hooks: %s: %s in %s - refusing to overwrite", spec.harness, state, path)
+	}
+	if !applyHookChange(arr, spec) {
+		return fmt.Errorf("hooks: %s: managed hook entry vanished while updating %s", spec.harness, path)
+	}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("hooks: %s: encode: %w", spec.harness, err)

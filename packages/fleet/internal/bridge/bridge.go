@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cheshirecode/fleet/internal/hooks"
 	"github.com/cheshirecode/fleet/internal/lineage"
 )
 
@@ -181,6 +182,21 @@ func Read(stateDir, lineageID string) (string, int, error) {
 		return "", 0, fmt.Errorf("bridge: read %s: %w", target, err)
 	}
 	return string(data), len(data), nil
+}
+
+// ReadRedacted returns the bridge note for lineageID with secret-boundary
+// matches redacted (hooks.RedactSecrets, ADR-0017 item 4), so a respawn that
+// copies a note or handoff never propagates a secret value. Redaction is
+// deterministic and never prints a matched literal. The stored note itself is
+// untouched; the returned byte count reflects the redacted content. When the
+// note does not exist, os.ErrNotExist is returned.
+func ReadRedacted(stateDir, lineageID string) (string, int, error) {
+	content, _, err := Read(stateDir, lineageID)
+	if err != nil {
+		return "", 0, err
+	}
+	redacted := hooks.RedactSecrets(content)
+	return redacted, len(redacted), nil
 }
 
 // CheckFile returns a four-state byte-budget diagnostic for path.

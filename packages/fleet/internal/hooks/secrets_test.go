@@ -10,6 +10,71 @@ import (
 	"time"
 )
 
+// ---- RedactSecrets (deterministic redaction for copied notes) ----
+
+func TestRedactSecrets_ValuesReplaced(t *testing.T) {
+	t.Setenv("FLEET_TEST_SECRET", "supersecretvalue123")
+	text := "deploy with supersecretvalue123, then retry with supersecretvalue123"
+	red := RedactSecrets(text)
+	if strings.Contains(red, "supersecretvalue123") {
+		t.Fatalf("RedactSecrets() leaked the secret value: %q", red)
+	}
+	if got := strings.Count(red, "[REDACTED:FLEET_TEST_SECRET]"); got != 2 {
+		t.Fatalf("RedactSecrets() = %d value placeholders, want 2: %q", got, red)
+	}
+	if findings := CheckSecrets(red); len(findings) != 0 {
+		t.Fatalf("redacted text still trips CheckSecrets: %v (%q)", findings, red)
+	}
+}
+
+func TestRedactSecrets_Deterministic(t *testing.T) {
+	t.Setenv("FLEET_TEST_TOKEN", "tokenvalue12345678")
+	one := RedactSecrets("copy the tokenvalue12345678 value into the note")
+	two := RedactSecrets("copy the tokenvalue12345678 value into the note")
+	if one != two {
+		t.Fatalf("RedactSecrets() not deterministic: %q vs %q", one, two)
+	}
+	if strings.Contains(one, "tokenvalue12345678") {
+		t.Fatalf("RedactSecrets() leaked the secret value: %q", one)
+	}
+}
+
+func TestRedactSecrets_EnvRefsReplaced(t *testing.T) {
+	red := RedactSecrets("echo $DEPLOY_SECRET and ${MY_API_KEY} but keep $HOME and $PATH")
+	if strings.Contains(red, "$DEPLOY_SECRET") || strings.Contains(red, "${MY_API_KEY}") {
+		t.Fatalf("RedactSecrets() kept credential-shaped refs: %q", red)
+	}
+	for _, want := range []string{
+		"[REDACTED-ENV-REF:DEPLOY_SECRET]",
+		"[REDACTED-ENV-REF:MY_API_KEY]",
+		"$HOME",
+		"$PATH",
+	} {
+		if !strings.Contains(red, want) {
+			t.Fatalf("RedactSecrets() missing %q: %q", want, red)
+		}
+	}
+}
+
+func TestRedactSecrets_LongestValueFirst(t *testing.T) {
+	t.Setenv("FLEET_TEST_LONG_SECRET", "aaaa-bbbb-cccc-dddd")
+	t.Setenv("FLEET_TEST_SHORT_SECRET", "bbbb-cccc-dddd")
+	red := RedactSecrets("value aaaa-bbbb-cccc-dddd here")
+	if strings.Contains(red, "bbbb-cccc-dddd") {
+		t.Fatalf("the shorter value rewrote inside the longer placeholder: %q", red)
+	}
+	if !strings.Contains(red, "[REDACTED:FLEET_TEST_LONG_SECRET]") {
+		t.Fatalf("RedactSecrets() missing long-value placeholder: %q", red)
+	}
+}
+
+func TestRedactSecrets_CleanTextUnchanged(t *testing.T) {
+	text := "ordinary bridge prose about running go test in packages/fleet"
+	if got := RedactSecrets(text); got != text {
+		t.Fatalf("RedactSecrets() altered clean text: %q", got)
+	}
+}
+
 // ---- ReadWithDeadline ----
 
 func TestReadWithDeadline_FastReader(t *testing.T) {

@@ -2,12 +2,15 @@ package mail
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ---- Message extension & validation ----
@@ -247,6 +250,117 @@ func TestFormatText_FoldsConsecutiveDuplicates(t *testing.T) {
 	}
 	if strings.Count(out, "different") != 1 {
 		t.Fatalf("FormatText() lost non-duplicate message:\n%s", out)
+	}
+}
+
+// ---- Per-view body caps and shown-ID tracking (ADR-0017 item 3) ----
+
+func TestFormatTextView_ReturnsShownIDs(t *testing.T) {
+	t.Parallel()
+	msgs := []Message{
+		{ID: "m-1", From: "w1", Body: "same text"},
+		{ID: "m-2", From: "w1", Body: "same text"}, // folds into m-1's line
+		{ID: "m-3", From: "w2", Body: "different"},
+		{ID: "   ", From: "w3", Body: "unmarkable"},
+	}
+	out, shown := FormatTextView(msgs, nil)
+	if want := []string{"m-1", "m-2", "m-3"}; !reflect.DeepEqual(shown, want) {
+		t.Fatalf("shown = %v, want %v (empty IDs are not markable)", shown, want)
+	}
+	if !strings.Contains(out, "x2") {
+		t.Fatalf("FormatTextView() lost folding:\n%s", out)
+	}
+	if !strings.Contains(out, "unmarkable") {
+		t.Fatalf("FormatTextView() dropped the empty-ID message from the view:\n%s", out)
+	}
+}
+
+func TestFormatTextView_LoadFailureStillShown(t *testing.T) {
+	t.Parallel()
+	msgs := []Message{{ID: "m-1", Body: "…[long]", BodyRef: "gone-ref"}}
+	out, shown := FormatTextView(msgs, func(string) (string, error) { return "", errors.New("gone") })
+	if !strings.Contains(out, "[body unavailable]") {
+		t.Fatalf("FormatTextView() missing fallback:\n%s", out)
+	}
+	if !reflect.DeepEqual(shown, []string{"m-1"}) {
+		t.Fatalf("shown = %v, want [m-1] (a failed expansion is still a shown message)", shown)
+	}
+}
+
+func TestFormatText_BodyCapOrdinary(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("a", ViewBodyLimit) + "TAIL"
+	msgs := []Message{{ID: "m-1", Body: "…[long]", BodyRef: "ref-1"}}
+	out := FormatText(msgs, func(string) (string, error) { return full, nil })
+	if strings.Contains(out, "TAIL") {
+		t.Fatalf("ordinary view leaked body beyond the %d-byte cap:\n%s", ViewBodyLimit, out)
+	}
+	wantNotice := fmt.Sprintf("[body truncated: showing %d of %d bytes", ViewBodyLimit, len(full))
+	if !strings.Contains(out, wantNotice) {
+		t.Fatalf("FormatText() missing truncation notice %q:\n%s", wantNotice, out)
+	}
+}
+
+func TestFormatTextView_BodyCapAsk(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("a", ViewBodyLimitAsk) + "TAIL"
+	load := func(string) (string, error) { return full, nil }
+
+	// An ask expands to the 16,000 B limit.
+	out, shown := FormatTextView([]Message{{ID: "m-1", Kind: "ask", BodyRef: "r"}}, load)
+	if strings.Contains(out, "TAIL") {
+		t.Fatalf("ask view leaked body beyond the %d-byte cap:\n%s", ViewBodyLimitAsk, out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("showing %d of %d bytes", ViewBodyLimitAsk, len(full))) {
+		t.Fatalf("ask view missing cap notice:\n%s", out)
+	}
+	if !reflect.DeepEqual(shown, []string{"m-1"}) {
+		t.Fatalf("shown = %v, want [m-1]", shown)
+	}
+
+	// Exactly at the cap nothing is truncated.
+	exact := strings.Repeat("b", ViewBodyLimitAsk)
+	out2, _ := FormatTextView([]Message{{ID: "m-2", Kind: "ask", BodyRef: "r"}},
+		func(string) (string, error) { return exact, nil })
+	if strings.Contains(out2, "body truncated") {
+		t.Fatalf("ask body exactly at cap was truncated:\n%s", out2)
+	}
+
+	// The same body under an ordinary kind still caps at 8,000 B.
+	out3, _ := FormatTextView([]Message{{ID: "m-3", BodyRef: "r"}}, load)
+	if strings.Contains(out3, "TAIL") {
+		t.Fatalf("ordinary view leaked body beyond the %d-byte cap:\n%s", ViewBodyLimit, out3)
+	}
+	if !strings.Contains(out3, fmt.Sprintf("showing %d of %d bytes", ViewBodyLimit, len(full))) {
+		t.Fatalf("ordinary view missing cap notice:\n%s", out3)
+	}
+}
+
+func TestFormatText_TruncationIsUTF8Safe(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("あ", 3000) // 9000 bytes of 3-byte runes
+	msgs := []Message{{ID: "m-1", BodyRef: "r"}}
+	out := FormatText(msgs, func(string) (string, error) { return full, nil })
+	if !utf8.ValidString(out) {
+		t.Fatalf("truncation split a UTF-8 rune:\n%q", out)
+	}
+	// 8000 bytes cut backs off to 7998 = 2666 whole runes.
+	if got := strings.Count(out, "あ"); got != ViewBodyLimit/3 {
+		t.Fatalf("truncated body shows %d runes, want %d", got, ViewBodyLimit/3)
+	}
+}
+
+func TestFormatText_InlineOversizedBodyCapped(t *testing.T) {
+	t.Parallel()
+	// A legacy message whose inline body already exceeds the cap is capped
+	// too: the limit is per view, not only per store expansion.
+	body := strings.Repeat("x", ViewBodyLimit+500)
+	out := FormatText([]Message{{ID: "m-1", Body: body}}, nil)
+	if got := strings.Count(out, "x"); got != ViewBodyLimit {
+		t.Fatalf("inline body shows %d bytes, want the %d-byte cap", got, ViewBodyLimit)
+	}
+	if !strings.Contains(out, "body truncated") {
+		t.Fatalf("inline truncation missing notice:\n%s", out)
 	}
 }
 
