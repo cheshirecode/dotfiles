@@ -52,10 +52,16 @@ Default routing biases toward the Gemini Pro subscription by selecting `agy` as 
 
 | Lane | Primary harness | Default model tier(s) | Opt-in cross-harness |
 | --- | --- | --- | --- |
-| `orchestrator` | `agy` | `Orchestrator (Neon)` | — |
+| `orchestrator` | `agy` | `Gemini Helium (Medium)` or `Orchestrator (Neon)` | — |
 | `coder` | `agy` | `Gemini Helium (Medium)` or `Gemini Neon (Medium)` | — |
 | `mechanic` | `agy` | `Gemini Hydrogen (Medium)` or `Gemini Helium (Low)` | — |
-| `reviewer` | `agy` | `Gemini Neon (Medium)` or `Gemini Carbon (Medium)` | `opencode` |
+| `reviewer` | `agy` | `Gemini Neon (Medium)` or `Gemini Neon (High)` | `opencode` |
+
+**Cost-tiered routing principle:** every lane starts on the cheap tier that fits its routine work and escalates a tier only when the task text matches deterministic complexity keywords — expensive tiers are reached only through keyword escalation, never as a lane default. Coordinator lanes (`orchestrator`, `mechanic`) start on the cheap tier and never hand the expensive model to routine coordination; `Orchestrator (Neon)` is reserved for complex planning/research keywords (`architect`, `research`, `migration`, `multi-lane`, `incident`, `storm`, `design review`). `reviewer` starts at the flagship `Gemini Neon (Medium)` tier (high-difficulty lane) and deep-review keywords (`security`, `audit`, `deep`, `thorough`, `threat`, `architect`) escalate effort on the same tier (`Gemini Neon (High)`) — never down to a lighter tier (`Gemini Carbon` is the lighter/faster tier: mechanical search, quick edits, high-volume sweeps).
+
+**OpenCode effort ladder (GLM Flash Latest):** the GLM Flash Latest ladder is `low` / `high` / `max` and has **NO `medium` tier** (a common wrong assumption — do not reference `#medium` in configs). When the routed harness is `opencode`, the router emits the model reference `default#<variant>`: `default` resolves to the harness's configured default model (the `model` entry in `opencode.jsonc`, `openrouter/~z-ai/glm-flash-latest` on this fleet), and `#variant` is OpenCode's `provider/model#variant` effort suffix. Every standard lane starts `low` — the oc coordinator tier is `low` fleet-wide (root coordinators and lane coordinators on oc respawn; coordinators never sit above `low` at start) — per-lane hard keywords escalate to `high` (mirroring the agy escalation sets: orchestrator `architect`/`research`/`migration`, coder/mechanic plus `refactor`/`concurrency`/`multi-file`/`redesign`/`complex`, reviewer `security`/`audit`/`deep`/`thorough`/`threat`), and only fleet-scale pressure work takes `max` (`incident`, `storm`, `multi-lane`, `design review`).
+
+**Delegation escalation without manual flags:** a coordinator spawning a worker must not hand-pick a tier. `fleet route --lane <lane> --task <task> --json` (§4) resolves the worker's harness, model, and reason deterministically from the task text; the resolved model reference is passed to the spawn (e.g. `fleet new --model`, or the `fleet.model` terminal label) so the tier comes from the router's keyword decision, not a hand-picked flag. **Verified gap (2026-12-24):** the `fleet route` subcommand does not exist yet and `fleet agent-exec` resolves harness/model from flags, labels, config, and env only — neither consults the router, and the task text is not available at `agent-exec` resolution time (it is delivered as the session's first message by the template mechanism); the opencode adapter also ignores `--model` on argv (model selection comes from config/session). Until the spawn path is wired to the router, the oc ladder is the `internal/router` contract; wiring that path is the pending follow-up.
 
 Cross-harness `opencode` for `reviewer` is strictly opt-in (via explicit flag, terminal label, or config), never silently selected over `agy` unless `agy` is unavailable on `PATH`. Every model string stays in router/config defaults — never hardcoded in lane templates ([ADR-0002](0002-model-and-harness-agnostic-launcher.md)).
 
@@ -133,6 +139,7 @@ To prevent model-tier drift without launching LLM sessions on every route lookup
 ## Evidence / History
 
 - Proposed 2026-12-24 (Wave 10); design record only — no `internal/router` implementation or `fleet route` subcommand yet.
+- Amended 2026-12-24 (cost-tiered routing): lane table updated to the cost-tiered principle (orchestrator starts at `Gemini Helium (Medium)` and escalates to `Orchestrator (Neon)`; reviewer deep-review escalation corrected to `Gemini Neon (High)` — escalating to `Gemini Carbon (Medium)` moved deep review onto the lightest tier and was inverted); OpenCode GLM Flash Latest effort ladder codified (`low`/`high`/`max`, no `medium`); `internal/router` implementation and lane-escalation tests exist (`packages/fleet/internal/router`); the `fleet route` subcommand and `agent-exec` router wiring remain pending.
 - Disposition: **AMEND** [ADR-0002](0002-model-and-harness-agnostic-launcher.md) (Accepted — harness-agnostic launcher, invariants, and strict flags/labels/config/env precedence).
 - Related records:
   - [ADR-0001](0001-herdr-core-transport-and-stateless-labels.md) (Accepted — `herdr-core` transport and atomic `fleet.*` labels on `$HC_TERMINAL_ID`).

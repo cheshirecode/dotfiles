@@ -38,7 +38,11 @@ HARNESS_CODEX_ARGS=--full-auto
 HARNESS_AGY_MODEL=gemini-helium-medium
 
 # Optional per-lane overrides (role name uppercased, without "fleet-" prefix).
-LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
+# Per-lane model defaults come from the router (ADR-0025): lanes start on the
+# cheap tier and escalate only on complexity keywords; oc runs the GLM Flash
+# Latest ladder low/high/max (no medium). A LANE_<KEY>_MODEL pin bypasses that
+# tiering entirely — set one only when a lane must always use a specific model.
+# LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
 # LANE_REVIEWER_HARNESS=opencode
 # LANE_REVIEWER_MODEL=openrouter/qwen/qwen3.7-flash
 # LANE_CODER_HARNESS=agy

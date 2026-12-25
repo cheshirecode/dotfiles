@@ -72,7 +72,10 @@ var laneSpecs = map[string]LaneSpec{
 	"orchestrator": {
 		Lane:           "orchestrator",
 		PrimaryHarness: "agy",
-		DefaultModels:  []string{"Orchestrator (Neon)"},
+		// Cost-tiered default (ADR-0025 §2): coordinators start on the cheap
+		// Helium tier; the expensive Orchestrator (Neon) tier is reserved for
+		// complex planning/research keyword escalation.
+		DefaultModels: []string{"Gemini Helium (Medium)", "Orchestrator (Neon)"},
 	},
 	"coder": {
 		Lane:           "coder",
@@ -87,7 +90,10 @@ var laneSpecs = map[string]LaneSpec{
 	"reviewer": {
 		Lane:           "reviewer",
 		PrimaryHarness: "agy",
-		DefaultModels:  []string{"Gemini Neon (Medium)", "Gemini Carbon (Medium)"},
+		// Review starts at the flagship Neon tier (high-difficulty lane); deep
+		// review keywords escalate effort on the same tier, never down to a
+		// lighter tier (Carbon is the lighter/faster Gemini tier).
+		DefaultModels:  []string{"Gemini Neon (Medium)", "Gemini Neon (High)"},
 		OptInHarnesses: []string{"opencode"},
 	},
 }
@@ -207,6 +213,70 @@ func DefaultModelsForHarness(harness string) []string {
 	}
 }
 
+// OpenCode effort ladder for the GLM Flash Latest default model
+// (openrouter/~z-ai/glm-flash-latest). The ladder is low / high / max and has
+// NO medium tier: every lane starts LOW, hard coding/research keywords
+// escalate to HIGH, and only fleet-scale pressure work takes the top MAX
+// budget.
+var ocMaxKeywords = []string{"incident", "storm", "multi-lane", "design review"}
+
+// ocHardKeywordsByLane maps a lane to the keywords that escalate its oc
+// effort variant from LOW to HIGH, mirroring the agy lane escalation sets.
+var ocHardKeywordsByLane = map[string][]string{
+	"orchestrator": {"architect", "research", "migration"},
+	"coder":        {"architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex"},
+	"mechanic":     {"architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex"},
+	"reviewer":     {"security", "audit", "deep", "thorough", "threat", "architect"},
+}
+
+// OpenCodeVariantForLane returns the GLM Flash effort variant a lane starts
+// on when the routed harness is opencode and no explicit model is set: every
+// standard lane starts LOW — coordinator lanes never sit above LOW fleet-wide
+// (root coordinators and lane coordinators on oc respawn), and the expensive
+// HIGH/MAX tiers are reached only through keyword escalation
+// (OpenCodeVariantForTask). Unknown lanes return "" (no variant).
+func OpenCodeVariantForLane(lane string) string {
+	switch NormalizeLane(lane) {
+	case "orchestrator", "mechanic", "coder", "reviewer":
+		return "low"
+	default:
+		return ""
+	}
+}
+
+// OpenCodeVariantForTask returns the task-escalated GLM Flash effort variant
+// for a lane: the lane default (LOW), HIGH when the task text names hard
+// work per the lane's escalation set, and MAX only when it names fleet-scale
+// pressure work.
+func OpenCodeVariantForTask(lane, task string) string {
+	lower := strings.ToLower(task)
+	if containsAny(lower, ocMaxKeywords...) {
+		return "max"
+	}
+	if containsAny(lower, ocHardKeywordsByLane[NormalizeLane(lane)]...) {
+		return "high"
+	}
+	return OpenCodeVariantForLane(lane)
+}
+
+// OpenCodeModelForLane returns the OpenCode model reference for a lane/task:
+// the harness's configured default model ("default" — the `model` entry in
+// opencode.jsonc, GLM Flash Latest on this fleet) with the OpenCode
+// "provider/model#variant" effort suffix. Unknown lanes return "".
+func OpenCodeModelForLane(lane, task string) string {
+	variant := OpenCodeVariantForTask(lane, task)
+	if variant == "" {
+		return ""
+	}
+	return DefaultModelsForHarness("opencode")[0] + "#" + variant
+}
+
+// complexOrchestratorTask reports whether task text names multi-lane planning
+// or research work that justifies the expensive Neon tier on agy.
+func complexOrchestratorTask(lower string) bool {
+	return containsAny(lower, "architect", "research", "migration", "multi-lane", "incident", "storm", "design review")
+}
+
 // RulesBackend is the pure-Go, zero-dependency deterministic scorer (ADR-0025 §3).
 type RulesBackend struct{}
 
@@ -226,6 +296,11 @@ func (r *RulesBackend) Route(_ context.Context, lane string, task string) (Decis
 	lower := strings.ToLower(task)
 	if lower != "" {
 		switch spec.Lane {
+		case "orchestrator":
+			if complexOrchestratorTask(lower) {
+				model = spec.DefaultModels[1]
+				reason = fmt.Sprintf("complex orchestrator task matched neon tier on primary %s", spec.PrimaryHarness)
+			}
 		case "coder":
 			if containsAny(lower, "architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex") {
 				model = spec.DefaultModels[1]
@@ -239,7 +314,7 @@ func (r *RulesBackend) Route(_ context.Context, lane string, task string) (Decis
 		case "reviewer":
 			if containsAny(lower, "security", "audit", "deep", "thorough", "threat", "architect") {
 				model = spec.DefaultModels[1]
-				reason = fmt.Sprintf("deep reviewer task matched carbon tier on primary %s", spec.PrimaryHarness)
+				reason = fmt.Sprintf("deep reviewer task matched neon high tier on primary %s", spec.PrimaryHarness)
 			}
 		}
 	}
@@ -554,11 +629,18 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 	fallback := false
 	fallbackReason := ""
 
-	// Levels 1..4 settled the harness. Fill default model from rules only if still empty.
+	// Levels 1..4 settled the harness. Fill default model from rules only if
+	// still empty; an opencode harness resolves the oc effort ladder instead
+	// of the agy Gemini tier strings.
 	if harness != "" {
 		if model == "" {
-			if d, err := rules.Route(ctx, lane, req.Task); err == nil {
-				model = d.Model
+			if NormalizeHarness(harness) == "opencode" {
+				model = OpenCodeModelForLane(lane, req.Task)
+			}
+			if model == "" {
+				if d, err := rules.Route(ctx, lane, req.Task); err == nil {
+					model = d.Model
+				}
 			}
 		}
 		return Result{
@@ -603,7 +685,13 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 	// Ensure the routed harness is available on PATH; otherwise Level 6 fallback.
 	if _, err := env.LookPath(decision.Harness); err == nil {
 		if model == "" {
-			model = decision.Model
+			if NormalizeHarness(decision.Harness) == "opencode" && backend == BackendRules {
+				// The rules backend only emits agy tier strings; an
+				// opencode harness resolves the oc effort ladder instead.
+				model = OpenCodeModelForLane(lane, req.Task)
+			} else {
+				model = decision.Model
+			}
 		}
 		return Result{
 			Lane:           lane,
@@ -632,7 +720,13 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 		norm := NormalizeHarness(cand)
 		if _, err := env.LookPath(norm); err == nil {
 			if model == "" {
-				model = decision.Model
+				if norm == "opencode" && backend == BackendRules {
+					// Fallback onto opencode: resolve the oc effort ladder
+					// instead of carrying the agy tier model over.
+					model = OpenCodeModelForLane(lane, req.Task)
+				} else {
+					model = decision.Model
+				}
 			}
 			return Result{
 				Lane:           lane,

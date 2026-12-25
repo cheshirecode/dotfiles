@@ -240,11 +240,11 @@ func TestResolvePrecedence(t *testing.T) {
 // TestResolveLaneTable pins the ADR-0025 §2 lane-to-harness/model tier table verbatim.
 func TestResolveLaneTable(t *testing.T) {
 	tests := []struct {
-		lane       string
-		wantModel  string
-		wantOptIn  string
+		lane      string
+		wantModel string
+		wantOptIn string
 	}{
-		{lane: "orchestrator", wantModel: "Orchestrator (Neon)"},
+		{lane: "orchestrator", wantModel: "Gemini Helium (Medium)"},
 		{lane: "coder", wantModel: "Gemini Helium (Medium)"},
 		{lane: "mechanic", wantModel: "Gemini Hydrogen (Medium)"},
 		{lane: "reviewer", wantModel: "Gemini Neon (Medium)", wantOptIn: "opencode"},
