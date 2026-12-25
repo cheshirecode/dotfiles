@@ -3608,8 +3608,9 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 	// for the lane-default tier (the task text is not available at
 	// agent-exec resolution time — it is delivered as the session's first
 	// message by the template mechanism). For agy this flows onto --model
-	// in the built argv; for opencode the model stays codified-but-latent
-	// (the interactive root command takes no model flag).
+	// in the built argv; for opencode the model is applied at spawn time via
+	// `opencode api session.create` + `opencode -s <sessionID>` in
+	// agent.Exec (ADR-0025 amendment, 2026-12-25).
 	if opts.Model == "" && opts.Lane != "" {
 		if rCfg, cfgErr := config.Load(config.ConfigFile(deps.Getenv)); cfgErr == nil {
 			opts.Harness, opts.Model = routeSpawn(ctx, opts.Lane, "", opts.Harness, "", rCfg, deps)

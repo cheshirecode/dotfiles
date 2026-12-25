@@ -4,6 +4,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -73,6 +74,35 @@ func (e *Env) fillDefaults() {
 	if e.Exec == nil {
 		e.Exec = syscall.Exec
 	}
+}
+
+// ocModelFallbackDiag is the diagnostic printed when opencode model
+// application at spawn fails and the launch falls back to the plain
+// `opencode` argv without a model.
+const ocModelFallbackDiag = "model=ignored-for-opencode"
+
+// applyOpencodeModel implements ADR-0025 oc spawn-time model application:
+// for harness opencode with a non-empty resolved model, create the session
+// first via `opencode api session.create --data
+// '{"model":{"providerID":P,"id":M}}'` and launch `opencode -s <sessionID>`
+// with the remaining argv. The model string is `providerID/modelID[#variant]`;
+// the provider is the first segment before the first slash (model ids may
+// themselves contain slashes). Best-effort: on any failure it prints the
+// fallback diagnostic on stderr and returns argv unchanged — a spawn is never
+// failed because model application failed.
+func applyOpencodeModel(ctx context.Context, resolved Resolved, env Env) []string {
+	if NormalizeHarness(resolved.Harness) != "opencode" || resolved.Model == "" {
+		return resolved.Cmd
+	}
+	sid, err := createOpencodeSession(ctx, resolved.Model, env)
+	if err != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "fleet agent-exec: %s (session.create: %v)\n", ocModelFallbackDiag, err)
+		return resolved.Cmd
+	}
+	argv := make([]string, 0, len(resolved.Cmd)+2)
+	argv = append(argv, resolved.Cmd[0], "-s", sid)
+	argv = append(argv, resolved.Cmd[1:]...)
+	return argv
 }
 
 func defaultRunCmd(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
@@ -233,12 +263,43 @@ func FormatCommand(argv []string) string {
 }
 
 // PrintCmdDiagnostic returns an optional stderr diagnostic line for `--print-cmd`
-// when a resolved setting is intentionally not passed on argv.
+// when a resolved setting is intentionally not passed on argv. For opencode,
+// the model is applied at spawn time via `opencode api session.create` +
+// `opencode -s <sessionID>` (ADR-0025 amendment, 2026-12-25), not on argv.
 func PrintCmdDiagnostic(resolved Resolved) string {
 	if NormalizeHarness(resolved.Harness) == "opencode" && resolved.Model != "" {
-		return "model=ignored-for-opencode"
+		return "model=applied-via-opencode-session-create"
 	}
 	return ""
+}
+
+// createOpencodeSession creates an opencode session carrying the resolved
+// model via `opencode api session.create` and returns the new session id.
+// The model string is `providerID/modelID[#variant]`; the provider is the
+// first segment before the first slash (model ids may themselves contain
+// slashes, e.g. `openrouter/~z-ai/glm-flash-latest#low`).
+func createOpencodeSession(ctx context.Context, model string, env Env) (string, error) {
+	provider, id, ok := strings.Cut(model, "/")
+	if !ok || provider == "" || id == "" {
+		return "", fmt.Errorf("malformed model %q: want providerID/modelID", model)
+	}
+	payload := fmt.Sprintf(`{"model":{"providerID":%q,"id":%q}}`, provider, id)
+	out, err := env.RunCmd(ctx, "", nil, "opencode", "api", "session.create", "--data", payload)
+	if err != nil {
+		return "", fmt.Errorf("opencode api session.create: %w", err)
+	}
+	var reply struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &reply); err != nil {
+		return "", fmt.Errorf("parse session.create reply: %w", err)
+	}
+	if reply.Data.ID == "" {
+		return "", errors.New("session.create reply has no data.id")
+	}
+	return reply.Data.ID, nil
 }
 
 func quoteToken(tok string) string {
@@ -338,7 +399,8 @@ func WrapDirenv(ctx context.Context, harness string, argv []string, env Env) []s
 // replaces the current process.
 func Exec(ctx context.Context, resolved Resolved, env Env) error {
 	env.fillDefaults()
-	argv := WrapDirenv(ctx, resolved.Harness, resolved.Cmd, env)
+	argv := applyOpencodeModel(ctx, resolved, env)
+	argv = WrapDirenv(ctx, resolved.Harness, argv, env)
 	if len(argv) == 0 {
 		return errors.New("empty command")
 	}

@@ -407,15 +407,198 @@ func TestBuildCommand_OpencodeOmitsDashM(t *testing.T) {
 	}
 }
 
-func TestPrintCmdDiagnostic_OpencodeIgnoredModel(t *testing.T) {
+func TestExec_OpencodeAppliesModelViaSessionCreate(t *testing.T) {
+	t.Parallel()
+
+	ocReply := `{"data":{"id":"ses_abc123","model":{"id":"~z-ai/glm-flash-latest#low","providerID":"openrouter"}}}`
+
+	tests := []struct {
+		name       string
+		resolved   Resolved
+		runCmdOut  string
+		runCmdErr  error
+		wantArgv   []string
+		wantRunCmd []string // expected opencode api invocation; nil = must not run
+		wantStderr string   // substring; "" = no stderr
+		wantError  string   // non-empty = RunCmd must not be called at all
+	}{
+		{
+			name:       "opencode with model creates session and launches with -s",
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			runCmdOut:  ocReply,
+			wantArgv:   []string{"opencode", "-s", "ses_abc123", "--extra"},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+		},
+		{
+			name:       "oc alias normalizes before session create",
+			resolved:   Resolved{Harness: "oc", Model: "openrouter/~z-ai/glm-flash-latest"},
+			runCmdOut:  ocReply,
+			wantArgv:   []string{"opencode", "-s", "ses_abc123"},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest"}}`},
+		},
+		{
+			name:       "session.create failure falls back to plain launch with diagnostic",
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			runCmdErr:  errors.New("server down"),
+			wantArgv:   []string{"opencode"},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+			wantStderr: "model=ignored-for-opencode",
+		},
+		{
+			name:       "malformed reply falls back to plain launch with diagnostic",
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			runCmdOut:  "not json",
+			wantArgv:   []string{"opencode"},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+			wantStderr: "model=ignored-for-opencode",
+		},
+		{
+			name:      "opencode without model never calls session.create",
+			resolved:  Resolved{Harness: "opencode", Model: ""},
+			wantArgv:  []string{"opencode"},
+			wantError: "unexpected session.create call",
+		},
+		{
+			name:      "non-opencode harness never calls session.create",
+			resolved:  Resolved{Harness: "claude", Model: "m-1"},
+			wantArgv:  []string{"claude", "--model", "m-1"},
+			wantError: "unexpected session.create call",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotArgv []string
+			var stderr bytes.Buffer
+			env := Env{
+				Getenv: func(string) string { return "" },
+				LookPath: func(name string) (string, error) {
+					return "/bin/" + name, nil
+				},
+				Stderr: &stderr,
+				RunCmd: func(_ context.Context, _ string, _ []string, name string, args ...string) (string, error) {
+					if name != "opencode" {
+						return "", errors.New("unexpected command " + name)
+					}
+					if tc.wantError != "" {
+						t.Fatalf("unexpected RunCmd call: opencode %v", args)
+					}
+					gotCall := append([]string{name}, args...)
+					if !reflect.DeepEqual(gotCall, tc.wantRunCmd) {
+						t.Errorf("RunCmd got %v, want %v", gotCall, tc.wantRunCmd)
+					}
+					return tc.runCmdOut, tc.runCmdErr
+				},
+				Exec: func(_ string, argv []string, _ []string) error {
+					gotArgv = argv
+					return nil
+				},
+			}
+			resolved := tc.resolved
+			resolved.Cmd = BuildCommand(tc.resolved.Harness, tc.resolved.Model, nil)
+			if tc.name == "opencode with model creates session and launches with -s" {
+				resolved.Cmd = append(resolved.Cmd, "--extra")
+			}
+			if err := Exec(context.Background(), resolved, env); err != nil {
+				t.Fatalf("Exec() error: %v", err)
+			}
+			if !reflect.DeepEqual(gotArgv, tc.wantArgv) {
+				t.Errorf("Exec argv got %v, want %v", gotArgv, tc.wantArgv)
+			}
+			if tc.wantStderr == "" && stderr.Len() != 0 {
+				t.Errorf("unexpected stderr: %q", stderr.String())
+			}
+			if tc.wantStderr != "" && !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Errorf("stderr %q missing substring %q", stderr.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+func TestPrintCmdDiagnostic_OpencodeModelAppliedAtSpawn(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name     string
 		resolved Resolved
 		want     string
 	}{
-		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "m-1"}, want: "model=ignored-for-opencode"},
-		{name: "oc alias with model", resolved: Resolved{Harness: "oc", Model: "m-1"}, want: "model=ignored-for-opencode"},
+		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"}, want: "model=applied-via-opencode-session-create"},
+		{name: "oc alias with model", resolved: Resolved{Harness: "oc", Model: "m-1"}, want: "model=applied-via-opencode-session-create"},
+		{name: "opencode without model", resolved: Resolved{Harness: "opencode", Model: ""}, want: ""},
+		{name: "claude with model", resolved: Resolved{Harness: "claude", Model: "m-1"}, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := PrintCmdDiagnostic(tc.resolved); got != tc.want {
+				t.Fatalf("PrintCmdDiagnostic(%+v) = %q, want %q", tc.resolved, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateOpencodeSession_ModelSplit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		model    string
+		wantData string
+		wantErr  bool
+	}{
+		{name: "provider with slashed model id and variant", model: "openrouter/~z-ai/glm-flash-latest#low", wantData: `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+		{name: "plain provider/model", model: "anthropic/claude-x", wantData: `{"model":{"providerID":"anthropic","id":"claude-x"}}`},
+		{name: "no slash is malformed", model: "justamodel", wantErr: true},
+		{name: "empty provider is malformed", model: "/model", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotData string
+			env := Env{
+				RunCmd: func(_ context.Context, _ string, _ []string, name string, args ...string) (string, error) {
+					if name != "opencode" || len(args) < 3 || args[1] != "session.create" {
+						t.Fatalf("unexpected call %s %v", name, args)
+					}
+					gotData = args[3]
+					return `{"data":{"id":"ses_x"}}`, nil
+				},
+			}
+			sid, err := createOpencodeSession(context.Background(), tc.model, env)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("createOpencodeSession(%q) expected error, got sid %q", tc.model, sid)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("createOpencodeSession(%q) error: %v", tc.model, err)
+			}
+			if sid != "ses_x" {
+				t.Errorf("sid = %q, want ses_x", sid)
+			}
+			if gotData != tc.wantData {
+				t.Errorf("payload got %s, want %s", gotData, tc.wantData)
+			}
+		})
+	}
+}
+
+func TestPrintCmdDiagnostic_OpencodeIgnoredModel(t *testing.T) {
+	t.Parallel()
+	// The "ignored" diagnostic survives only as the spawn-time fallback text
+	// (printed when opencode api session.create fails); --print-cmd now
+	// reports the applied mechanism (TestPrintCmdDiagnostic_OpencodeModelAppliedAtSpawn).
+	if ocModelFallbackDiag != "model=ignored-for-opencode" {
+		t.Fatalf("ocModelFallbackDiag = %q, want model=ignored-for-opencode", ocModelFallbackDiag)
+	}
+	tests := []struct {
+		name     string
+		resolved Resolved
+		want     string
+	}{
+		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "m-1"}, want: "model=applied-via-opencode-session-create"},
+		{name: "oc alias with model", resolved: Resolved{Harness: "oc", Model: "m-1"}, want: "model=applied-via-opencode-session-create"},
 		{name: "opencode without model", resolved: Resolved{Harness: "opencode", Model: ""}, want: ""},
 		{name: "claude with model", resolved: Resolved{Harness: "claude", Model: "m-1"}, want: ""},
 	}
