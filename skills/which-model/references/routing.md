@@ -49,14 +49,6 @@ Keep `flash_lite` / **Gemini Carbon** for high-fanout verification and voting,
 Hydrogen** for large refactors, and reserve `pro` / **Gemini Neon** or
 **Orchestrator (Neon)** for planning, orchestration, and final synthesis.
 
-Fast zero-LLM routing helper (sub-ms deterministic `rules` scorer, optional local
-`feder-cr/jev` System-One HTTP adapter with 200 ms timeout and automatic fallback):
-
-```bash
-bin/model-catalog --env agy --route --task "grep for callers of foo"
-bin/model-catalog --env agy --route --task "coordinate wave 10 lanes" --scorer jev --jev-url http://127.0.0.1:8080/classify
-```
-
 #### Codex
 
 Read the current delegate tool's model list and select a model it accepts.

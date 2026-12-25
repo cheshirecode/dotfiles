@@ -25,16 +25,7 @@ bin/model-catalog --env auto --refresh-if-stale
 bin/model-catalog --env agy --refresh-if-stale --task planning --top 3
 bin/model-catalog --env opencode --refresh-if-stale --task routine_coding --top 3
 bin/model-catalog --env opencode --provider openrouter --refresh-if-stale
-bin/model-catalog --env agy --route --task "<task text>" [--lane <lane>] [--scorer rules|jev] [--jev-url <url>]
 ```
-
-Fast routing mode (`--route`) skips catalog cache I/O and LLM calls. It returns
-JSON with `harness`, `model`, `lane`, `task_class`, `scorer`, `confidence`, and
-`reason` (plus `requested_scorer`, `fallback`, optional `fallback_reason`,
-`subagent_alias`, and `subscription_bias`). The default `rules` scorer is a
-deterministic keyword/feature scorer. `--scorer jev` calls a local
-`feder-cr/jev` (jevos) System-One HTTP classifier with a strict 200 ms timeout
-and falls back automatically to `rules` on any timeout, HTTP, or JSON error.
 
 Refresh rules:
 

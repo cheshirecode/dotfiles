@@ -30,7 +30,6 @@ Resolve `bin/…` and `references/…` under `$SKILL_ROOT`. If missing, print th
 - No arguments: print `## Guideline` and `## Availability gate`, then stop. Do not read references or fetch live pricing.
 - Task prose/capability: apply the availability gate, read `references/routing.md`, and return 1-3 suggestions.
 - Exact model, availability, pricing, billing, environment, provider, or harness request: also read `references/catalog.md` and run `bin/model-catalog` as directed there.
-- Fast zero-LLM routing: run `bin/model-catalog --env auto --route --task "<task>" [--lane <lane>]`.
 - Comparison ("X vs Y", "which is cheaper"): read `references/catalog.md`, run `bin/model-catalog`, and compare price, context, and capability.
 - Unrecognized argument: print usage and stop.
 
@@ -62,4 +61,4 @@ Do not invent a restriction the user did not state. Approved providers and data 
 
 No hook sets a session model in Claude Code; `SessionStart` only injects context. A configured `PreToolUse` hook matching `Agent|Task` can set a sub-agent model via `hookSpecificOutput.updatedInput` carrying `model`.
 
-Tell the user when configured; ask before editing settings. Echo the whole input object or the harness discards it. Skip `subagent_type: "fork"`; it ignores `model`. In Codex, use the dispatch tool's model selector. In Antigravity, pass `invoke_subagent`'s `Model` alias (`flash_lite`, `flash`, `pro`, or `inherit`) or a selectable Gemini lineup name; see `references/routing.md` for router flags and defaults.
+Tell the user when configured; ask before editing settings. Echo the whole input object or the harness discards it. Skip `subagent_type: "fork"`; it ignores `model`. In Codex, use the dispatch tool's model selector. In Antigravity, pass `invoke_subagent`'s `Model` alias (`flash_lite`, `flash`, `pro`, or `inherit`) or a selectable Gemini lineup name; see `references/routing.md` for Gemini lineup defaults.
