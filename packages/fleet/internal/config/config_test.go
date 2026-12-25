@@ -279,3 +279,44 @@ func TestHarnessMemoryFiles(t *testing.T) {
 		t.Errorf("empty HarnessMemoryFiles() = %v, want empty", got)
 	}
 }
+
+func TestIdleCloseGrace(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, body string) *Config {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "cfg")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg
+	}
+
+	if got := NewEmpty().IdleCloseGrace(); got != DefaultIdleCloseGrace {
+		t.Errorf("empty IdleCloseGrace() = %s, want %s", got, DefaultIdleCloseGrace)
+	}
+	tests := []struct {
+		name string
+		body string
+		want time.Duration
+	}{
+		{"duration-seconds", "IDLE_CLOSE_GRACE=90s\n", 90 * time.Second},
+		{"duration-minutes", "IDLE_CLOSE_GRACE=15m\n", 15 * time.Minute},
+		{"integer-seconds", "IDLE_CLOSE_GRACE=600\n", 10 * time.Minute},
+		{"invalid", "IDLE_CLOSE_GRACE=bogus\n", DefaultIdleCloseGrace},
+		{"zero", "IDLE_CLOSE_GRACE=0\n", DefaultIdleCloseGrace},
+		{"negative", "IDLE_CLOSE_GRACE=-5m\n", DefaultIdleCloseGrace},
+		{"unset", "RESPAWN_TOKENS=1\n", DefaultIdleCloseGrace},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := write(t, tc.body).IdleCloseGrace(); got != tc.want {
+				t.Errorf("IdleCloseGrace() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1553,6 +1555,121 @@ func TestReadyToCycleAndBusyCLI_UnavailableAndOverCap(t *testing.T) {
 	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
 	if rc := Run(context.Background(), []string{"busy", "--ttl", "90m"}, deps); rc != 2 {
 		t.Fatalf("busy ttl>60m rc=%d, want 2 (err=%q)", rc, stderr.String())
+	}
+}
+
+func TestReadyToCloseCLI(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	envMap := map[string]string{
+		"XDG_RUNTIME_DIR": dir,
+		"XDG_STATE_HOME":  filepath.Join(dir, "state"),
+		"FLEET_LINEAGE":   "lin-self",
+	}
+	readState := func(t *testing.T) map[string]station.RespawnState {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(envMap["XDG_STATE_HOME"], "respawn", "state.json"))
+		if err != nil {
+			t.Fatalf("read respawn state: %v", err)
+		}
+		var doc map[string]station.RespawnState
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal respawn state: %v", err)
+		}
+		return doc
+	}
+
+	// Station unreachable -> exit 1.
+	deps, out, stderr := testDeps(newMockHC(), envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-close"}, deps); rc != 1 {
+		t.Fatalf("ready-to-close unreachable rc=%d, want 1 (err=%q)", rc, stderr.String())
+	}
+
+	// Unknown option -> exit 2.
+	deps, _, stderr = testDeps(newMockHC(), envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-close", "--bogus"}, deps); rc != 2 {
+		t.Fatalf("ready-to-close unknown option rc=%d, want 2 (err=%q)", rc, stderr.String())
+	}
+
+	// Missing identity -> exit 2.
+	noID := map[string]string{
+		"XDG_RUNTIME_DIR": dir,
+		"XDG_STATE_HOME":  filepath.Join(dir, "state"),
+	}
+	deps, _, stderr = testDeps(newMockHC(), noID, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-close"}, deps); rc != 2 {
+		t.Fatalf("ready-to-close missing identity rc=%d, want 2 (err=%q)", rc, stderr.String())
+	}
+
+	// Success against a live in-process station -> exit 0 and persisted flag.
+	getenv := func(k string) string { return envMap[k] }
+	srv := station.NewServer(station.ServerConfig{
+		HC:         hc.New(newMockHC()),
+		StateDir:   envMap["XDG_STATE_HOME"],
+		SocketPath: station.SocketPath(getenv),
+	})
+	sctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(sctx) }()
+	client := station.NewClient(station.SocketPath(getenv))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(sctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	deps, out, stderr = testDeps(newMockHC(), envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-close", "--note", "final report sent"}, deps); rc != 0 {
+		t.Fatalf("ready-to-close rc=%d, want 0 (err=%q)", rc, stderr.String())
+	}
+	if !strings.Contains(out.String(), "ready-to-close: ok key=lin-self") {
+		t.Fatalf("unexpected output: %s", out.String())
+	}
+	doc := readState(t)
+	if !doc["lin-self"].ReadyToClose {
+		t.Fatalf("respawn state = %+v, want ready_to_close true", doc["lin-self"])
+	}
+
+	// fleet busy clears the ready_to_close flag.
+	deps, _, stderr = testDeps(newMockHC(), envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"busy", "--ttl", "10m", "--reason", "one more thing"}, deps); rc != 0 {
+		t.Fatalf("busy rc=%d, want 0 (err=%q)", rc, stderr.String())
+	}
+	doc = readState(t)
+	if doc["lin-self"].ReadyToClose {
+		t.Fatalf("respawn state after busy = %+v, want ready_to_close cleared", doc["lin-self"])
+	}
+	if doc["lin-self"].BusyUntil == nil {
+		t.Fatalf("respawn state after busy = %+v, want busy_until set", doc["lin-self"])
+	}
+
+	// Station HTTP 400 (policy rejection) -> exit 2.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	ln, err := net.Listen("unix", station.SocketPath(getenv))
+	if err != nil {
+		t.Fatalf("listen fake station: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/respawn/ready-close" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"rejected"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+	}()
+	deps, _, stderr = testDeps(newMockHC(), envMap, map[string]bool{})
+	if rc := Run(context.Background(), []string{"ready-to-close"}, deps); rc != 2 {
+		t.Fatalf("ready-to-close HTTP 400 rc=%d, want 2 (err=%q)", rc, stderr.String())
 	}
 }
 
@@ -3424,9 +3541,9 @@ func TestRun_RecordsAgyConversationBinding(t *testing.T) {
 	t.Parallel()
 	stateHome := t.TempDir()
 	deps, _, _ := testDeps(newMockHC(), map[string]string{
-		"HC_TERMINAL_ID":                "t20",
-		"ANTIGRAVITY_CONVERSATION_ID":   "conv-uuid-999",
-		"XDG_STATE_HOME":                stateHome,
+		"HC_TERMINAL_ID":              "t20",
+		"ANTIGRAVITY_CONVERSATION_ID": "conv-uuid-999",
+		"XDG_STATE_HOME":              stateHome,
 	}, map[string]bool{"hc": true})
 	if rc := Run(context.Background(), []string{"--help"}, deps); rc != 0 {
 		t.Fatalf("rc=%d, want 0", rc)
@@ -4189,10 +4306,12 @@ func TestWave4_CutoverDriftStoreBodyAndSweepPrune(t *testing.T) {
 		})
 
 		deps := Deps{
-			Client:         hc.New(r),
-			Stdout:         &bytes.Buffer{},
-			Stderr:         &bytes.Buffer{},
-			Getenv:         func(k string) string { return map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}[k] },
+			Client: hc.New(r),
+			Stdout: &bytes.Buffer{},
+			Stderr: &bytes.Buffer{},
+			Getenv: func(k string) string {
+				return map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": stateHome}[k]
+			},
 			Getwd:          func() (string, error) { return "/tmp", nil },
 			LookPath:       func(name string) (string, error) { return "/bin/" + name, nil },
 			Sleep:          func(time.Duration) {},

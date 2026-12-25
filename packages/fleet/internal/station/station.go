@@ -14,11 +14,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
@@ -44,6 +46,19 @@ const (
 
 	// MaxBusyTTL is the maximum allowed lease duration for POST /respawn/busy.
 	MaxBusyTTL = 60 * time.Minute
+
+	// DefaultIdleCloseGrace is the default continuous-idle duration before the
+	// ADR-0024 idle-close gate may send its one-shot advisory, and again before
+	// the automatic close fires after the advisory (two grace periods total).
+	DefaultIdleCloseGrace = 10 * time.Minute
+
+	// idleCloseAdvisoryKind is the mail kind used for idle-close advisories.
+	idleCloseAdvisoryKind = "system"
+
+	// idleCloseAdvisoryPrefix marks a message as the station's idle-close
+	// advisory. Gate (b) excludes exactly these station-issued advisories from
+	// the mailbox-emptiness check so the advisory cannot deadlock the gate.
+	idleCloseAdvisoryPrefix = "idle close eligible:"
 
 	socketFilename = "station.sock"
 	pidFilename    = "station.pid"
@@ -105,7 +120,8 @@ func respawnKey(lineageID, addr, fallbackName string) string {
 	return strings.TrimSpace(fallbackName)
 }
 
-// RespawnState holds per-lineage mechanical backoff, lease, and ready state (ADR-0010).
+// RespawnState holds per-lineage mechanical backoff, lease, and ready state (ADR-0010),
+// extended with ADR-0024 idle-close advisory deduplication and the close-ready flag.
 type RespawnState struct {
 	NextEligibleAt *time.Time `json:"next_eligible_at,omitempty"`
 	BackoffStep    int        `json:"backoff_step"`
@@ -114,6 +130,13 @@ type RespawnState struct {
 	ReadyFlag      bool       `json:"ready_flag,omitempty"`
 	WarnedAt       *time.Time `json:"warned_at,omitempty"`
 	LastError      string     `json:"last_error,omitempty"`
+	CloseWarnedAt  *time.Time `json:"close_warned_at,omitempty"`
+	// CloseBackoffUntil/CloseBackoffStep bound the retry rate of a failed
+	// automatic close (ADR-0024): a closeFunc error advances a per-peer
+	// exponential backoff so the close is not retried on every budget tick.
+	CloseBackoffUntil *time.Time `json:"close_backoff_until,omitempty"`
+	CloseBackoffStep  int        `json:"close_backoff_step,omitempty"`
+	ReadyToClose      bool       `json:"ready_to_close,omitempty"`
 }
 
 const maxLastErrorLen = 240
@@ -128,6 +151,10 @@ func truncateLastError(s string) string {
 
 // ErrUnavailable indicates the station Unix-socket daemon is not running or unreachable.
 var ErrUnavailable = errors.New("station daemon unavailable")
+
+// ErrBadRequest marks an HTTP 400 from the station: invalid request or policy
+// rejection (ADR-0010 exit code 2 territory).
+var ErrBadRequest = errors.New("station: bad request")
 
 // ErrAlreadyRunning indicates another station daemon already holds station.lock.
 var ErrAlreadyRunning = errors.New("station daemon already running")
@@ -194,6 +221,11 @@ type BudgetSnapshot struct {
 	ReadyFlag      bool             `json:"ready_flag,omitempty"`
 	WarnedAt       *time.Time       `json:"warned_at,omitempty"`
 	LastError      string           `json:"last_error,omitempty"`
+	Gen            string           `json:"gen,omitempty"`
+	Lane           string           `json:"lane,omitempty"`
+	Cwd            string           `json:"cwd,omitempty"`
+	CloseWarnedAt  *time.Time       `json:"close_warned_at,omitempty"`
+	ReadyToClose   bool             `json:"ready_to_close,omitempty"`
 }
 
 // ReadyRequest is the JSON body accepted by POST /respawn/ready.
@@ -227,6 +259,20 @@ type BusyResponse struct {
 	Key        string     `json:"key"`
 	BusyUntil  *time.Time `json:"busy_until,omitempty"`
 	BusyReason string     `json:"busy_reason,omitempty"`
+}
+
+// ReadyCloseRequest is the JSON body accepted by POST /respawn/ready-close (ADR-0024).
+type ReadyCloseRequest struct {
+	Lineage string `json:"lineage,omitempty"`
+	Address string `json:"address,omitempty"`
+	Note    string `json:"note,omitempty"`
+}
+
+// ReadyCloseResponse is returned by POST /respawn/ready-close.
+type ReadyCloseResponse struct {
+	OK           bool   `json:"ok"`
+	Key          string `json:"key"`
+	ReadyToClose bool   `json:"ready_to_close"`
 }
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
@@ -577,6 +623,17 @@ type ServerOptions struct {
 	// respawns inside the sliding window and refuses further auto-cycles
 	// until an explicit ClearStorm waiver.
 	StormGuard *StormGuard
+	// IdleCloseGrace is the continuous-idle duration the ADR-0024 idle-close
+	// gate requires before its advisory and again before the close. Non-positive
+	// selects DefaultIdleCloseGrace.
+	IdleCloseGrace time.Duration
+	// CloseFunc closes the terminal at addr (ADR-0024 automatic close).
+	// Defaults to running `fleet close <addr>`.
+	CloseFunc func(ctx context.Context, addr string) error
+	// WorktreeDirty reports whether the git worktree containing the peer's cwd
+	// has an uncommitted diff (ADR-0024 gate (d)). A nil probe, an empty cwd,
+	// or any probe error fails closed.
+	WorktreeDirty func(cwd string) (bool, error)
 }
 
 // ServerConfig configures a station Server.
@@ -610,6 +667,11 @@ type Server struct {
 	digestInterval time.Duration
 	ringStates     map[string]ringTrack
 	lastDigest     map[string]time.Time
+	idleCloseGrace time.Duration
+	closeFunc      func(ctx context.Context, addr string) error
+	worktreeDirty  func(cwd string) (bool, error)
+	closeIdleSince map[string]time.Time
+	closeLastGen   map[string]string
 }
 
 type ringTrack struct {
@@ -649,6 +711,18 @@ func NewServer(cfg ServerConfig) *Server {
 	if nowFunc == nil {
 		nowFunc = time.Now
 	}
+	idleCloseGrace := cfg.Options.IdleCloseGrace
+	if idleCloseGrace <= 0 {
+		idleCloseGrace = DefaultIdleCloseGrace
+	}
+	closeFunc := cfg.Options.CloseFunc
+	if closeFunc == nil {
+		closeFunc = defaultCloseFunc
+	}
+	worktreeDirty := cfg.Options.WorktreeDirty
+	if worktreeDirty == nil {
+		worktreeDirty = GitWorktreeDirty
+	}
 	s := &Server{
 		hc:             cfg.HC,
 		stateDir:       stateDir,
@@ -668,6 +742,11 @@ func NewServer(cfg ServerConfig) *Server {
 		digestInterval: digestInterval,
 		ringStates:     map[string]ringTrack{},
 		lastDigest:     map[string]time.Time{},
+		idleCloseGrace: idleCloseGrace,
+		closeFunc:      closeFunc,
+		worktreeDirty:  worktreeDirty,
+		closeIdleSince: map[string]time.Time{},
+		closeLastGen:   map[string]string{},
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -686,6 +765,33 @@ func defaultCycleFunc(ctx context.Context, addr string) error {
 	return nil
 }
 
+func defaultCloseFunc(ctx context.Context, addr string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("station: locate executable for close: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "close", addr)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("station: idle-close %s: %w (%s)", addr, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// GitWorktreeDirty reports whether the git worktree containing cwd has an
+// uncommitted diff (ADR-0024 gate (d)). An empty cwd or any git failure fails
+// closed with an error.
+func GitWorktreeDirty(cwd string) (bool, error) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return false, errors.New("station: empty cwd")
+	}
+	out, err := exec.Command("git", "-C", cwd, "status", "--porcelain").Output()
+	if err != nil {
+		return false, fmt.Errorf("station: git status %s: %w", cwd, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 // Handler returns the HTTP handler backing the station server.
 func (s *Server) Handler() http.Handler {
 	return s.mux
@@ -697,6 +803,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /budgets", s.handleBudgets)
 	s.mux.HandleFunc("POST /respawn/ready", s.handleRespawnReady)
 	s.mux.HandleFunc("POST /respawn/busy", s.handleRespawnBusy)
+	s.mux.HandleFunc("POST /respawn/ready-close", s.handleRespawnReadyClose)
 	s.mux.HandleFunc("POST /mail/send", s.handleMailSend)
 	s.mux.HandleFunc("GET /mail/inbox", s.handleMailInbox)
 	s.mux.HandleFunc("POST /mail/ack", s.handleMailAck)
@@ -923,6 +1030,11 @@ func (s *Server) collectBudgets(ctx context.Context) ([]BudgetSnapshot, error) {
 			ReadyFlag:      st.ReadyFlag,
 			WarnedAt:       st.WarnedAt,
 			LastError:      st.LastError,
+			Gen:            detail.Labels["fleet.gen"],
+			Lane:           detail.Labels["fleet.lane"],
+			Cwd:            detail.Cwd,
+			CloseWarnedAt:  st.CloseWarnedAt,
+			ReadyToClose:   st.ReadyToClose,
 		})
 	}
 	return snaps, nil
@@ -942,6 +1054,9 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	s.reapClosedBoundMailboxes(ctx, snaps)
 	now := s.nowFunc().UTC()
 	retiredCache := map[string]map[string]bool{}
+	// ADR-0024: evaluate the fail-closed idle-close gate before the respawn
+	// loop, so a finished leaf worker is closed rather than respawned.
+	s.evaluateIdleCloses(ctx, snaps, now)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
@@ -1002,6 +1117,329 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 		s.tryAutoCycle(ctx, snap.Address, key, now, snap.PID)
 	}
 	return nil
+}
+
+// ---- ADR-0024: fail-closed zero-LLM idle-close gate and unified deferral ----
+
+// isIdleCloseAdvisory reports whether m is the station's own idle-close
+// advisory. Gate (b) excludes exactly these from the mailbox-emptiness check
+// so the advisory mail cannot deadlock the gate it announces.
+func isIdleCloseAdvisory(m mail.Message) bool {
+	return m.From == "station" &&
+		m.Kind == idleCloseAdvisoryKind &&
+		strings.HasPrefix(m.Body, idleCloseAdvisoryPrefix)
+}
+
+// Idle-close failure backoff (ADR-0024): a failed automatic close is retried
+// only after a per-peer exponential delay (base doubled per attempt), capped at
+// the max, so a persistently failing close does not retry on every tick.
+const (
+	idleCloseBackoffBase = time.Minute
+	idleCloseBackoffMax  = 30 * time.Minute
+)
+
+// idleCloseBackoffDelay returns the delay before close retry attempt step
+// (1-based): the base doubled per step, capped at idleCloseBackoffMax.
+func idleCloseBackoffDelay(step int) time.Duration {
+	if step < 1 {
+		step = 1
+	}
+	d := idleCloseBackoffBase
+	for i := 1; i < step && d < idleCloseBackoffMax; i++ {
+		d *= 2
+	}
+	if d > idleCloseBackoffMax {
+		d = idleCloseBackoffMax
+	}
+	return d
+}
+
+// evaluateIdleCloses runs the ADR-0024 idle-close gate over live fleet peers.
+// Bound sub-agents are never auto-closed (they die with their owner).
+func (s *Server) evaluateIdleCloses(ctx context.Context, snaps []BudgetSnapshot, now time.Time) {
+	for _, snap := range snaps {
+		if snap.Address == "" || snap.Lifecycle == "bound" {
+			continue
+		}
+		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		if key == "" {
+			continue
+		}
+		s.evaluateIdleClose(ctx, snap, key, now)
+	}
+}
+
+// evaluateIdleClose applies the gate to one candidate and, when eligible,
+// emits the one-shot advisory and then the automatic close.
+func (s *Server) evaluateIdleClose(ctx context.Context, snap BudgetSnapshot, key string, now time.Time) {
+	idle := isIdleStatus(snap.Status)
+	gen := strings.TrimSpace(snap.Gen)
+
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	changed := false
+	// (e) lease expiry: while still idle, re-arm the close advisory.
+	if st.BusyUntil != nil && !now.Before(*st.BusyUntil) {
+		st.BusyUntil = nil
+		st.BusyReason = ""
+		st.CloseWarnedAt = nil
+		st.CloseBackoffUntil = nil
+		st.CloseBackoffStep = 0
+		changed = true
+	}
+	// Close-failure backoff expiry: the dwell has long since elapsed, so let
+	// the close retry on this and later ticks. CloseBackoffStep persists so
+	// the delay keeps escalating across retries until a close succeeds.
+	if st.CloseBackoffUntil != nil && !now.Before(*st.CloseBackoffUntil) {
+		st.CloseBackoffUntil = nil
+		changed = true
+	}
+	// Generation rotation re-arms the advisory.
+	if last := s.closeLastGen[key]; last != "" && gen != "" && last != gen && st.CloseWarnedAt != nil {
+		st.CloseWarnedAt = nil
+		changed = true
+	}
+	if gen != "" {
+		s.closeLastGen[key] = gen
+	}
+	// Returning to working re-arms the advisory.
+	if !idle && strings.EqualFold(strings.TrimSpace(snap.Status), "working") && st.CloseWarnedAt != nil {
+		st.CloseWarnedAt = nil
+		st.CloseBackoffUntil = nil
+		st.CloseBackoffStep = 0
+		changed = true
+	}
+	if !idle {
+		delete(s.closeIdleSince, key)
+	} else if _, ok := s.closeIdleSince[key]; !ok {
+		s.closeIdleSince[key] = now
+	}
+	idleSince := s.closeIdleSince[key]
+	if changed {
+		s.respawnStates[key] = st
+		s.saveRespawnStatesLocked()
+	}
+	leased := st.BusyUntil != nil && now.Before(*st.BusyUntil)
+	backedOff := st.CloseBackoffUntil != nil && now.Before(*st.CloseBackoffUntil)
+	ready := st.ReadyToClose
+	s.budgetMu.Unlock()
+
+	if leased || backedOff || !idle {
+		return
+	}
+
+	// (a) explicit idle status held past grace; ready_to_close bypasses the
+	// grace wait only, never gate (b)-(f).
+	if !ready && now.Sub(idleSince) < s.idleCloseGrace {
+		return
+	}
+
+	ok, _ := s.idleCloseGate(ctx, snap, key, st)
+	if !ok {
+		return
+	}
+
+	s.budgetMu.Lock()
+	st = s.respawnStates[key]
+	if st.CloseWarnedAt == nil {
+		// (F3 fail-closed) append the advisory before stamping
+		// close_warned_at: if the append fails, the session was never given
+		// its one guaranteed chance to defer, so neither stamp the warning
+		// nor allow the close to fire on this or any later tick until the
+		// advisory is durably in the mailbox.
+		s.budgetMu.Unlock()
+		if err := s.sendIdleCloseAdvisory(key); err != nil {
+			return
+		}
+		s.budgetMu.Lock()
+		st = s.respawnStates[key]
+		if st.CloseWarnedAt == nil {
+			ts := now
+			st.CloseWarnedAt = &ts
+			s.respawnStates[key] = st
+			s.saveRespawnStatesLocked()
+		}
+		s.budgetMu.Unlock()
+		return
+	}
+	warned := *st.CloseWarnedAt
+	s.budgetMu.Unlock()
+
+	// ready_to_close bypasses the post-advisory dwell; otherwise wait one more
+	// grace period so the session has a guaranteed chance to run fleet busy.
+	if !ready && now.Sub(warned) < s.idleCloseGrace {
+		return
+	}
+
+	// (F1 fail-closed) idleCloseGate performs network calls (hc.List plus a
+	// hc.Get per unclassifiable terminal), so its inputs can go stale. A
+	// 'fleet busy' issued, a ready_to_close retraction, or a report appended
+	// while the gate runs must block the close at the end of this tick.
+	s.budgetMu.Lock()
+	st = s.respawnStates[key]
+	busyNow := st.BusyUntil != nil
+	readyNow := st.ReadyToClose
+	s.budgetMu.Unlock()
+	if busyNow || (ready && !readyNow) {
+		return
+	}
+	if !s.idleMailboxEmpty(key) {
+		return
+	}
+
+	if err := s.closeFunc(ctx, snap.Address); err != nil {
+		s.budgetMu.Lock()
+		st := s.respawnStates[key]
+		st.LastError = truncateLastError("idle-close: " + err.Error())
+		// (F4) bounded per-peer backoff: a failing close (missing terminal,
+		// hc error) must not be retried on every budget tick once the dwell
+		// has elapsed.
+		step := st.CloseBackoffStep + 1
+		until := now.Add(idleCloseBackoffDelay(step))
+		st.CloseBackoffStep = step
+		st.CloseBackoffUntil = &until
+		s.respawnStates[key] = st
+		s.saveRespawnStatesLocked()
+		s.budgetMu.Unlock()
+		return
+	}
+	s.budgetMu.Lock()
+	delete(s.closeIdleSince, key)
+	delete(s.closeLastGen, key)
+	s.respawnStates[key] = RespawnState{}
+	s.saveRespawnStatesLocked()
+	s.budgetMu.Unlock()
+}
+
+// sendIdleCloseAdvisory appends the one-shot idle-close advisory to the peer's
+// mailbox. An error means the advisory was NOT delivered; the caller must fail
+// closed (no close_warned_at stamp, no close) so the session keeps its one
+// guaranteed chance to defer.
+func (s *Server) sendIdleCloseAdvisory(key string) error {
+	if s.stateDir == "" {
+		return errors.New("idle-close: state dir unset; advisory unverifiable")
+	}
+	if _, err := mail.Append(s.stateDir, key, mail.Message{
+		From: "station",
+		To:   key,
+		Kind: idleCloseAdvisoryKind,
+		Body: idleCloseAdvisoryPrefix +
+			" this leaf is close-eligible (idle past grace, empty mailbox, no live children, no open TODOs). " +
+			"Run 'fleet busy --ttl 10m --reason \"...\"' to defer close, or 'fleet ready-to-close' when the final " +
+			"report is sent and durable context is recorded.",
+	}); err != nil {
+		return fmt.Errorf("idle-close: append advisory: %w", err)
+	}
+	return nil
+}
+
+// idleMailboxEmpty reports gate (b): the peer's mailbox holds no unacked
+// non-advisory items. An empty or unreadable mailbox fails closed (false).
+func (s *Server) idleMailboxEmpty(key string) bool {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return false
+	}
+	msgs, err := mail.Inbox(s.stateDir, key, true)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if isIdleCloseAdvisory(m) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// idleCloseGate evaluates ADR-0024 conditions (b)-(f) plus the (e) lease. The
+// caller enforces (a)'s explicit idle status and grace. Any unknown, missing,
+// ambiguous, or unreadable input fails closed with a reason string.
+func (s *Server) idleCloseGate(ctx context.Context, snap BudgetSnapshot, key string, st RespawnState) (bool, string) {
+	// (e) no active deferral lease.
+	if st.BusyUntil != nil {
+		return false, "lease-active"
+	}
+
+	// (b) empty mailbox (unread/pending items; ADR-0022 two-phase included).
+	if !s.idleMailboxEmpty(key) {
+		return false, "mailbox-not-empty-or-unverifiable"
+	}
+
+	// (c) zero live children; inspection errors fail closed.
+	if s.hasLiveChildren(ctx, snap.Address, key) {
+		return false, "live-children-or-unverifiable"
+	}
+
+	// (d) zero open TODOs: bridge note must exist, be readable, and carry no
+	// unchecked task; the peer's git worktree must be clean.
+	content, _, err := bridge.Read(s.stateDir, key)
+	if err != nil {
+		return false, "bridge-missing-or-unreadable"
+	}
+	if strings.Contains(content, "- [ ]") {
+		return false, "bridge-open-todos"
+	}
+	if s.worktreeDirty == nil {
+		return false, "worktree-unverifiable"
+	}
+	dirty, err := s.worktreeDirty(snap.Cwd)
+	if err != nil {
+		return false, "worktree-state-unknown"
+	}
+	if dirty {
+		return false, "dirty-worktree"
+	}
+
+	// (f) role/depth guard: never auto-close gen 0 or fleet-orchestrator.
+	if strings.EqualFold(strings.TrimSpace(snap.Lane), "fleet-orchestrator") {
+		return false, "orchestrator-role"
+	}
+	genNum, err := strconv.Atoi(strings.TrimSpace(snap.Gen))
+	if err != nil || genNum <= 0 {
+		return false, "gen-guard"
+	}
+	return true, ""
+}
+
+// hasLiveChildren reports whether any live terminal resolves to the candidate
+// as parent (direct parent or fleet.parent_lineage), per ADR-0024 gate (c).
+// Unverifiable terminals fail closed (true).
+func (s *Server) hasLiveChildren(ctx context.Context, ownerAddr, ownerKey string) bool {
+	if s.hc == nil || ownerAddr == "" {
+		return true
+	}
+	terms, err := s.hc.List(ctx, false)
+	if err != nil {
+		return true
+	}
+	for _, t := range terms {
+		if t.Address == ownerAddr {
+			continue
+		}
+		detail := t
+		if detail.Labels == nil {
+			detail.Labels = map[string]string{}
+		}
+		if detail.Parent == "" || detail.Labels["fleet.parent_lineage"] == "" {
+			full, _, getErr := s.hc.Get(ctx, t.Address)
+			if getErr != nil {
+				// Cannot classify this terminal; assume a live child.
+				return true
+			}
+			detail = full
+			if detail.Labels == nil {
+				detail.Labels = map[string]string{}
+			}
+		}
+		if detail.Parent == ownerAddr {
+			return true
+		}
+		if pl := detail.Labels["fleet.parent_lineage"]; pl != "" && ownerKey != "" && pl == ownerKey {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) resetRespawnOnHealthy(key string, now time.Time) {
@@ -1409,6 +1847,32 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRespawnReadyClose(w http.ResponseWriter, r *http.Request) {
+	var req ReadyCloseRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	key := respawnKey(req.Lineage, req.Address, "")
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing 'lineage' or 'address'"})
+		return
+	}
+
+	s.budgetMu.Lock()
+	st := s.respawnStates[key]
+	st.ReadyToClose = true
+	s.respawnStates[key] = st
+	s.saveRespawnStatesLocked()
+	s.budgetMu.Unlock()
+
+	writeJSON(w, http.StatusOK, ReadyCloseResponse{
+		OK:           true,
+		Key:          key,
+		ReadyToClose: true,
+	})
+}
+
 func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 	var req BusyRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -1426,6 +1890,7 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 		st := s.respawnStates[key]
 		st.BusyUntil = nil
 		st.BusyReason = ""
+		st.ReadyToClose = false
 		s.respawnStates[key] = st
 		s.saveRespawnStatesLocked()
 		s.budgetMu.Unlock()
@@ -1454,6 +1919,7 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 	st.BusyUntil = &until
 	st.BusyReason = reason
 	st.ReadyFlag = false
+	st.ReadyToClose = false
 	s.respawnStates[key] = st
 	s.saveRespawnStatesLocked()
 	s.budgetMu.Unlock()
@@ -1721,6 +2187,15 @@ func (c *Client) SetBusy(ctx context.Context, req BusyRequest) (BusyResponse, er
 	return resp, nil
 }
 
+// ReadyToClose posts to POST /respawn/ready-close (ADR-0024).
+func (c *Client) ReadyToClose(ctx context.Context, req ReadyCloseRequest) (ReadyCloseResponse, error) {
+	var resp ReadyCloseResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/respawn/ready-close", req, &resp); err != nil {
+		return ReadyCloseResponse{}, err
+	}
+	return resp, nil
+}
+
 // SendMail posts to POST /mail/send.
 func (c *Client) SendMail(ctx context.Context, req SendMailRequest) (SendMailResponse, error) {
 	var resp SendMailResponse
@@ -1785,6 +2260,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 			Error string `json:"error"`
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusBadRequest {
+			if json.Unmarshal(raw, &errDoc) == nil && errDoc.Error != "" {
+				return fmt.Errorf("%w: %s", ErrBadRequest, errDoc.Error)
+			}
+			return ErrBadRequest
+		}
 		if json.Unmarshal(raw, &errDoc) == nil && errDoc.Error != "" {
 			return fmt.Errorf("station: %s", errDoc.Error)
 		}

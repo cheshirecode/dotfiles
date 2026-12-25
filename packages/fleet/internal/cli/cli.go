@@ -198,6 +198,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdDiscover(ctx, args[1:], deps)
 	case "ready-to-cycle":
 		return cmdReadyToCycle(ctx, args[1:], deps)
+	case "ready-to-close":
+		return cmdReadyToClose(ctx, args[1:], deps)
 	case "busy":
 		return cmdBusy(ctx, args[1:], deps)
 	case "bridge":
@@ -256,6 +258,9 @@ func printUsage(w io.Writer) {
                                  Cross-subtree peer discovery directory query
   ready-to-cycle [--note TEXT] [--worklog-slug SLUG] [--force] [--json]
                                  Notify station this session is safe to respawn
+  ready-to-close [--note TEXT] [--json]
+                                 Push a close-ready flag so the idle-close gate may close
+                                 this leaf without waiting out IDLE_CLOSE_GRACE (ADR-0024)
   busy [--ttl 10m] [--reason TEXT] [--clear] [--json]
                                  Set or clear a bounded respawn deferral lease
   bridge write [--lineage ID] [--worklog-slug SLUG] (--file F | - | TEXT...)
@@ -3620,9 +3625,11 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 				AutoRespawn:     cfg.AutoRespawn(),
 				RespawnTokens:   cfg.RespawnTokens(),
 				BudgetInterval:  cfg.RespawnCheckInterval(),
+				IdleCloseGrace:  cfg.IdleCloseGrace(),
 				Getenv:          deps.Getenv,
 				StateDir:        stateDir,
 				ActiveWorkProbe: station.NewProcWorkProbe(),
+				WorktreeDirty:   station.GitWorktreeDirty,
 				StormGuard: station.NewStormGuard(station.StormGuardOptions{
 					StatePath: filepath.Join(stateDir, "storm.json"),
 				}),
@@ -4477,6 +4484,64 @@ func cmdReadyToCycle(ctx context.Context, args []string, deps Deps) int {
 		return 0
 	}
 	_, _ = fmt.Fprintf(deps.Stdout, "ready-to-cycle: ok key=%s cycle_triggered=%v\n", resp.Key, resp.CycleTriggered)
+	return 0
+}
+
+func cmdReadyToClose(ctx context.Context, args []string, deps Deps) int {
+	note := ""
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--note":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-close: %v\n", err)
+				return 2
+			}
+			note, i = v, next
+		case strings.HasPrefix(arg, "--note="):
+			note = strings.TrimPrefix(arg, "--note=")
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-h" || arg == "--help":
+			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet ready-to-close [--note TEXT] [--json]")
+			return 0
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-close: unknown option %s\n", arg)
+			return 2
+		}
+	}
+
+	lin, addr := resolveSelfIdentity(ctx, deps)
+	if lin == "" && addr == "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: ready-to-close: cannot determine lineage or HC_TERMINAL_ID")
+		return 2
+	}
+
+	// ADR-0024: like ready-to-cycle and busy, ready-to-close requires the live
+	// station daemon and has no offline direct-write fallback.
+	client := station.NewClient(station.SocketPath(deps.Getenv))
+	resp, err := client.ReadyToClose(ctx, station.ReadyCloseRequest{
+		Lineage: lin,
+		Address: addr,
+		Note:    note,
+	})
+	if err != nil {
+		if errors.Is(err, station.ErrBadRequest) {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-close: %v\n", err)
+			return 2
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-close: %v\n", err)
+		return 1
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		_ = enc.Encode(resp)
+		return 0
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "ready-to-close: ok key=%s\n", resp.Key)
 	return 0
 }
 

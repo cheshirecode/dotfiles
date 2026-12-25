@@ -14,6 +14,13 @@ AUTO_RESPAWN=true
 # Interval between station context-budget checks (duration like "15s" or integer seconds).
 RESPAWN_CHECK_INTERVAL=15s
 
+# Continuous idle duration before the station's idle-close gate may send its
+# one-shot advisory and then auto-close a finished leaf worker (ADR-0024).
+# The advisory repeats the wait once, so automatic close fires after roughly
+# two grace periods; ready-to-close bypasses the grace wait but never the
+# mailbox/children/TODO/lease/gen checks.
+IDLE_CLOSE_GRACE=10m
+
 # Per-harness startup settle windows (seconds before fallback/fingerprint check).
 HARNESS_OPENCODE_SETTLE=4
 HARNESS_AGY_SETTLE=12

@@ -22,6 +22,10 @@ const DefaultRespawnTokens = 150000
 // DefaultRespawnCheckInterval is how often the station checks peer context budgets.
 const DefaultRespawnCheckInterval = 15 * time.Second
 
+// DefaultIdleCloseGrace is the default continuous-idle duration before the
+// ADR-0024 idle-close gate may advise and close a finished leaf worker.
+const DefaultIdleCloseGrace = 10 * time.Minute
+
 // Config holds parsed fleet configuration entries.
 type Config struct {
 	values map[string]string
@@ -300,6 +304,22 @@ func (c *Config) RespawnCheckInterval() time.Duration {
 		return time.Duration(secs) * time.Second
 	}
 	return DefaultRespawnCheckInterval
+}
+
+// IdleCloseGrace returns IDLE_CLOSE_GRACE or DefaultIdleCloseGrace when unset/invalid (ADR-0024).
+// Accepts a Go duration string (e.g. "10m") or an integer number of seconds.
+func (c *Config) IdleCloseGrace() time.Duration {
+	raw := strings.TrimSpace(c.Get("IDLE_CLOSE_GRACE"))
+	if raw == "" {
+		return DefaultIdleCloseGrace
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return DefaultIdleCloseGrace
 }
 
 // HarnessMemoryFiles returns configured HARNESS_MEMORY_FILES split on ':'.
