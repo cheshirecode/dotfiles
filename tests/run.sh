@@ -564,6 +564,20 @@ ORDER
     fail_with_output "no work identifiers or hardcoded home paths in tracked files" "$out"
   fi
 
+  # Pinned herdr spaces must still exist in the layout doc: a space that
+  # silently vanished respawned a lane into the parent's space unnoticed
+  # (2026-12-24), and herdr keeps a space only while it holds live tabs.
+  # Absent doc is a pass with its own "absent" line — a machine without
+  # herdr cannot verify anything, and failing there gets guards deleted.
+  if out=$(bin/herdr-pinned-spaces.sh 2>&1); then
+    case $out in
+      *"absent:"*) ok "pinned herdr spaces: no layout doc, nothing to verify" ;;
+      *)           ok "pinned herdr spaces present in the layout doc" ;;
+    esac
+  else
+    fail_with_output "pinned herdr spaces present in the layout doc" "$out"
+  fi
+
   # The identity half of the same rule, and the half nothing could see. --tree
   # reads file CONTENT; a --replace-text rewrite scrubs content and leaves the
   # author and committer headers untouched, so the content gate passes while

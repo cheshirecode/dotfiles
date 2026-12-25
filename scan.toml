@@ -1,0 +1,244 @@
+# scan.toml — allowlists for the lessons-to-guards scanner.
+#
+# The scanner does not auto-discover this file; pass it explicitly:
+#   python3 skills/lessons-to-guards/scripts/lessonscan.py . --config scan.toml --strict
+# Advisory findings fail under --strict too, so every advisory finding is
+# either allowlisted here with a reason or is a live defect to fix.
+#
+# Rule notes (recorded, deliberately no guard today):
+#
+# 1. Quota-wedged agy sessions report state=live and doctor stays green while
+#    every agy session is wedged on quota — a diagnostic that cannot separate
+#    ok from wedged. The probe and the state live in fleet's Go code, so the
+#    fix is a doctor probe there (wave-14 candidate); nothing in this repo
+#    could assert on it.
+# 2. Windows sudo 1.0.1 `sudo config --enable normal` exits 0 without
+#    persisting — exit-code laundering inside an external tool; only the
+#    readback (`sudo config`) is evidence. Machine-side configuration, not
+#    guardable from this repo.
+# 3. Lane isolation (2026-12-24): the acting root handled a lane worker's
+#    report and evidence directly instead of delegating to that lane's
+#    orchestrator. Root duties are routing, cross-lane state, and fleet-repo
+#    wave verification/commits; lane output stays inside its lane. A process
+#    rule, not code — no guard. The same run's layout half (a spawned session
+#    silently inheriting the parent's herdr space) IS guarded, by
+#    bin/herdr-pinned-spaces.sh.
+
+# ---- machine-path -----------------------------------------------------------
+# Explanatory prose that describes the machine-path hazard BY SHAPE (WSL
+# drive-mount, deleted-binary, placeholder-owner guidance) is not a leak.
+# Each pattern names the one literal prose case, not a file class.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'is NOT on this list'
+# bin/env-secret.sh — the candidate-list comment explaining why a Windows
+# drive mount is excluded from credential locations.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'git clone this repo INSIDE WSL2'
+# bin/install.sh — install guidance telling the reader to clone inside WSL2.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'and the usual response to that is to delete the check'
+# bin/leak-guard.sh — the placeholder-policy comment: a placeholder owner is
+# the correct way to write an example, and banning every placeholder makes
+# people delete the check.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'is deliberately not on that'
+# docs/machine-local-secrets.md — same WSL drive-mount explanation, prose.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'Spaces in `PATH` and repository paths'
+# packages/fleet/docs/adr/0005 — ADR hazard list describing what WSL2 puts
+# in PATH; the path is the hazard's shape, quoted.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'once an atomic rename replaces the binary underneath'
+# packages/fleet/docs/adr/0027 — ADR prose for the deleted-executable
+# hazard, quoting the placeholder path the hazard produces.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'DrvFs reports 0777 whatever you chmod'
+# templates/env.secrets.example — the generated template explains why the
+# credential file must not live on a Windows drive mount.
+
+# Fixture corpora: every machine path in these files is a value the fixture
+# itself plants (placeholder owners, or the real-user shape a guard must be
+# proven against). Note: some fixture lines carry a `# pragma: allowlist
+# owner` comment — that pragma belongs to bin/leak-guard.sh's own scanner;
+# this scanner has no pragma mechanism at all, so fixtures are allowed here
+# by name instead.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'test_leak_guard\.sh'
+# tests/leakguard/test_leak_guard.sh — the leak-guard corpus must contain the
+# leak shapes it asserts against, including the real-user shape.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'test_projection\.sh'
+# skills/worklog/tests/context/test_projection.sh — fixture task bodies carry
+# a placeholder drive-path string end to end.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'test_external_refs_ban\.sh'
+# skills/worklog/tests/lint/test_external_refs_ban.sh — fixture external-ref
+# URL with a placeholder owner.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'station_w11_test\.go'
+# packages/fleet/internal/station/station_w11_test.go — the deleted-binary
+# fixture path the test feeds the resolver.
+
+[[allowlist]]
+rule = "machine-path"
+pattern = 'lessonscan\.py'
+# skills/lessons-to-guards/scripts/lessonscan.py — the detector's own regex
+# literals self-match; its source is the corpus of the shapes it detects.
+
+# ---- flatten-replacer -------------------------------------------------------
+
+[[allowlist]]
+rule = "flatten-replacer"
+pattern = 'JSON\.stringify\(\{ jsonrpc: "2\.0", id, method, params \}\)'
+# False positive, verified by reading both call sites
+# (worklog-memory-mcp test/e2e.js and test/env-isolation.js):
+# single-argument stringify with no replacer. The detector's argument scan
+# stops at the comma INSIDE the object literal and misreads the next property
+# name (id) as a replacer argument.
+
+# ---- swallow (advisory; justified at each site) -----------------------------
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'bin/leak-guard\.sh'
+# The scanner's own file loop skips undecodable/unreadable files with
+# (OSError, UnicodeDecodeError) -> continue; narrow and correct.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'bin/sso-login\.sh'
+# Per-record skip: one malformed expiresAt in the session list must not kill
+# the sweep of the remaining records.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'cli_w11_test\.go'
+# The Python swallow lives inside a heredoc the Go test writes as fixture
+# content — fixture fact, not Go error handling.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'packages/loop-run/'
+# killpg ProcessLookupError -> pass: the process already exited, which is the
+# state the teardown wanted.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'semantic-states\.js'
+# Test-harness stdout pump: a non-JSON line between JSON-RPC frames is
+# expected noise, not an error to surface.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'hn-wih\.py'
+# Per-record skip of an unparseable date in the cutoff filter.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'lessonscan\.py'
+# Scanner skips files it cannot decode or read; same site class as
+# bin/leak-guard.sh above.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'loop-engineering/scripts/'
+# loop_run.py: killpg ProcessLookupError race; app_server.py: queue.Empty is
+# the timeout branch of a receive loop, not a lost error.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'transport_gate\.py'
+# ValueError -> continue: an unparseable candidate payload is tried against
+# the next parser.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'discover_surfaces\.py'
+# OSError -> continue: an unreadable candidate file is skipped by design.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'model-catalog'
+# OSError -> continue on unreadable candidates; JSONDecodeError -> continue on
+# a catalog entry that is not JSON, both per-item skips.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'skills/worklog/bin/'
+# Worklog helper scripts: per-record JSON/date/meta skips and best-effort
+# metadata reads around a JSONDecodeError/ValueError/OSError/Exception -> the
+# loop moves to the next record; each site documents its fallback inline.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'tests/run\.sh'
+# The runner's optional-read handlers: settings overrides and shebang probes
+# fall back to defaults when the file is missing or undecodable.
+
+# ---- string-cast (advisory) --------------------------------------------------
+
+[[allowlist]]
+rule = "string-cast"
+pattern = 'str\(a\) != str\(b\)'
+# Self-match: the class table's own illustrative literal, in the skill doc and
+# the scanner docstring.
+
+[[allowlist]]
+rule = "string-cast"
+pattern = '_lint\.py'
+# The lint compares the frontmatter type against the kind after normalizing
+# both to strings: frontmatter scalars may arrive YAML-typed (int/bool).
+# Reviewed, deliberate — not a semantic-equality bug.
+
+# ---- drift-coord (advisory) ---------------------------------------------------
+
+[[allowlist]]
+rule = "drift-coord"
+pattern = 'file\.py:49,56'
+# The gates doc's own illustrative example of a drifting coordinate.
+
+[[allowlist]]
+rule = "drift-coord"
+pattern = 'AGENTS\.md:175'
+# Prose pointer from the worklog helpers doc to the rule it supports; re-check
+# the pointer if it drifts, the rule itself lives elsewhere.
+
+[[allowlist]]
+rule = "drift-coord"
+pattern = 'bad-task\.md:11'
+# Fixture assertion: the violation sits at line 11 of the fixture file the
+# test itself writes — a fixture fact.
+
+[[allowlist]]
+rule = "drift-coord"
+pattern = 'test_swallow\.sh'
+# The swallow detector's own corpus asserts want-line coordinates of fixture
+# files it writes; the coordinates are the assertion payload.
+
+[[allowlist]]
+rule = "swallow"
+pattern = 'test_swallow\.sh'
+# The same file IS the swallow corpus: its except/pass lines exist to be
+# detected.
