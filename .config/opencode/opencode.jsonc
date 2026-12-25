@@ -3,10 +3,10 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "openrouter/~z-ai/glm-flash-latest",
-  "small_model": "openrouter/qwen/qwen3.7-flash",
+  "small_model": "openrouter/deepseek/deepseek-v4.1-flash",
   "agent": {
     "plan": {
-      "model": "openrouter/qwen/qwen3.7-flash"
+      "model": "openrouter/deepseek/deepseek-v4.1-flash"
     },
     "vision": {
       "mode": "subagent",
@@ -25,7 +25,7 @@
       "prompt": "You implement exactly the specified changes and run the given verification gates. Report diff stat, gate exit codes, and anything you could not apply. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints.",
       "permission": {
         "edit": "allow",
-        "bash": "ask"
+        "bash": "allow"
       }
     },
     "mechanic": {
@@ -35,7 +35,7 @@
       "prompt": "You perform mechanical, fully-specified edits and simple verification runs. Report what changed and gate exit codes. You do not commit unless told to. MCP tools are not routed to you — report findings; the parent checkpoints.",
       "permission": {
         "edit": "allow",
-        "bash": "ask"
+        "bash": "allow"
       }
     }
   },
@@ -127,7 +127,7 @@
       "cargo check*": "allow",
       "ruff *": "allow",
       "prettier *": "allow",
-      "*": "ask"
+      "*": "allow"
     }
   }
 }
