@@ -32,7 +32,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0026](0026-internal-fleet-kanban-board.md) | Internal fleet kanban board | Accepted |
 | [0027](0027-seamless-cross-platform-fleet-updates.md) | Seamless cross-platform fleet updates | Accepted |
 | [0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md) | Generic provider quota and balance-aware routing and respawn | Proposed |
-| [0029](0029-cpu-first-mail-telemetry-and-worker-pinning.md) | CPU-first mail coalescing, WAL telemetry, and worker pinning | Proposed |
+| [0029](0029-cpu-first-mail-telemetry-and-worker-pinning.md) | CPU-first mail coalescing, WAL telemetry, and worker pinning | Accepted |
 
 ## Format
 

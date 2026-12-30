@@ -1,10 +1,10 @@
 # 0029: CPU-first mail coalescing, WAL telemetry, and worker pinning
 
-Status: Proposed (Pillars A & B shipped: `POST /mail/notify` `f54d2ab`, `Client.NotifyMail` `e48ab82`, `FormatDigest` `4edcb00`, `AutoAckStalePeers`/`AgyTranscriptCache` `fdffd5f`, `OpenCodeTurnCount` `db590c4`/`f1db8da`; Pillar C planned).
+Status: Accepted (all pillars shipped: Pillar A `POST /mail/notify` `f54d2ab`, `Client.NotifyMail` `e48ab82`, `FormatDigest` `4edcb00`, `AutoAckStalePeers`/`AgyTranscriptCache` `fdffd5f`; Pillar B `OpenCodeTurnCount` `db590c4`/`f1db8da`; Pillar C single-model worker pinning and target-lane isolation in `internal/router/router.go` `823fbc9`).
 
 ## Context
 
-**Disposition: AMEND [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) (Accepted).** This trimmed ADR captures only the **unshipped** CPU-first pillars from the 7-day `agy` (`n=111`, 3,966 turns) and `opencode` (`n=106`, 4,988 turns) audit (`/tmp/fleet-retro-efficiencies.md`).
+**Disposition: AMEND [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) (Accepted).** This trimmed ADR captured the then-unshipped CPU-first pillars from the 7-day `agy` (`n=111`, 3,966 turns) and `opencode` (`n=106`, 4,988 turns) audit (`/tmp/fleet-retro-efficiencies.md`); all pillars have since shipped, and the impacts below are the audit-time baseline.
 
 ### Already Landed (Explicitly Excluded from Scope)
 
@@ -16,7 +16,7 @@ The following items from the earlier draft have shipped and are out of scope her
 - **Hook allowlist & sweep guards** (`f442c27`, `d16eb63`): allowed `board`, `help`, `merge`, and `ready-to-close` in `fleetOrchestratorAllowed` (`hooks.go`), fixed `cli_tiers2_test.go` state leak, and fixed `sweep.go` `mail/bodies` audit path.
 - **`ADR-0027` §§3 & 5** (`b9ab6d9`): `BuildID` drift detection and `station.SchemaVersion = 1` contract (`CheckSchemaVersion`).
 
-### Remaining Unshipped Problems
+### Audit-Time Problems (all now shipped)
 
 | Pillar | Quantified Impact (7d) | Verified Root Cause |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ The following items from the earlier draft have shipped and are out of scope her
 
 ## Decision
 
-Move the remaining deterministic mail-delivery, telemetry, and routing checks into bounded pure-Go CPU work across all harnesses (`opencode`, `agy`, `claude`, `codex`, `gemini`). *(Pillars A & B shipped in `f54d2ab`/`e48ab82`/`4edcb00`/`fdffd5f`/`db590c4`/`f1db8da`; Pillar C remains planned.)*
+Move the remaining deterministic mail-delivery, telemetry, and routing checks into bounded pure-Go CPU work across all harnesses (`opencode`, `agy`, `claude`, `codex`, `gemini`). *(All pillars shipped: A in `f54d2ab`/`e48ab82`/`4edcb00`/`fdffd5f`, B in `db590c4`/`f1db8da`, C single-model pinning and target-lane isolation (`reqLaneNorm != lblLaneNorm`) in `internal/router/router.go` `823fbc9`.)*
 
 ### 1. Pillar A — Coalescing Digest, `POST /mail/notify`, & Stale-Peer Auto-Ack
 
@@ -101,5 +101,5 @@ To preserve zero-downtime mixed-version rollovers under [ADR-0027](0027-seamless
 - **Retrospective:** `/tmp/fleet-retro-efficiencies.md` (7-day audit: 111 `agy`, 106 `opencode` sessions).
 - **Live measurements (2026-12-29):** `sqlite3` CLI absent on Linux/WSL2 host; `python3` stdlib `sqlite3 3.45.1` queried WAL `opencode.db` (4.8 MB `-wal`) in **19.1 ms** vs `opencode api session.list` in **110.6 ms**; confirmed cumulative `session_v2` (2.0M–10.6M) vs per-turn `session_message` context (46.5k–117.2k).
 - **Deduplication audit:** `/tmp/fleet-entities-worklog-adr-review.md` §2.3 Batch 4 (excluded shipped commits `823fbc9`, `d592184`, `82dd17b`, `aa4166a`, `9a68a5e`, `f442c27`, `d16eb63`, and `b9ab6d9`).
-- **2026-12-30 shipped slices:** `f54d2ab` (`POST /mail/notify`), `e48ab82` (`Client.NotifyMail` callers), `4edcb00` (`FormatDigest` in `station.FlushPending`), `db590c4`/`f1db8da` (`OpenCodeTurnCount` probe & telemetry wiring), and `fdffd5f` (`AutoAckStalePeers` in `sweep.Run`, `AgyTranscriptCache` in `telemetry.go`).
+- **2026-12-30 shipped slices:** `f54d2ab` (`POST /mail/notify`), `e48ab82` (`Client.NotifyMail` callers), `4edcb00` (`FormatDigest` in `station.FlushPending`), `db590c4`/`f1db8da` (`OpenCodeTurnCount` probe & telemetry wiring), and `fdffd5f` (`AutoAckStalePeers` in `sweep.Run`, `AgyTranscriptCache` in `telemetry.go`). Pillar C followed in `823fbc9`: target-lane label isolation (`reqLaneNorm != lblLaneNorm`) in `router.Resolve` alongside the [ADR-0025](0025-deterministic-harness-and-model-routing.md) single-model lane ladder.
 - **Cross-references:** [ADR-0006](0006-go-implementation-and-package-boundary.md), [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md), [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md), [ADR-0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md), [ADR-0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md), [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md), [ADR-0027](0027-seamless-cross-platform-fleet-updates.md), [ADR-0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md).
