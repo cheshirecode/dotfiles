@@ -317,3 +317,55 @@ func TestNoRawHCSendOutsideDeliver(t *testing.T) {
 		t.Fatalf("found raw .Send( calls outside internal/hc/deliver.go (route through Deliver):\n%s", strings.Join(hits, "\n"))
 	}
 }
+
+func TestWaitForTurn_ReturnsImmediatelyWhenAdvanced(t *testing.T) {
+	t.Parallel()
+	polls := 0
+	fr := &fakeRunner{
+		reply: func(args []string) ([]byte, []byte, int, error) {
+			if args[0] == "get" {
+				polls++
+				return terminalJSON("idle", 6, "claude"), nil, 0, nil
+			}
+			return nil, nil, 0, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got, err := WaitForTurn(ctx, New(fr), "t1", 5, 10*time.Second)
+	if err != nil {
+		t.Fatalf("WaitForTurn() unexpected error: %v", err)
+	}
+	if got != 6 {
+		t.Fatalf("WaitForTurn() turn = %d, want 6", got)
+	}
+	if polls != 1 {
+		t.Fatalf("polls = %d, want 1 (should return immediately without sleeping)", polls)
+	}
+}
+
+func TestWaitForTurn_DeadlineWhenTurnUnchanged(t *testing.T) {
+	t.Parallel()
+	polls := 0
+	fr := &fakeRunner{
+		reply: func(args []string) ([]byte, []byte, int, error) {
+			if args[0] == "get" {
+				polls++
+				return terminalJSON("working", 5, "claude"), nil, 0, nil
+			}
+			return nil, nil, 0, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	got, err := WaitForTurn(ctx, New(fr), "t1", 5, 10*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForTurn() err = %v, want context.DeadlineExceeded", err)
+	}
+	if got != 5 {
+		t.Fatalf("WaitForTurn() last turn = %d, want 5", got)
+	}
+	if polls == 0 {
+		t.Fatalf("expected at least 1 poll, got 0")
+	}
+}

@@ -28,7 +28,44 @@ const (
 	// DefaultRetryDelay is the wait between send attempts when
 	// DeliverOptions.RetryDelay is unset. Keep it short in tests.
 	DefaultRetryDelay = time.Second
+	// DefaultWaitInterval is the default poll interval for WaitForTurn when
+	// interval <= 0.
+	DefaultWaitInterval = 250 * time.Millisecond
 )
+
+// TerminalGetter reads a terminal's current state by address.
+// *Client satisfies this interface.
+type TerminalGetter interface {
+	Get(ctx context.Context, target string) (Terminal, []byte, error)
+}
+
+// WaitForTurn polls getter.Get(ctx, addr) until term.Turn > baselineTurn or
+// ctx is done. It returns the observed turn when it advances, or ctx.Err()
+// when the context expires or is canceled.
+func WaitForTurn(ctx context.Context, getter TerminalGetter, addr string, baselineTurn int, interval time.Duration) (int, error) {
+	if interval <= 0 {
+		interval = DefaultWaitInterval
+	}
+	for {
+		term, _, err := getter.Get(ctx, addr)
+		if err != nil {
+			if ctx.Err() != nil {
+				return term.Turn, ctx.Err()
+			}
+			return term.Turn, fmt.Errorf("hc wait-turn %s: %w", addr, err)
+		}
+		if term.Turn > baselineTurn {
+			return term.Turn, nil
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return term.Turn, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
 
 // knownHarnesses are the agent TUIs fleet launches. A fleet=1 tab running one
 // of these with an empty or unknown status is a status-silent TUI (ADR-0003)

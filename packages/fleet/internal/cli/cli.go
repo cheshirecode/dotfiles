@@ -2298,12 +2298,50 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageSend)
 	}
-	if len(args) < 2 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: send: usage: fleet send NAME MSG...")
+	var (
+		waitTurn    bool
+		waitTimeout = 30 * time.Second
+		rest        []string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "--wait-turn":
+			waitTurn = true
+		case arg == "--wait-timeout":
+			if i+1 >= len(args) {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: send: --wait-timeout requires a duration")
+				return 2
+			}
+			i++
+			d, err := time.ParseDuration(args[i])
+			if err != nil || d <= 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: invalid --wait-timeout %q\n", args[i])
+				return 2
+			}
+			waitTimeout = d
+		case strings.HasPrefix(arg, "--wait-timeout="):
+			raw := strings.TrimPrefix(arg, "--wait-timeout=")
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: invalid --wait-timeout %q\n", raw)
+				return 2
+			}
+			waitTimeout = d
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	if len(rest) < 2 {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %s\n", usageSend)
 		return 2
 	}
-	target := args[0]
-	msg := strings.Join(args[1:], " ")
+	target := rest[0]
+	msg := strings.Join(rest[1:], " ")
 	if findings := hooks.CheckSecrets(msg); len(findings) > 0 {
 		printSecretRefusal(deps.Stderr, "send", findings)
 		return 3
@@ -2312,13 +2350,22 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
 		return 3
 	}
-	if _, err := deps.Client.Deliver(ctx, target, msg, hc.DeliverOptions{}); err != nil {
+	res, err := deps.Client.Deliver(ctx, target, msg, hc.DeliverOptions{})
+	if err != nil {
 		if errors.Is(err, hc.ErrTargetBlocked) || errors.Is(err, hc.ErrNotAnAgent) {
 			_, _ = fmt.Fprintf(deps.Stderr, "send: refused: %v\n", err)
 			return 3
 		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %v\n", err)
 		return 1
+	}
+	if waitTurn {
+		waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+		defer cancel()
+		if _, err := hc.WaitForTurn(waitCtx, deps.Client, target, res.BaselineTurn, hc.DefaultWaitInterval); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: wait-turn: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
