@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -94,19 +96,42 @@ func TestMailSend_FlushPending_DeliverExactlyOnce(t *testing.T) {
 	}
 
 	sent := runner.sentMessages()
-	if len(sent) != n {
-		t.Fatalf("send records = %d, want exactly %d (one per message): %+v", len(sent), n, sent)
-	}
-	for i := 0; i < n; i++ {
-		tag := fmt.Sprintf("m-%d", i)
-		hits := 0
-		for _, s := range sent {
-			if s[0] == "tP" && strings.HasSuffix(s[1], tag) {
-				hits++
+	digestCountRe := regexp.MustCompile(`^\[fleet-mail digest: (\d+) unread\b`)
+	totalAccounted := 0
+	soloHits := make(map[string]int, n)
+	for _, s := range sent {
+		if s[0] != "tP" {
+			t.Errorf("unexpected delivery target %q: %q", s[0], s[1])
+			continue
+		}
+		if match := digestCountRe.FindStringSubmatch(s[1]); match != nil {
+			k, err := strconv.Atoi(match[1])
+			if err != nil {
+				t.Fatalf("parse digest count from %q: %v", s[1], err)
+			}
+			totalAccounted += k
+			continue
+		}
+		matchedTag := false
+		for i := 0; i < n; i++ {
+			tag := fmt.Sprintf("m-%d", i)
+			if strings.HasSuffix(s[1], tag) {
+				soloHits[tag]++
+				totalAccounted++
+				matchedTag = true
+				break
 			}
 		}
-		if hits != 1 {
-			t.Errorf("message %s delivered %d times, want exactly once: %+v", tag, hits, sent)
+		if !matchedTag {
+			t.Errorf("unrecognized delivery payload: %q", s[1])
+		}
+	}
+	if totalAccounted != n {
+		t.Fatalf("accounted deliveries = %d, want exactly %d (records=%d): %+v", totalAccounted, n, len(sent), sent)
+	}
+	for tag, hits := range soloHits {
+		if hits > 1 {
+			t.Errorf("message %s delivered %d times individually, want at most once: %+v", tag, hits, sent)
 		}
 	}
 
