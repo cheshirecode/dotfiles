@@ -35,7 +35,7 @@ All design decisions—including the earlier bash `herdr-fleet`/`herdr-agent` wo
 
 ```text
 packages/fleet/
-├── docs/adr/          # Architecture Decision Records (0001-0028)
+├── docs/adr/          # Architecture Decision Records (0001-0029)
 ├── templates/         # Canonical herdr-core lane templates (fleet-*.md)
 ├── cmd/fleet/         # CLI entrypoint
 ├── internal/
@@ -52,6 +52,7 @@ packages/fleet/
 │   ├── merge/         # Optimistic batch merge queue for worktrees
 │   ├── quota/         # Quota tracking and backoff helpers
 │   ├── router/        # Deterministic harness/model routing and catalog cache
+│   ├── serve/         # Event-driven read-only live fleet dashboard
 │   ├── station/       # Mail daemon, cutover, and process probes
 │   ├── sweep/         # Bounded storage sweep and cleanup
 │   ├── telemetry/     # Per-harness context/idle probe (opencode footer, agy unknown)
