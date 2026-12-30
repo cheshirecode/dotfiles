@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cheshirecode/fleet/internal/mail"
 )
@@ -388,7 +390,7 @@ func staleCandidate(path, stem string, contents map[string]string, notePaths []s
 		if other == path {
 			continue
 		}
-		if strings.Contains(contents[other], stem) || strings.Contains(contents[other], filepath.Base(path)) {
+		if containsToken(contents[other], stem) || containsToken(contents[other], filepath.Base(path)) {
 			refs++
 		}
 	}
@@ -396,6 +398,44 @@ func staleCandidate(path, stem string, contents map[string]string, notePaths []s
 		return false, ageDays, refs
 	}
 	return true, ageDays, 0
+}
+
+func isTokenChar(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+// containsToken reports whether token appears in text bounded on both sides by
+// non-token characters (or string edges), preventing short stems like "go" from
+// matching inside "going", "cargo", "go-worker", or "my_go".
+func containsToken(text, token string) bool {
+	if token == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(text[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+
+		leftOK := true
+		if start > 0 {
+			r, _ := utf8.DecodeLastRuneInString(text[:start])
+			leftOK = !isTokenChar(r)
+		}
+		rightOK := true
+		if end < len(text) {
+			r, _ := utf8.DecodeRuneInString(text[end:])
+			rightOK = !isTokenChar(r)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(text[start:])
+		offset = start + size
+	}
 }
 
 type noteSection struct {
