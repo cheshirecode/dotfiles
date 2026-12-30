@@ -214,22 +214,44 @@ func DeriveLifecycle(labels map[string]string, dieWithParent bool) string {
 	return "independent"
 }
 
+// SchemaVersion is the current wire and state schema version for station HTTP
+// JSON payloads and persisted state files (ADR-0027 §5).
+const SchemaVersion = 1
+
+// CheckSchemaVersion validates a decoded wire/state schema_version.
+// Version 0 (omitted by an older peer during rollover) is tolerated; any
+// non-zero version != SchemaVersion is rejected explicitly.
+func CheckSchemaVersion(v int) error {
+	if v == 0 || v == SchemaVersion {
+		return nil
+	}
+	return fmt.Errorf("station: unsupported schema_version %d (want %d)", v, SchemaVersion)
+}
+
 // BuildID identifies the running station binary build (ADR-0027).
 // Overridden via main.go / ldflags in release builds.
 var BuildID = "dev"
 
 // HealthResponse is returned by GET /health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	PID     int    `json:"pid"`
-	Socket  string `json:"socket"`
-	Peers   int    `json:"peers"`
-	BuildID string `json:"build_id"`
+	SchemaVersion int    `json:"schema_version"`
+	OK            bool   `json:"ok"`
+	PID           int    `json:"pid"`
+	Socket        string `json:"socket"`
+	Peers         int    `json:"peers"`
+	BuildID       string `json:"build_id"`
 }
 
 // PeersResponse is returned by GET /peers.
 type PeersResponse struct {
-	Peers []Peer `json:"peers"`
+	SchemaVersion int    `json:"schema_version"`
+	Peers         []Peer `json:"peers"`
+}
+
+// BudgetsResponse is returned by GET /budgets.
+type BudgetsResponse struct {
+	SchemaVersion int              `json:"schema_version"`
+	Budgets       []BudgetSnapshot `json:"budgets"`
 }
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
@@ -266,6 +288,7 @@ type ReadyRequest struct {
 
 // ReadyResponse is returned by POST /respawn/ready.
 type ReadyResponse struct {
+	SchemaVersion  int    `json:"schema_version"`
 	OK             bool   `json:"ok"`
 	Key            string `json:"key"`
 	ReadyFlag      bool   `json:"ready_flag"`
@@ -285,10 +308,11 @@ type BusyRequest struct {
 
 // BusyResponse is returned by POST /respawn/busy.
 type BusyResponse struct {
-	OK         bool       `json:"ok"`
-	Key        string     `json:"key"`
-	BusyUntil  *time.Time `json:"busy_until,omitempty"`
-	BusyReason string     `json:"busy_reason,omitempty"`
+	SchemaVersion int        `json:"schema_version"`
+	OK            bool       `json:"ok"`
+	Key           string     `json:"key"`
+	BusyUntil     *time.Time `json:"busy_until,omitempty"`
+	BusyReason    string     `json:"busy_reason,omitempty"`
 }
 
 // ReadyCloseRequest is the JSON body accepted by POST /respawn/ready-close (ADR-0024).
@@ -300,9 +324,10 @@ type ReadyCloseRequest struct {
 
 // ReadyCloseResponse is returned by POST /respawn/ready-close.
 type ReadyCloseResponse struct {
-	OK           bool   `json:"ok"`
-	Key          string `json:"key"`
-	ReadyToClose bool   `json:"ready_to_close"`
+	SchemaVersion int    `json:"schema_version"`
+	OK            bool   `json:"ok"`
+	Key           string `json:"key"`
+	ReadyToClose  bool   `json:"ready_to_close"`
 }
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
@@ -319,6 +344,7 @@ type SendMailRequest struct {
 
 // SendMailResponse is returned by POST /mail/send.
 type SendMailResponse struct {
+	SchemaVersion int          `json:"schema_version"`
 	Message       mail.Message `json:"message"`
 	Delivered     bool         `json:"delivered"`
 	TargetAddress string       `json:"target_address,omitempty"`
@@ -326,8 +352,17 @@ type SendMailResponse struct {
 
 // InboxResponse is returned by GET /mail/inbox.
 type InboxResponse struct {
-	Lineage  string         `json:"lineage"`
-	Messages []mail.Message `json:"messages"`
+	SchemaVersion int            `json:"schema_version"`
+	Lineage       string         `json:"lineage"`
+	Messages      []mail.Message `json:"messages"`
+}
+
+// AckResponse is returned by POST /mail/ack.
+type AckResponse struct {
+	SchemaVersion int    `json:"schema_version"`
+	OK            bool   `json:"ok"`
+	Lineage       string `json:"lineage"`
+	ID            string `json:"id"`
 }
 
 // AckRequest is the JSON body accepted by POST /mail/ack.
@@ -1118,6 +1153,11 @@ func (s *Server) respawnStatePath() string {
 	return filepath.Join(s.stateDir, "respawn", "state.json")
 }
 
+type respawnStateEnvelope struct {
+	SchemaVersion *int                    `json:"schema_version"`
+	States        map[string]RespawnState `json:"states"`
+}
+
 func (s *Server) loadRespawnStatesLocked() {
 	p := s.respawnStatePath()
 	if p == "" {
@@ -1125,6 +1165,25 @@ func (s *Server) loadRespawnStatesLocked() {
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
+		return
+	}
+	var env respawnStateEnvelope
+	if err := json.Unmarshal(data, &env); err == nil && env.SchemaVersion != nil {
+		if *env.SchemaVersion != SchemaVersion {
+			_, _ = fmt.Fprintf(os.Stderr, "station: respawn state %s unsupported schema_version %d (want %d)\n", p, *env.SchemaVersion, SchemaVersion)
+			return
+		}
+		if env.States != nil {
+			s.respawnStates = env.States
+		}
+		return
+	}
+	// A version-less or wrong-version envelope — a JSON object carrying a
+	// top-level "states" key but no matching schema_version — must be rejected
+	// explicitly (ADR-0027 §5) rather than silently falling through to the
+	// legacy bare-map shape, where "states" would be misparsed as a lineage id.
+	if env.States != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "station: respawn state %s missing schema_version (want %d)\n", p, SchemaVersion)
 		return
 	}
 	var loaded map[string]RespawnState
@@ -1144,7 +1203,11 @@ func (s *Server) saveRespawnStatesLocked() error {
 		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
 		return err
 	}
-	payload, err := json.MarshalIndent(s.respawnStates, "", "  ")
+	ver := SchemaVersion
+	payload, err := json.MarshalIndent(respawnStateEnvelope{
+		SchemaVersion: &ver,
+		States:        s.respawnStates,
+	}, "", "  ")
 	if err != nil {
 		err = fmt.Errorf("station: marshal respawn state %s: %w", p, err)
 		_, _ = fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -2502,11 +2565,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, HealthResponse{
-		OK:      true,
-		PID:     os.Getpid(),
-		Socket:  s.socketPath,
-		Peers:   peerCount,
-		BuildID: BuildID,
+		SchemaVersion: SchemaVersion,
+		OK:            true,
+		PID:           os.Getpid(),
+		Socket:        s.socketPath,
+		Peers:         peerCount,
+		BuildID:       BuildID,
 	})
 }
 
@@ -2529,7 +2593,7 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 		Lifecycle: q.Get("lifecycle"),
 		Query:     q.Get("query"),
 	})
-	writeJSON(w, http.StatusOK, PeersResponse{Peers: filtered})
+	writeJSON(w, http.StatusOK, PeersResponse{SchemaVersion: SchemaVersion, Peers: filtered})
 }
 
 func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request) {
@@ -2542,7 +2606,10 @@ func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, snaps)
+	writeJSON(w, http.StatusOK, BudgetsResponse{
+		SchemaVersion: SchemaVersion,
+		Budgets:       snaps,
+	})
 }
 
 func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
@@ -2600,6 +2667,7 @@ func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, ReadyResponse{
+		SchemaVersion:  SchemaVersion,
 		OK:             true,
 		Key:            key,
 		ReadyFlag:      true,
@@ -2633,9 +2701,10 @@ func (s *Server) handleRespawnReadyClose(w http.ResponseWriter, r *http.Request)
 	s.budgetMu.Unlock()
 
 	writeJSON(w, http.StatusOK, ReadyCloseResponse{
-		OK:           true,
-		Key:          key,
-		ReadyToClose: true,
+		SchemaVersion: SchemaVersion,
+		OK:            true,
+		Key:           key,
+		ReadyToClose:  true,
 	})
 }
 
@@ -2664,7 +2733,7 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.budgetMu.Unlock()
-		writeJSON(w, http.StatusOK, BusyResponse{OK: true, Key: key})
+		writeJSON(w, http.StatusOK, BusyResponse{SchemaVersion: SchemaVersion, OK: true, Key: key})
 		return
 	}
 
@@ -2699,10 +2768,11 @@ func (s *Server) handleRespawnBusy(w http.ResponseWriter, r *http.Request) {
 	s.budgetMu.Unlock()
 
 	writeJSON(w, http.StatusOK, BusyResponse{
-		OK:         true,
-		Key:        key,
-		BusyUntil:  &until,
-		BusyReason: reason,
+		SchemaVersion: SchemaVersion,
+		OK:            true,
+		Key:           key,
+		BusyUntil:     &until,
+		BusyReason:    reason,
 	})
 }
 
@@ -2805,6 +2875,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, SendMailResponse{
+		SchemaVersion: SchemaVersion,
 		Message:       msg,
 		Delivered:     delivered,
 		TargetAddress: targetAddr,
@@ -2825,8 +2896,9 @@ func (s *Server) handleMailInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, InboxResponse{
-		Lineage:  lineageID,
-		Messages: msgs,
+		SchemaVersion: SchemaVersion,
+		Lineage:       lineageID,
+		Messages:      msgs,
 	})
 }
 
@@ -2850,7 +2922,12 @@ func (s *Server) handleMailAck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lineage": lineageID, "id": id})
+	writeJSON(w, http.StatusOK, AckResponse{
+		SchemaVersion: SchemaVersion,
+		OK:            true,
+		Lineage:       lineageID,
+		ID:            id,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -2897,6 +2974,9 @@ func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	if err := c.doJSON(ctx, http.MethodGet, "/health", nil, &resp); err != nil {
 		return HealthResponse{}, err
 	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return HealthResponse{}, err
+	}
 	return resp, nil
 }
 
@@ -2926,6 +3006,9 @@ func (c *Client) Peers(ctx context.Context, opts PeersOptions) ([]Peer, error) {
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, err
 	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return nil, err
+	}
 	if resp.Peers == nil {
 		return []Peer{}, nil
 	}
@@ -2934,20 +3017,41 @@ func (c *Client) Peers(ctx context.Context, opts PeersOptions) ([]Peer, error) {
 
 // Budgets queries GET /budgets.
 func (c *Client) Budgets(ctx context.Context) ([]BudgetSnapshot, error) {
-	var snaps []BudgetSnapshot
-	if err := c.doJSON(ctx, http.MethodGet, "/budgets", nil, &snaps); err != nil {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/budgets", nil, &raw); err != nil {
 		return nil, err
 	}
-	if snaps == nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var snaps []BudgetSnapshot
+		if err := json.Unmarshal(trimmed, &snaps); err != nil {
+			return nil, fmt.Errorf("station client: decode legacy budgets: %w", err)
+		}
+		if snaps == nil {
+			return []BudgetSnapshot{}, nil
+		}
+		return snaps, nil
+	}
+	var resp BudgetsResponse
+	if err := json.Unmarshal(trimmed, &resp); err != nil {
+		return nil, fmt.Errorf("station client: decode budgets: %w", err)
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return nil, err
+	}
+	if resp.Budgets == nil {
 		return []BudgetSnapshot{}, nil
 	}
-	return snaps, nil
+	return resp.Budgets, nil
 }
 
 // ReadyToCycle posts to POST /respawn/ready.
 func (c *Client) ReadyToCycle(ctx context.Context, req ReadyRequest) (ReadyResponse, error) {
 	var resp ReadyResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/respawn/ready", req, &resp); err != nil {
+		return ReadyResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
 		return ReadyResponse{}, err
 	}
 	return resp, nil
@@ -2959,6 +3063,9 @@ func (c *Client) SetBusy(ctx context.Context, req BusyRequest) (BusyResponse, er
 	if err := c.doJSON(ctx, http.MethodPost, "/respawn/busy", req, &resp); err != nil {
 		return BusyResponse{}, err
 	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return BusyResponse{}, err
+	}
 	return resp, nil
 }
 
@@ -2968,6 +3075,9 @@ func (c *Client) ReadyToClose(ctx context.Context, req ReadyCloseRequest) (Ready
 	if err := c.doJSON(ctx, http.MethodPost, "/respawn/ready-close", req, &resp); err != nil {
 		return ReadyCloseResponse{}, err
 	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return ReadyCloseResponse{}, err
+	}
 	return resp, nil
 }
 
@@ -2975,6 +3085,9 @@ func (c *Client) ReadyToClose(ctx context.Context, req ReadyCloseRequest) (Ready
 func (c *Client) SendMail(ctx context.Context, req SendMailRequest) (SendMailResponse, error) {
 	var resp SendMailResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/mail/send", req, &resp); err != nil {
+		return SendMailResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
 		return SendMailResponse{}, err
 	}
 	return resp, nil
@@ -2989,6 +3102,9 @@ func (c *Client) Inbox(ctx context.Context, lineageID string, unreadOnly bool) (
 	}
 	var resp InboxResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/mail/inbox?"+q.Encode(), nil, &resp); err != nil {
+		return InboxResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
 		return InboxResponse{}, err
 	}
 	if resp.Messages == nil {

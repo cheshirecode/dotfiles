@@ -1,6 +1,7 @@
 package station
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,6 +146,11 @@ func ClearStop(stateDir, lineageID, reason string) error {
 	return writeStopsLocked(stateDir, kept)
 }
 
+type stopsFileEnvelope struct {
+	SchemaVersion *int         `json:"schema_version"`
+	Stops         []StopRecord `json:"stops"`
+}
+
 func readStopsLocked(stateDir string) ([]StopRecord, error) {
 	data, err := os.ReadFile(StopsPath(stateDir))
 	if err != nil {
@@ -153,11 +159,26 @@ func readStopsLocked(stateDir string) ([]StopRecord, error) {
 		}
 		return nil, fmt.Errorf("station: read stops: %w", err)
 	}
-	var all []StopRecord
-	if err := json.Unmarshal(data, &all); err != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var all []StopRecord
+		if err := json.Unmarshal(trimmed, &all); err != nil {
+			return nil, fmt.Errorf("station: parse stops: %w", err)
+		}
+		return all, nil
+	}
+	var env stopsFileEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
 		return nil, fmt.Errorf("station: parse stops: %w", err)
 	}
-	return all, nil
+	if env.SchemaVersion == nil || *env.SchemaVersion != SchemaVersion {
+		got := 0
+		if env.SchemaVersion != nil {
+			got = *env.SchemaVersion
+		}
+		return nil, fmt.Errorf("station: stops unsupported schema_version %d (want %d)", got, SchemaVersion)
+	}
+	return env.Stops, nil
 }
 
 func writeStopsLocked(stateDir string, all []StopRecord) error {
@@ -165,7 +186,11 @@ func writeStopsLocked(stateDir string, all []StopRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("station: create stops dir: %w", err)
 	}
-	payload, err := json.MarshalIndent(all, "", "  ")
+	ver := SchemaVersion
+	payload, err := json.MarshalIndent(stopsFileEnvelope{
+		SchemaVersion: &ver,
+		Stops:         all,
+	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("station: marshal stops: %w", err)
 	}

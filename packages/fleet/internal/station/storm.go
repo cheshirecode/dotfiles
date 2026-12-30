@@ -309,6 +309,11 @@ func (g *StormGuard) loadLocked() error {
 	return nil
 }
 
+type stormFileEnvelope struct {
+	SchemaVersion *int                    `json:"schema_version"`
+	States        map[string]*stormRecord `json:"states"`
+}
+
 func readStormState(path string) (map[string]*stormRecord, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -316,6 +321,20 @@ func readStormState(path string) (map[string]*stormRecord, error) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("station: read storm state: %w", err)
+	}
+	var env stormFileEnvelope
+	if err := json.Unmarshal(data, &env); err == nil && env.SchemaVersion != nil {
+		if *env.SchemaVersion != SchemaVersion {
+			return nil, fmt.Errorf("station: storm state unsupported schema_version %d (want %d)", *env.SchemaVersion, SchemaVersion)
+		}
+		return env.States, nil
+	}
+	// A version-less or wrong-version envelope — a JSON object carrying a
+	// top-level "states" key but no matching schema_version — must be rejected
+	// explicitly (ADR-0027 §5) rather than silently falling through to the
+	// legacy bare-map shape, where "states" would be misparsed as a lineage id.
+	if env.States != nil {
+		return nil, fmt.Errorf("station: storm state missing schema_version (want %d)", SchemaVersion)
 	}
 	var loaded map[string]*stormRecord
 	if err := json.Unmarshal(data, &loaded); err != nil {
@@ -331,7 +350,11 @@ func (g *StormGuard) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(g.path), 0o755); err != nil {
 		return fmt.Errorf("station: create storm dir: %w", err)
 	}
-	payload, err := json.MarshalIndent(g.states, "", "  ")
+	ver := SchemaVersion
+	payload, err := json.MarshalIndent(stormFileEnvelope{
+		SchemaVersion: &ver,
+		States:        g.states,
+	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("station: marshal storm state: %w", err)
 	}

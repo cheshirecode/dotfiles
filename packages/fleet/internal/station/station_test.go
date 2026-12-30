@@ -1215,14 +1215,21 @@ func TestCheckBudgets_RecordsLastErrorOnCycleFailure(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /budgets status=%d body=%s", rec.Code, rec.Body.String())
 		}
-		var rows []struct {
-			Address     string `json:"address"`
-			BackoffStep int    `json:"backoff_step"`
-			LastError   string `json:"last_error"`
+		var env struct {
+			SchemaVersion int `json:"schema_version"`
+			Budgets       []struct {
+				Address     string `json:"address"`
+				BackoffStep int    `json:"backoff_step"`
+				LastError   string `json:"last_error"`
+			} `json:"budgets"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 			t.Fatalf("unmarshal /budgets: %v body=%s", err, rec.Body.String())
 		}
+		if env.SchemaVersion != SchemaVersion {
+			t.Fatalf("GET /budgets schema_version=%d, want %d", env.SchemaVersion, SchemaVersion)
+		}
+		rows := env.Budgets
 		if len(rows) != 1 {
 			t.Fatalf("GET /budgets len=%d, want 1", len(rows))
 		}
@@ -1977,11 +1984,17 @@ func TestRespawnState_CloseFieldsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read state.json: %v", err)
 	}
-	var doc map[string]map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	var env struct {
+		SchemaVersion int                       `json:"schema_version"`
+		States        map[string]map[string]any `json:"states"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
 		t.Fatalf("unmarshal state.json: %v", err)
 	}
-	entry := doc["lin-x"]
+	if env.SchemaVersion != SchemaVersion {
+		t.Fatalf("state.json schema_version=%d, want %d", env.SchemaVersion, SchemaVersion)
+	}
+	entry := env.States["lin-x"]
 	if entry == nil {
 		t.Fatalf("state.json missing lin-x entry: %s", raw)
 	}

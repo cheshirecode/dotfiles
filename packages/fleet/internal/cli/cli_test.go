@@ -1572,11 +1572,17 @@ func TestReadyToCloseCLI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read respawn state: %v", err)
 		}
-		var doc map[string]station.RespawnState
-		if err := json.Unmarshal(raw, &doc); err != nil {
+		var env struct {
+			SchemaVersion int                             `json:"schema_version"`
+			States        map[string]station.RespawnState `json:"states"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
 			t.Fatalf("unmarshal respawn state: %v", err)
 		}
-		return doc
+		if env.SchemaVersion != station.SchemaVersion {
+			t.Fatalf("respawn state schema_version=%d, want %d", env.SchemaVersion, station.SchemaVersion)
+		}
+		return env.States
 	}
 
 	// Station unreachable -> exit 1.

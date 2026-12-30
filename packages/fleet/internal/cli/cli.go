@@ -649,6 +649,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if quotaBroken {
 		rc = 1
 	}
+	stationSummary, stationBroken := doctorStationBuildID(ctx, deps, deps.Stdout)
+	if stationBroken {
+		rc = 1
+	}
 
 	if rc == 0 {
 		ver := status.Version
@@ -659,9 +663,51 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary, routerLocalSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary, routerLocalSummary, stationSummary)
 	}
 	return rc
+}
+
+// doctorStationBuildID compares the CLI binary's BuildID against the running
+// station daemon's GET /health build_id (ADR-0027 §3). It separates four
+// states:
+//   - ok:       station is running and build_id matches CLI BuildID
+//   - mismatch: station is running with a different build_id (fails doctor,
+//               names `fleet station reload`)
+//   - absent:   station is stopped (missing socket or unavailable/stale socket)
+//   - unknown:  station omits build_id (older daemon) or returns a health error
+//               (fails doctor; omitted build_id names `fleet station reload`)
+func doctorStationBuildID(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
+	cliBuildID := strings.TrimSpace(BuildID)
+	if cliBuildID == "" {
+		cliBuildID = "dev"
+	}
+	sockPath := station.SocketPath(deps.Getenv)
+	if _, err := os.Stat(sockPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "; station: absent", false
+		}
+		_, _ = fmt.Fprintf(out, "station: unknown (stat %s: %v)\n", sockPath, err)
+		return "; station: unknown", true
+	}
+	h, err := station.NewClient(sockPath).Health(ctx)
+	if err != nil {
+		if errors.Is(err, station.ErrUnavailable) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+			return "; station: absent (stale socket)", false
+		}
+		_, _ = fmt.Fprintf(out, "station: unknown (%v)\n", err)
+		return "; station: unknown", true
+	}
+	stationBuildID := strings.TrimSpace(h.BuildID)
+	if stationBuildID == "" {
+		_, _ = fmt.Fprintf(out, "station: unknown (build_id omitted by running station; cli=%s; run fleet station reload)\n", cliBuildID)
+		return "; station: unknown", true
+	}
+	if stationBuildID != cliBuildID {
+		_, _ = fmt.Fprintf(out, "station: mismatch (cli build_id=%s, station build_id=%s; run fleet station reload)\n", cliBuildID, stationBuildID)
+		return "; station: mismatch", true
+	}
+	return fmt.Sprintf("; station: ok (build_id %s)", stationBuildID), false
 }
 
 // routerStandardLanes are the ADR-0025 §2 lanes the router tier table must
@@ -4341,14 +4387,23 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		alreadyStopped := stationStopDaemon(ctx, "stop", sockPath, pidPath, deps)
 		if alreadyStopped {
 			if jsonOut {
-				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true, "already_stopped": true})
+				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
+					"schema_version":  station.SchemaVersion,
+					"ok":              true,
+					"stopped":         true,
+					"already_stopped": true,
+				})
 			} else {
 				_, _ = fmt.Fprintln(deps.Stdout, "station: already stopped")
 			}
 			return 0
 		}
 		if jsonOut {
-			_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "stopped": true})
+			_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
+				"schema_version": station.SchemaVersion,
+				"ok":             true,
+				"stopped":        true,
+			})
 		} else {
 			_, _ = fmt.Fprintln(deps.Stdout, "station stopped")
 		}
@@ -4379,9 +4434,10 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		if err != nil {
 			if jsonOut {
 				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
-					"ok":     false,
-					"socket": sockPath,
-					"error":  err.Error(),
+					"schema_version": station.SchemaVersion,
+					"ok":             false,
+					"socket":         sockPath,
+					"error":          err.Error(),
 				})
 			} else {
 				_, _ = fmt.Fprintf(deps.Stdout, "station: stopped (%s)\n", sockPath)
@@ -4579,8 +4635,9 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			return 1
 		}
 		resp = station.SendMailResponse{
-			Message:   msg,
-			Delivered: false,
+			SchemaVersion: station.SchemaVersion,
+			Message:       msg,
+			Delivered:     false,
 		}
 	}
 
@@ -4658,8 +4715,9 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			return 1
 		}
 		resp = station.InboxResponse{
-			Lineage:  lineageID,
-			Messages: msgs,
+			SchemaVersion: station.SchemaVersion,
+			Lineage:       lineageID,
+			Messages:      msgs,
 		}
 	}
 
@@ -4883,7 +4941,12 @@ func cmdMailAck(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if jsonOut {
-		_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{"ok": true, "lineage": lineageID, "id": id})
+		_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
+			"schema_version": station.SchemaVersion,
+			"ok":             true,
+			"lineage":        lineageID,
+			"id":             id,
+		})
 	} else {
 		_, _ = fmt.Fprintf(deps.Stdout, "acked id=%s lineage=%s\n", id, lineageID)
 	}
