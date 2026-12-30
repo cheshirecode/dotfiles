@@ -134,3 +134,16 @@ targeted mutation that keeps the interface.
   a second read of `fleet get` returned not_found, which is the absent state,
   not a new failure. Single incident — kept as a rule note, not a class:
   before acting on peer-error mail, confirm the terminal still exists.
+- **final tree vs reachability (blob incident, 2026-12-30)**: commit `678fce7`
+  committed the 13.7 MB built binary `packages/fleet/fleet` (blob
+  `3442cdab157c40fd486103f9c00ddc826c5a7743`) and commit `977ba25` deleted it,
+  so when the merge-queue drain worker verified `main`'s final tree
+  (`git ls-files` clean, `git ls-tree main` empty) every check passed while
+  the blob stayed reachable from intermediate commits — and the push published
+  it to the public repo. Shape: the check measured something adjacent to what
+  was meant (the tip tree rather than the object graph pushed). Guard: check
+  the push target's reachability before pushing, e.g.
+  `git rev-list --objects 3386c14..main | grep 3442cdab` (on the pre-rewrite
+  `main` this returned
+  `3442cdab157c40fd486103f9c00ddc826c5a7743 packages/fleet/fleet`; on the
+  rewritten `main` it returns nothing).
