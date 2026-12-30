@@ -35,18 +35,28 @@ All design decisions—including the earlier bash `herdr-fleet`/`herdr-agent` wo
 
 ```text
 packages/fleet/
-├── docs/adr/          # Architecture Decision Records (0001-0007)
+├── docs/adr/          # Architecture Decision Records (0001-0027)
 ├── templates/         # Canonical herdr-core lane templates (fleet-*.md)
 ├── cmd/fleet/         # CLI entrypoint
 ├── internal/
 │   ├── agent/         # Harness/model resolution, adapters, direnv guard
+│   ├── board/         # Internal fleet kanban board
+│   ├── bridge/        # Bridge-note storage and size cap
 │   ├── brief/         # Structured brief parser (Goal/Done when/Report to/Limits)
 │   ├── cli/           # Subcommand routing, formatting, exit codes
 │   ├── config/        # XDG paths and CRLF-safe KEY=VALUE config parser
 │   ├── hc/            # Typed wrapper over `hc` JSON API
+│   ├── hooks/         # Session hook guards and installer
+│   ├── lineage/       # Lineage hierarchy and generation cap tracking
+│   ├── mail/          # Station mail envelopes and triage helpers
+│   ├── merge/         # Optimistic batch merge queue for worktrees
+│   ├── quota/         # Quota tracking and backoff helpers
+│   ├── router/        # Deterministic harness/model routing and catalog cache
+│   ├── station/       # Mail daemon, cutover, and process probes
+│   ├── sweep/         # Bounded storage sweep and cleanup
 │   ├── telemetry/     # Per-harness context/idle probe (opencode footer, agy unknown)
 │   └── worktree/      # Git worktree isolation
-└── go.mod             # Zero external dependencies (stdlib-only Phase 1)
+└── go.mod             # Zero external dependencies (stdlib-only)
 ```
 
 ## Configuration & State

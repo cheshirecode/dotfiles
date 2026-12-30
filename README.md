@@ -55,6 +55,10 @@ In this repo:
 
 - `skills/` — agent skills (loop-engineering, worklog, evidence-gate, council,
   ship-hygiene, …), each with tests wired into `tests/run.sh all`.
+- `packages/fleet` — model- and harness-agnostic Go CLI (`fleet`) for managing
+  persistent agent sessions through `herdr-core` (`hc`). See
+  [packages/fleet/README.md](packages/fleet/README.md) and its
+  [ADR index](packages/fleet/docs/adr/README.md).
 - `packages/loop-run` — the loop-engineering FSM as a pip package. The skill
   is canonical; the package is a generated render
   (`packages/loop-run/tools/sync-from-skill.py --check` fails CI on drift).
