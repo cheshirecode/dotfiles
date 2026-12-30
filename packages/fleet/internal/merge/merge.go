@@ -22,6 +22,7 @@ import (
 // Queue item statuses.
 const (
 	StatusQueued     = "queued"
+	StatusMerging    = "merging"
 	StatusMerged     = "merged"
 	StatusConflicted = "conflicted"
 	StatusFailed     = "failed"
@@ -42,6 +43,7 @@ type Item struct {
 	Branch   string   `json:"branch"`
 	Worktree string   `json:"worktree,omitempty"`
 	Base     string   `json:"base"`
+	TipSHA   string   `json:"tip_sha,omitempty"`
 	CardID   string   `json:"card_id,omitempty"`
 	Files    []string `json:"files,omitempty"`
 	AddedAt  string   `json:"added_at"`
@@ -460,11 +462,13 @@ func EnqueueWithCard(ctx context.Context, repoDir, stateDir, target, base, cardI
 		branch = b
 	}
 
-	if _, stderr, code, err := runGit(ctx, repoDir, "rev-parse", "--verify", branch+"^{commit}"); err != nil {
+	tipOut, stderr, code, err := runGit(ctx, repoDir, "rev-parse", "--verify", branch+"^{commit}")
+	if err != nil {
 		return Item{}, err
 	} else if code != 0 {
 		return Item{}, fmt.Errorf("merge: branch/ref %q not found: %s", branch, strings.TrimSpace(stderr))
 	}
+	tipSHA := strings.TrimSpace(tipOut)
 
 	files, err := changedFiles(ctx, repoDir, base, branch)
 	if err != nil {
@@ -488,6 +492,7 @@ func EnqueueWithCard(ctx context.Context, repoDir, stateDir, target, base, cardI
 			Branch:   branch,
 			Worktree: wtPath,
 			Base:     base,
+			TipSHA:   tipSHA,
 			CardID:   strings.TrimSpace(cardID),
 			Files:    files,
 			AddedAt:  now.Format(time.RFC3339),
@@ -722,9 +727,32 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			}
 		}
 
+		// Transition selected clean items to StatusMerging before Stage 3-5 execution.
+		cleanIDs := make(map[string]bool, len(clean))
+		for _, it := range clean {
+			cleanIDs[it.ID] = true
+		}
+		for i := range items {
+			if cleanIDs[items[i].ID] {
+				items[i].Status = StatusMerging
+			}
+		}
+		if err := writeItems(jsonPath, items); err != nil {
+			return err
+		}
+		revertMerging := func() {
+			for i := range items {
+				if cleanIDs[items[i].ID] {
+					items[i].Status = StatusQueued
+				}
+			}
+			_ = writeItems(jsonPath, items)
+		}
+
 		// Stage 3 & Stage 5: single-pass O(1) batch verification with bisect isolation on failure.
 		landed, integrationSHA, err := verifyAndBisect(ctx, opts.RepoDir, baseSHA, clean, opts.CheckCmd, &res.GateRuns, isolatedByID, &res.Isolated)
 		if err != nil {
+			revertMerging()
 			return err
 		}
 
@@ -734,20 +762,26 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			if isCheckedOut {
 				cleanWT, err := isWorktreeClean(ctx, coWorktree)
 				if err != nil {
+					revertMerging()
 					return err
 				}
 				if !cleanWT {
+					revertMerging()
 					return fmt.Errorf("merge: %w (%s in %s)", ErrDirtyBase, base, coWorktree)
 				}
 				if _, stderr, code, err := runGit(ctx, coWorktree, "merge", "--ff-only", integrationSHA); err != nil {
+					revertMerging()
 					return err
 				} else if code != 0 {
+					revertMerging()
 					return fmt.Errorf("merge: git merge --ff-only %s failed: %s", integrationSHA, strings.TrimSpace(stderr))
 				}
 			} else {
 				if _, stderr, code, err := runGit(ctx, opts.RepoDir, "update-ref", "refs/heads/"+base, integrationSHA, baseSHA); err != nil {
+					revertMerging()
 					return err
 				} else if code != 0 {
+					revertMerging()
 					return fmt.Errorf("merge: git update-ref refs/heads/%s failed: %s", base, strings.TrimSpace(stderr))
 				}
 			}

@@ -700,3 +700,81 @@ func TestRun_MergeConflictIsolatedWithConflictFilesAndEscalation(t *testing.T) {
 		t.Fatalf("expected suggested_prompt naming conflicting file, got %v", esc["suggested_prompt"])
 	}
 }
+
+func TestEnqueue_TipSHA(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "feat-tip", "tip.txt", "tip\n")
+	wantSHA := gitMust(t, repo, "rev-parse", "feat-tip")
+
+	item, err := Enqueue(ctx, repo, stateDir, "feat-tip", "main")
+	if err != nil {
+		t.Fatalf("Enqueue error: %v", err)
+	}
+	if item.TipSHA != wantSHA {
+		t.Fatalf("item.TipSHA=%q, want %q", item.TipSHA, wantSHA)
+	}
+
+	items, err := List(stateDir, repo)
+	if err != nil {
+		t.Fatalf("List error: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 queued item, got %d", len(items))
+	}
+	if items[0].TipSHA != wantSHA {
+		t.Fatalf("persisted items[0].TipSHA=%q, want %q", items[0].TipSHA, wantSHA)
+	}
+}
+
+func TestRun_TransitionsCleanItemsToMerging(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "feat-merging", "merging.txt", "ok\n")
+	if _, err := Enqueue(ctx, repo, stateDir, "feat-merging", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonPath, _, err := queuePaths(ctx, stateDir, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotPath := filepath.Join(t.TempDir(), "queue-during-gate.json")
+	checkCmd := `cp "` + jsonPath + `" "` + snapshotPath + `"`
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: checkCmd,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(res.Merged) != 1 || res.Merged[0] != "feat-merging" {
+		t.Fatalf("unexpected RunResult: %+v", res)
+	}
+
+	data, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	var during []Item
+	if err := json.Unmarshal(data, &during); err != nil {
+		t.Fatalf("parse snapshot: %v", err)
+	}
+	if len(during) != 1 || during[0].Status != StatusMerging {
+		t.Fatalf("expected item status %q during gate, got %+v", StatusMerging, during)
+	}
+
+	after, err := List(stateDir, repo)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("expected empty queue after merge, got %+v err=%v", after, err)
+	}
+}
