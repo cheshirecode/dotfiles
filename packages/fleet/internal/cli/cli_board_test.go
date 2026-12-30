@@ -290,6 +290,71 @@ func TestCmdBoard_RuntimeErrorExit1(t *testing.T) {
 	}
 }
 
+func TestCmdBoard_Compact(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+	// Default 30d window on an empty board returns 0 removed and schema_version.
+	deps, stdout, stderr := testDeps(newMockHC(), env, nil)
+	rc := Run(context.Background(), []string{"board", "compact", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("compact default rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+	}
+	var resp boardCompactJSON
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
+		t.Fatalf("decode compact json: %v (raw=%q)", err, stdout.String())
+	}
+	if resp.SchemaVersion != board.SchemaVersion || resp.KeepDone != "30d" || resp.Removed != 0 {
+		t.Fatalf("unexpected default compact resp: %+v", resp)
+	}
+
+	// Invalid and negative durations exit 2.
+	for _, args := range [][]string{
+		{"board", "compact", "--keep-done", "nope"},
+		{"board", "compact", "--keep-done", "-1h"},
+		{"board", "compact", "--keep-done", "-5d"},
+		{"board", "compact", "--keep-done"},
+		{"board", "compact", "--bogus"},
+	} {
+		deps, _, stderr := testDeps(newMockHC(), env, nil)
+		if rc := Run(context.Background(), args, deps); rc != 2 {
+			t.Fatalf("%v rc=%d, want 2 (stderr=%q)", args, rc, stderr.String())
+		}
+	}
+
+	// Text output with explicit Go duration succeeds with rc 0.
+	deps, stdout, stderr = testDeps(newMockHC(), env, nil)
+	rc = Run(context.Background(), []string{"board", "compact", "--keep-done", "720h"}, deps)
+	if rc != 0 || !strings.Contains(stdout.String(), "compacted 0 event(s)") {
+		t.Fatalf("compact text rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+
+	// Seed a card, move it to done, and compact with 0s to verify removal count.
+	deps, _, stderr = testDeps(newMockHC(), env, nil)
+	if rc := Run(context.Background(), []string{
+		"board", "add", "--id", "b-0001", "--title", "Done card", "--swimlane", board.SwimlaneBoardPlanning, "--impact", "3",
+	}, deps); rc != 0 {
+		t.Fatalf("seed add rc=%d stderr=%q", rc, stderr.String())
+	}
+	deps, _, stderr = testDeps(newMockHC(), env, nil)
+	if rc := Run(context.Background(), []string{"board", "move", "b-0001", board.ColumnDone}, deps); rc != 0 {
+		t.Fatalf("seed move rc=%d stderr=%q", rc, stderr.String())
+	}
+	deps, stdout, stderr = testDeps(newMockHC(), env, nil)
+	rc = Run(context.Background(), []string{"board", "compact", "--keep-done", "0s", "--json"}, deps)
+	if rc != 0 {
+		t.Fatalf("compact 0s rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+	}
+	resp = boardCompactJSON{}
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
+		t.Fatalf("decode compact 0s json: %v (raw=%q)", err, stdout.String())
+	}
+	if resp.SchemaVersion != board.SchemaVersion || resp.KeepDone != "0s" || resp.Removed != 2 {
+		t.Fatalf("unexpected compact 0s resp: %+v", resp)
+	}
+}
+
 func TestCmdBoard_HelpAndTextOutputs(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

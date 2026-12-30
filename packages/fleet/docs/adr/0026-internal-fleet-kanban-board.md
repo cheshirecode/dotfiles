@@ -1,6 +1,6 @@
 # 0026: Internal fleet kanban board
 
-Status: Proposed.
+Status: Accepted.
 
 ## Context
 

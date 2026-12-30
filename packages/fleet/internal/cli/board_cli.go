@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/cheshirecode/fleet/internal/board"
 	"github.com/cheshirecode/fleet/internal/config"
@@ -29,6 +30,12 @@ type boardNextJSON struct {
 	SchemaVersion int         `json:"schema_version"`
 	Found         bool        `json:"found"`
 	Card          *board.Card `json:"card,omitempty"`
+}
+
+type boardCompactJSON struct {
+	SchemaVersion int    `json:"schema_version"`
+	KeepDone      string `json:"keep_done"`
+	Removed       int    `json:"removed"`
 }
 
 type boardSeedHintJSON struct {
@@ -59,10 +66,12 @@ func cmdBoard(_ context.Context, args []string, deps Deps) int {
 		return cmdBoardList(rest, deps)
 	case "next":
 		return cmdBoardNext(rest, deps)
+	case "compact":
+		return cmdBoardCompact(rest, deps)
 	case "seed-hint":
 		return cmdBoardSeedHint(rest, deps)
 	default:
-		_, _ = fmt.Fprintf(deps.Stderr, "board: unknown subcommand %q (expected add, move, update, ls, next, seed-hint)\n", sub)
+		_, _ = fmt.Fprintf(deps.Stderr, "board: unknown subcommand %q (expected add, move, update, ls, next, compact, seed-hint)\n", sub)
 		return 2
 	}
 }
@@ -76,6 +85,7 @@ Subcommands:
   update      Update one or more card fields (<id> or --id)
   ls          List cards ordered by priority, impact, age, id
   next        Show highest-priority unblocked card in column ready
+  compact     Compact board.jsonl by dropping old done card events
   seed-hint   Show manual seeding guidance (never auto-seeds)
 
 Common flags:
@@ -91,6 +101,7 @@ Common flags:
   --depends ID        Dependency card ID (repeatable or comma-separated)
   --blocker TEXT      Blocker note (repeatable or comma-separated)
   --clear-blocker     Clear blockers on move/update
+  --keep-done DUR     Retention window for compact (default 30d / 720h)
   --json              Emit strict JSON with schema_version on stdout
 `)
 }
@@ -683,6 +694,87 @@ func cmdBoardNext(args []string, deps Deps) int {
 	_, _ = fmt.Fprintf(deps.Stdout, "%s\t%s\t%s\t%s\t%d\t%s\n",
 		card.ID, card.Swimlane, card.Column, card.Priority, card.Impact, card.Title)
 	return 0
+}
+
+func cmdBoardCompact(args []string, deps Deps) int {
+	keepDone := board.DefaultKeepDone
+	keepDoneRaw := "30d"
+	var jsonOut bool
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			printBoardUsage(deps.Stdout)
+			return 0
+		case "--json":
+			jsonOut = true
+		case "--keep-done":
+			val, next, err := takeFlagValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "board compact: %v\n", err)
+				return 2
+			}
+			d, err := parseKeepDone(val)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "board compact: invalid --keep-done %q: %v\n", val, err)
+				return 2
+			}
+			keepDone = d
+			keepDoneRaw = strings.TrimSpace(val)
+			i = next
+		default:
+			_, _ = fmt.Fprintf(deps.Stderr, "board compact: unknown argument %q\n", arg)
+			return 2
+		}
+	}
+
+	b, err := board.Open(config.StateDir(deps.Getenv))
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "board compact: %v\n", err)
+		return boardErrExitCode(err)
+	}
+	removed, err := b.Compact(keepDone)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "board compact: %v\n", err)
+		return boardErrExitCode(err)
+	}
+
+	if jsonOut {
+		return writeBoardJSON(deps, boardCompactJSON{
+			SchemaVersion: board.SchemaVersion,
+			KeepDone:      keepDoneRaw,
+			Removed:       removed,
+		})
+	}
+	_, _ = fmt.Fprintf(deps.Stdout, "compacted %d event(s) (keep-done=%s)\n", removed, keepDoneRaw)
+	return 0
+}
+
+func parseKeepDone(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("duration must not be empty")
+	}
+	if strings.HasSuffix(s, "d") {
+		daysStr := strings.TrimSuffix(s, "d")
+		days, err := strconv.Atoi(daysStr)
+		if err != nil {
+			return 0, fmt.Errorf("invalid day duration")
+		}
+		if days < 0 {
+			return 0, fmt.Errorf("must be non-negative")
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("must be non-negative")
+	}
+	return d, nil
 }
 
 func cmdBoardSeedHint(args []string, deps Deps) int {

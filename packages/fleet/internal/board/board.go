@@ -30,6 +30,10 @@ const (
 
 	// SnapshotFilename is the atomic materialized snapshot name inside stateDir.
 	SnapshotFilename = "board.json"
+
+	// DefaultKeepDone is the default retention window for done card events
+	// aligned with ADR-0019 (30 days / 720h).
+	DefaultKeepDone = 30 * 24 * time.Hour
 )
 
 // Swimlane constants defined by ADR-0026.
@@ -752,6 +756,135 @@ func (b *Board) appendEventLocked(ev Event) error {
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("board: close event log: %w", err)
+	}
+	return nil
+}
+
+// Compact rewrites board.jsonl under an exclusive flock to drop events for
+// cards whose current column is done and whose updated_at is older than
+// keepDone relative to now. Deterministic event ordering is preserved,
+// board.jsonl is replaced atomically via temp file + sync + rename, and the
+// materialized snapshot (board.json) is left intact.
+func (b *Board) Compact(keepDone time.Duration) (int, error) {
+	if keepDone < 0 {
+		return 0, &ValidationError{
+			Field:   "keep_done",
+			Value:   keepDone.String(),
+			Message: "must be non-negative",
+		}
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	var removed int
+	err := b.withLock(syscall.LOCK_EX, func() error {
+		var cerr error
+		removed, cerr = b.compactLocked(keepDone)
+		return cerr
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+func (b *Board) compactLocked(keepDone time.Duration) (int, error) {
+	snap, err := b.loadOrRebuildLocked()
+	if err != nil {
+		return 0, err
+	}
+
+	cutoff := b.now().UTC().Add(-keepDone)
+	dropCards := make(map[string]struct{})
+	for id, card := range snap.Cards {
+		if card.Column == ColumnDone && card.UpdatedAt.Before(cutoff) {
+			dropCards[id] = struct{}{}
+		}
+	}
+
+	f, err := os.Open(b.logPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("board: open event log: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	kept := make([]string, 0)
+	removed := 0
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		raw := scanner.Text()
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			return 0, fmt.Errorf("board: parse event log line %d: %w", lineNo, err)
+		}
+		if ev.SchemaVersion != SchemaVersion {
+			return 0, fmt.Errorf("board: event log line %d schema_version=%d, want %d", lineNo, ev.SchemaVersion, SchemaVersion)
+		}
+		if _, drop := dropCards[ev.CardID]; drop {
+			removed++
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return 0, fmt.Errorf("board: scan event log: %w", err)
+	}
+
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := b.writeLogLocked(kept); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+func (b *Board) writeLogLocked(lines []string) error {
+	if err := os.MkdirAll(b.stateDir, 0o755); err != nil {
+		return fmt.Errorf("board: create state dir: %w", err)
+	}
+	var sb strings.Builder
+	for _, line := range lines {
+		sb.WriteString(line)
+		sb.WriteByte('\n')
+	}
+	tmp, err := os.CreateTemp(b.stateDir, "board.jsonl.*.tmp")
+	if err != nil {
+		return fmt.Errorf("board: temp event log: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(sb.String()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("board: write event log: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("board: sync event log: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("board: close event log: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("board: chmod event log: %w", err)
+	}
+	if err := os.Rename(tmpPath, b.logPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("board: rename event log: %w", err)
 	}
 	return nil
 }

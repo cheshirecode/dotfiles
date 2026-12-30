@@ -567,6 +567,184 @@ func TestConcurrentStress(t *testing.T) {
 	}
 }
 
+func TestCompactRetentionAndRebuild(t *testing.T) {
+	b, dir := mustOpen(t)
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clock := now.Add(-45 * 24 * time.Hour)
+	b.now = func() time.Time { return clock }
+
+	// Old backlog card (must remain in log and snapshot).
+	cBacklog, err := b.Add(Card{
+		ID:       "b-0001",
+		Title:    "Old backlog",
+		Swimlane: SwimlaneBoardPlanning,
+		Column:   ColumnBacklog,
+		Priority: PriorityP2,
+		Impact:   2,
+	})
+	if err != nil {
+		t.Fatalf("Add backlog: %v", err)
+	}
+
+	// Old ready card (must remain in log and snapshot).
+	cReady, err := b.Add(Card{
+		ID:       "b-0002",
+		Title:    "Old ready",
+		Swimlane: SwimlaneStationCore,
+		Column:   ColumnReady,
+		Priority: PriorityP0,
+		Impact:   5,
+	})
+	if err != nil {
+		t.Fatalf("Add ready: %v", err)
+	}
+
+	// Old done card: add + move to done 45d ago (events must be removed).
+	cOldDone, err := b.Add(Card{
+		ID:       "b-0003",
+		Title:    "Old done",
+		Swimlane: SwimlaneUpdatesDX,
+		Column:   ColumnReady,
+		Priority: PriorityP1,
+		Impact:   3,
+	})
+	if err != nil {
+		t.Fatalf("Add old done: %v", err)
+	}
+	if _, err := b.Move(cOldDone.ID, ColumnDone); err != nil {
+		t.Fatalf("Move old done: %v", err)
+	}
+
+	// Recent done card: added 45d ago, moved to done 5d ago (all events kept).
+	cRecentDone, err := b.Add(Card{
+		ID:       "b-0004",
+		Title:    "Recent done",
+		Swimlane: SwimlaneDashboard,
+		Column:   ColumnReady,
+		Priority: PriorityP1,
+		Impact:   4,
+	})
+	if err != nil {
+		t.Fatalf("Add recent done: %v", err)
+	}
+	clock = now.Add(-5 * 24 * time.Hour)
+	if _, err := b.Move(cRecentDone.ID, ColumnDone); err != nil {
+		t.Fatalf("Move recent done: %v", err)
+	}
+
+	// Advance clock to "now".
+	clock = now
+
+	// Negative duration must fail validation.
+	if _, err := b.Compact(-time.Hour); !isValidationField(err, "keep_done") {
+		t.Fatalf("Compact negative duration: expected ValidationError(keep_done), got %v", err)
+	}
+
+	// Snapshot non-done (and recent done) cards before compaction via log rebuild.
+	beforeRebuild, err := b.rebuildFromLogLocked()
+	if err != nil {
+		t.Fatalf("rebuildFromLogLocked before compact: %v", err)
+	}
+
+	// Run compaction with 30d retention window.
+	removed, err := b.Compact(DefaultKeepDone)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("Compact removed=%d, want 2 (add+move for %s)", removed, cOldDone.ID)
+	}
+
+	// (a) Check board.jsonl contents: old done removed, backlog/ready/recent done kept in order.
+	rawLog, err := os.ReadFile(filepath.Join(dir, LogFilename))
+	if err != nil {
+		t.Fatalf("read compacted log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 remaining events in log, got %d:\n%s", len(lines), string(rawLog))
+	}
+	wantLog := []struct {
+		cardID string
+		op     string
+	}{
+		{cBacklog.ID, opAdd},
+		{cReady.ID, opAdd},
+		{cRecentDone.ID, opAdd},
+		{cRecentDone.ID, opMove},
+	}
+	for i, line := range lines {
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("unmarshal event %d: %v", i, err)
+		}
+		if ev.CardID != wantLog[i].cardID || ev.Op != wantLog[i].op {
+			t.Fatalf("event %d = (%s,%s), want (%s,%s)", i, ev.CardID, ev.Op, wantLog[i].cardID, wantLog[i].op)
+		}
+	}
+
+	// Latest snapshot (board.json) must remain intact with all 4 cards including old done.
+	snapCards, err := b.List(Filter{})
+	if err != nil {
+		t.Fatalf("List from snapshot after compact: %v", err)
+	}
+	if len(snapCards) != 4 {
+		t.Fatalf("expected snapshot to retain 4 cards, got %d", len(snapCards))
+	}
+
+	// Second compact is a no-op.
+	removed2, err := b.Compact(DefaultKeepDone)
+	if err != nil {
+		t.Fatalf("second Compact: %v", err)
+	}
+	if removed2 != 0 {
+		t.Fatalf("second Compact removed=%d, want 0", removed2)
+	}
+
+	// (b) & (c) Corrupt snapshot after compact; rebuild must still work and match
+	// pre-compact state for all non-done cards (and recent done).
+	snapPath := filepath.Join(dir, SnapshotFilename)
+	if err := os.WriteFile(snapPath, []byte("{corrupt-snapshot"), 0o600); err != nil {
+		t.Fatalf("corrupt snapshot: %v", err)
+	}
+	rebuiltCards, err := b.List(Filter{})
+	if err != nil {
+		t.Fatalf("List rebuild after corrupt snapshot post-compact: %v", err)
+	}
+	if len(rebuiltCards) != 3 {
+		t.Fatalf("expected 3 rebuilt cards after compact, got %d: %+v", len(rebuiltCards), rebuiltCards)
+	}
+	gotByID := make(map[string]Card, len(rebuiltCards))
+	for _, c := range rebuiltCards {
+		gotByID[c.ID] = c
+	}
+	if _, exists := gotByID[cOldDone.ID]; exists {
+		t.Fatalf("old done card %s should not exist after log rebuild", cOldDone.ID)
+	}
+	for _, id := range []string{cBacklog.ID, cReady.ID, cRecentDone.ID} {
+		want := beforeRebuild.Cards[id]
+		got, ok := gotByID[id]
+		if !ok {
+			t.Fatalf("card %s missing after post-compact rebuild", id)
+		}
+		if got.ID != want.ID || got.Title != want.Title || got.Swimlane != want.Swimlane ||
+			got.Column != want.Column || got.Priority != want.Priority || got.Impact != want.Impact ||
+			!got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+			t.Fatalf("card %s mismatch after compact rebuild:\ngot:  %+v\nwant: %+v", id, got, want)
+		}
+	}
+
+	// Corrupt log line during Compact must fail without clobbering existing log.
+	logPath := filepath.Join(dir, LogFilename)
+	corruptLog := string(rawLog) + "{not-json\n"
+	if err := os.WriteFile(logPath, []byte(corruptLog), 0o600); err != nil {
+		t.Fatalf("write corrupt log: %v", err)
+	}
+	if _, err := b.Compact(DefaultKeepDone); err == nil {
+		t.Fatal("expected error when compacting corrupt event log")
+	}
+}
+
 func isValidationField(err error, wantField string) bool {
 	var verr *ValidationError
 	return errors.As(err, &verr) && verr.Field == wantField
