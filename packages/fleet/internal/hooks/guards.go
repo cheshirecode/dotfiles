@@ -183,6 +183,44 @@ func evaluateShellSecrets(command string) string {
 	return ""
 }
 
+// evaluateEditSecrets is wired into evaluateEdit: it scans all string values
+// in the edit payload (recursively across maps/slices) with CheckSecrets so
+// secret literals cannot bypass the guard on allowed scratch paths.
+func evaluateEditSecrets(args map[string]any) string {
+	var b strings.Builder
+	collectArgStrings(args, &b)
+	if b.Len() == 0 {
+		return ""
+	}
+	if findings := CheckSecrets(b.String()); len(findings) > 0 {
+		return secretsDenyReason(findings)
+	}
+	return ""
+}
+
+func collectArgStrings(v any, buf *strings.Builder) {
+	switch x := v.(type) {
+	case string:
+		if x != "" {
+			buf.WriteString(x)
+			buf.WriteByte('\n')
+		}
+	case []any:
+		for _, el := range x {
+			collectArgStrings(el, buf)
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			collectArgStrings(x[k], buf)
+		}
+	}
+}
+
 // ---- Deterministic redaction for copied notes (ADR-0017 item 4) ----
 
 // Redaction placeholders carry at most the credential-shaped variable NAME,

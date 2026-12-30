@@ -168,3 +168,40 @@ func TestInstall_WarnsWhenManagedHookTimeoutChanged(t *testing.T) {
 		t.Fatalf("pending install still carries the old timeout: %s", raw)
 	}
 }
+
+func TestInstall_MatchersCoverReadAndWebTools(t *testing.T) {
+	t.Parallel()
+
+	wantByHarness := map[string][]string{
+		"agy":    {"read_file", "view_file", "grep", "glob", "search", "search_web", "read_url_content"},
+		"claude": {"Read", "Grep", "Glob", "WebSearch", "WebFetch"},
+		"gemini": {"read_file", "grep", "glob", "search", "web_search", "web_fetch"},
+	}
+	for _, spec := range jsonSpecs {
+		wants, ok := wantByHarness[spec.harness]
+		if !ok {
+			continue
+		}
+		parts := map[string]bool{}
+		for _, tok := range strings.Split(spec.matcher, "|") {
+			parts[tok] = true
+		}
+		for _, w := range wants {
+			if !parts[w] {
+				t.Errorf("%s matcher %q missing guarded tool %q", spec.harness, spec.matcher, w)
+			}
+			// Every listed tool must also be classified as read or web in hooks.go.
+			kind := classifyTool(w)
+			if kind != kindRead && kind != kindWeb {
+				t.Errorf("%s matcher tool %q classified as %v, want kindRead or kindWeb", spec.harness, w, kind)
+			}
+		}
+	}
+
+	for _, w := range []string{"read", "grep", "glob", "webfetch", "websearch"} {
+		if !strings.Contains(opencodePlugin, `"`+w+`"`) {
+			t.Errorf("opencode GUARDED_TOOLS missing %q", w)
+		}
+	}
+}
+

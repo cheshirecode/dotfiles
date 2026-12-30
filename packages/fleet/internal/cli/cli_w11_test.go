@@ -181,6 +181,72 @@ func TestCmdReport_FileFlag(t *testing.T) {
 			t.Fatalf("missing --file rc=%d, want 2 (stderr=%q)", rc, stderr.String())
 		}
 	})
+
+	t.Run("enforces 300-rune cap on --file", func(t *testing.T) {
+		t.Parallel()
+		// 301 runes -> exit 2 asking for pointer file path.
+		over := strings.Repeat("é", 301)
+		overFile := filepath.Join(t.TempDir(), "over.txt")
+		if err := os.WriteFile(overFile, []byte(over+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mock := newMockHC()
+		mock.getByID["t7"] = `{"address":"t7","name":"fl0-coder-1","parent":"t1","labels":{}}`
+		deps, _, stderr := testDeps(mock, map[string]string{"HC_TERMINAL_ID": "t7"}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "--file", overFile}, deps); rc != 2 {
+			t.Fatalf("over-cap --file rc=%d, want 2 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "300") || !strings.Contains(stderr.String(), "path") {
+			t.Fatalf("stderr %q should mention 300-char cap and pointer path", stderr.String())
+		}
+		if mock.findCall("send") != nil {
+			t.Fatalf("over-cap --file must not call hc send")
+		}
+
+		// Exactly 300 runes -> exit 0.
+		exact := strings.Repeat("é", 300)
+		exactFile := filepath.Join(t.TempDir(), "exact.txt")
+		if err := os.WriteFile(exactFile, []byte(exact+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mock2 := newMockHC()
+		mock2.getByID["t7"] = `{"address":"t7","name":"fl0-coder-1","parent":"t1","labels":{}}`
+		deps2, _, stderr2 := testDeps(mock2, map[string]string{"HC_TERMINAL_ID": "t7"}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"report", "--file", exactFile}, deps2); rc != 0 {
+			t.Fatalf("exact-300 --file rc=%d, want 0 (stderr=%q)", rc, stderr2.String())
+		}
+	})
+}
+
+func TestCmdBridgeWrite_CheckSecretsRefuses(t *testing.T) {
+	t.Setenv("FLEET_TEST_BRIDGE_SECRET", "bridge-secret-value-54321")
+	stateBase := t.TempDir()
+	mock := newMockHC()
+	deps, stdout, stderr := testDeps(mock, map[string]string{
+		"XDG_STATE_HOME": stateBase,
+	}, map[string]bool{"hc": true})
+	deps.ExecCmd = func(_ context.Context, _ string, _ ...string) ([]byte, []byte, int, error) {
+		return nil, nil, 128, nil
+	}
+
+	rc := Run(context.Background(), []string{"bridge", "write", "--lineage", "lin-sec", "note with bridge-secret-value-54321"}, deps)
+	if rc != 3 {
+		t.Fatalf("bridge write with secret literal rc=%d, want 3 (stdout=%q stderr=%q)", rc, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stderr.String(), "bridge-secret-value-54321") {
+		t.Fatalf("stderr must not echo secret literal: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "possible secret exposure") {
+		t.Fatalf("stderr should explain secret refusal, got %q", stderr.String())
+	}
+
+	// Clean write still succeeds.
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run(context.Background(), []string{"bridge", "write", "--lineage", "lin-clean", "ordinary handoff note"}, deps)
+	if rc != 0 {
+		t.Fatalf("bridge write clean rc=%d, want 0 (stdout=%q stderr=%q)", rc, stdout.String(), stderr.String())
+	}
 }
 
 func TestCmdStationReload(t *testing.T) {

@@ -247,3 +247,43 @@ func TestEvaluateShell_BlocksSecretLiteral(t *testing.T) {
 		t.Fatalf("reason must not echo the secret literal: %q", d.Reason)
 	}
 }
+
+func TestEvaluateEdit_BlocksSecretLiteral(t *testing.T) {
+	t.Setenv("FLEET_TEST_EDIT_SECRET", "edit-secret-value-987654")
+	env := PolicyEnv{Getenv: func(k string) string {
+		if k == EnvLane {
+			return LaneOrchestrator
+		}
+		return ""
+	}}
+
+	// Allowed scratch path must still deny when the payload carries a secret literal.
+	d := Evaluate(context.Background(), Input{
+		Tool: "write_file",
+		Args: map[string]any{
+			"file_path": "/tmp/scratch/note.md",
+			"content":   "token: edit-secret-value-987654",
+		},
+	}, env)
+	if d.Decision != DecisionDeny {
+		t.Fatalf("Evaluate(write_file /tmp with secret literal) = %+v, want deny", d)
+	}
+	if !strings.Contains(d.Reason, "possible secret exposure") {
+		t.Fatalf("reason should explain secret exposure, got %q", d.Reason)
+	}
+	if strings.Contains(d.Reason, "edit-secret-value-987654") {
+		t.Fatalf("reason must not echo the secret literal: %q", d.Reason)
+	}
+
+	// Clean edit to /tmp remains allowed.
+	clean := Evaluate(context.Background(), Input{
+		Tool: "write_file",
+		Args: map[string]any{
+			"file_path": "/tmp/scratch/note.md",
+			"content":   "ordinary scratch notes",
+		},
+	}, env)
+	if clean.Decision != DecisionAllow {
+		t.Fatalf("Evaluate(write_file /tmp clean) = %+v, want allow", clean)
+	}
+}

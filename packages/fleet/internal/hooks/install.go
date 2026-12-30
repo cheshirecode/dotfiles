@@ -59,21 +59,21 @@ var jsonSpecs = []jsonSpec{
 		// event configuration (agy-customizations/docs/hooks.md):
 		// {"fleet-orchestrator-guard": {"PreToolUse": [...]}}.
 		topKeys: []string{"fleet-orchestrator-guard", "PreToolUse"},
-		matcher: "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+		matcher: "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|read_file|view_file|grep|glob|search|search_web|read_url_content",
 		command: "fleet hook pre-tool --harness agy",
 	},
 	{
 		harness: "claude",
 		relPath: filepath.Join(".claude", "settings.json"),
 		topKeys: []string{"hooks", "PreToolUse"},
-		matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash",
+		matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob|WebSearch|WebFetch",
 		command: "fleet hook pre-tool --harness claude",
 	},
 	{
 		harness: "gemini",
 		relPath: filepath.Join(".gemini", "settings.json"),
 		topKeys: []string{"hooks", "BeforeTool"},
-		matcher: "write_file|replace|run_shell_command",
+		matcher: "write_file|replace|run_shell_command|read_file|grep|glob|search|web_search|web_fetch",
 		command: "fleet hook pre-tool --harness gemini",
 	},
 }
@@ -523,7 +523,7 @@ const opencodePlugin = `// fleet-orchestrator-guard: blocks direct hands-on tool
 // ` + "`fleet hook pre-tool --harness opencode`" + `. Installed by ` + "`fleet setup`" + `.
 import { execFileSync } from "node:child_process";
 
-const GUARDED_TOOLS = new Set(["write", "edit", "patch", "multiedit", "bash"]);
+const GUARDED_TOOLS = new Set(["write", "edit", "patch", "multiedit", "bash", "read", "grep", "glob", "webfetch", "websearch"]);
 
 export default {
 	id: "fleet-orchestrator-guard",

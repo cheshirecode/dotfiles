@@ -182,6 +182,12 @@ func classifyTool(tool string) toolKind {
 // Edit policy.
 
 func evaluateEdit(args map[string]any) Decision {
+	if reason := evaluateEditSecrets(args); reason != "" {
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: " + reason + ". " + delegationHint(),
+		}
+	}
 	path := argPath(args)
 	if path == "" {
 		return Decision{

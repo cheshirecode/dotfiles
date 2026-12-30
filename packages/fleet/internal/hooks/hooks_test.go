@@ -877,7 +877,7 @@ func TestInstall_AgyHookNameNesting(t *testing.T) {
 	if !ok {
 		t.Fatalf("entry not an object: %s", raw)
 	}
-	if entry["matcher"] != "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command" {
+	if entry["matcher"] != "write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|read_file|view_file|grep|glob|search|search_web|read_url_content" {
 		t.Fatalf("matcher = %v", entry["matcher"])
 	}
 	hook := entry["hooks"].([]any)[0].(map[string]any)

@@ -3710,6 +3710,10 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: message from --file is empty")
 			return 2
 		}
+		if n := utf8.RuneCountInString(msgBody); n > 300 {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message from --file exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
+			return 2
+		}
 	} else {
 		msgBody = strings.Join(pos, " ")
 		if len(pos) >= 2 {
@@ -5765,6 +5769,10 @@ func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
 		body = string(raw)
 	default:
 		body = strings.Join(pos, " ")
+	}
+	if findings := hooks.CheckSecrets(body); len(findings) > 0 {
+		printSecretRefusal(deps.Stderr, "bridge write", findings)
+		return 3
 	}
 
 	head := ""
