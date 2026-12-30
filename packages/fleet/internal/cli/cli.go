@@ -5920,51 +5920,7 @@ func cmdMergeEnqueue(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageMergeEnqueue)
 	}
-	base := merge.DefaultBase
-	jsonOut := false
-	pos := []string{}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--base":
-			v, next, err := needValue(args, i, arg)
-			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
-				return 2
-			}
-			base, i = v, next
-		case strings.HasPrefix(arg, "--base="):
-			base = strings.TrimPrefix(arg, "--base=")
-		case arg == "--json":
-			jsonOut = true
-		case strings.HasPrefix(arg, "-"):
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: unknown option %s\n", arg)
-			return 2
-		default:
-			pos = append(pos, arg)
-		}
-	}
-	if len(pos) != 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: merge enqueue: expected <branch-or-worktree>")
-		return 2
-	}
-	repoDir, err := deps.Getwd()
-	if err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: getwd: %v\n", err)
-		return 1
-	}
-	item, err := merge.Enqueue(ctx, repoDir, config.StateDir(deps.Getenv), pos[0], base)
-	if err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
-		return 1
-	}
-	if jsonOut {
-		enc := json.NewEncoder(deps.Stdout)
-		_ = enc.Encode(item)
-		return 0
-	}
-	_, _ = fmt.Fprintf(deps.Stdout, "enqueued %s branch=%s base=%s files=%d\n", item.ID, item.Branch, item.Base, len(item.Files))
-	return 0
+	return runMergeEnqueueWithAutoland(ctx, args, deps)
 }
 
 func cmdMergeList(args []string, deps Deps) int {
