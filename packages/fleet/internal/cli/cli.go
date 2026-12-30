@@ -613,6 +613,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if routerBroken {
 		rc = 1
 	}
+	routerLocalSummary, routerLocalBroken := doctorRouterLocal(deps, deps.Stdout)
+	if routerLocalBroken {
+		rc = 1
+	}
 
 	// ADR-0016: respawn storm stops and startup-size holds surfaced from
 	// durable state. Absent (no evidence) never reads as ok.
@@ -655,7 +659,7 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary, routerLocalSummary)
 	}
 	return rc
 }
@@ -3734,7 +3738,7 @@ func cmdAgentExec(ctx context.Context, args []string, deps Deps) int {
 }
 
 // routeUsage is the --help text for `fleet route` (ADR-0025 §2/§4).
-const routeUsage = `usage: fleet route --lane LANE [--task TEXT | --task-file PATH] [--harness CMD] [--model ID] [--json]
+const routeUsage = `usage: fleet route --lane LANE [--task TEXT | --task-file PATH] [--harness CMD] [--model ID] [--refresh-catalog] [--bust-cache] [--json]
 
 Resolve the harness, model tier, backend, and reason for a lane and optional
 task text with strictly ZERO LLM calls (ADR-0025): this is the same
@@ -3766,6 +3770,8 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 	lane, task, taskFile, harness, model := "", "", "", "", ""
 	jsonOut := false
 	sawTask := false
+	refreshCatalog := false
+	bustCache := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "-h" || arg == "--help" {
@@ -3813,6 +3819,11 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 			model, i = v, next
 		case strings.HasPrefix(arg, "--model="):
 			model = strings.TrimPrefix(arg, "--model=")
+		case arg == "--refresh-catalog":
+			refreshCatalog = true
+		case arg == "--bust-cache":
+			refreshCatalog = true
+			bustCache = true
 		case arg == "--json":
 			jsonOut = true
 		default:
@@ -3859,6 +3870,21 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 		return routeFail(deps, jsonOut, "unknown", 1, err.Error())
 	}
 
+	var catalogPath string
+	var catalogHit bool
+	var catalogModels int
+	var catalogSource string
+	if refreshCatalog {
+		cat, path, hit, cErr := refreshRouteCatalog(ctx, res.Harness, bustCache, deps)
+		if cErr != nil {
+			return routeFail(deps, jsonOut, "unknown", 1, fmt.Sprintf("refresh catalog: %v", cErr))
+		}
+		catalogPath = path
+		catalogHit = hit
+		catalogModels = len(cat.Models)
+		catalogSource = cat.Source
+	}
+
 	if jsonOut {
 		payload, jErr := json.Marshal(res)
 		if jErr != nil {
@@ -3871,6 +3897,9 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 		res.Lane, res.Harness, res.Model, res.Source, res.Backend, res.Fallback, res.Reason)
 	if res.FallbackReason != "" {
 		_, _ = fmt.Fprintf(deps.Stdout, "fallback_reason: %s\n", res.FallbackReason)
+	}
+	if refreshCatalog {
+		_, _ = fmt.Fprintf(deps.Stdout, "catalog: %s (hit=%t, models=%d, source=%s)\n", catalogPath, catalogHit, catalogModels, catalogSource)
 	}
 	return 0
 }
