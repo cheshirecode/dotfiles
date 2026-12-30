@@ -33,11 +33,18 @@ type Message struct {
 	Acked     bool   `json:"acked"`
 
 	// ADR-0017 extensions. All optional; older messages leave them unset.
-	Kind    string   `json:"kind,omitempty"`
-	Options []string `json:"options,omitempty"`
-	ReplyTo string   `json:"reply_to,omitempty"`
-	By      string   `json:"by,omitempty"`
-	BodyRef string   `json:"body_ref,omitempty"`
+	Kind      string     `json:"kind,omitempty"`
+	Options   []string   `json:"options,omitempty"`
+	ReplyTo   string     `json:"reply_to,omitempty"`
+	By        string     `json:"by,omitempty"`
+	BodyRef   string     `json:"body_ref,omitempty"`
+	DeliverAt *time.Time `json:"deliver_at,omitempty"`
+}
+
+// IsDue reports whether msg is eligible for delivery at now.
+// Messages without DeliverAt are immediately due.
+func IsDue(m Message, now time.Time) bool {
+	return m.DeliverAt == nil || !now.Before(*m.DeliverAt)
 }
 
 // Path returns the JSONL mailbox path for lineageID under stateDir.
