@@ -1,8 +1,10 @@
 package merge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,5 +224,148 @@ func TestCommitWorktree_OnlyExcludedResidueReturnsSkipped(t *testing.T) {
 	afterSHA := gitMust(t, wt, "rev-parse", "HEAD")
 	if afterSHA != beforeSHA {
 		t.Fatalf("expected HEAD unchanged (%s), got %s", beforeSHA, afterSHA)
+	}
+}
+
+func TestCommitAndEnqueue_ExcludesBuiltFleetBinary(t *testing.T) {
+	withGitAuthorEnv(t)
+	repo := initTestRepo(t)
+	queueDir := t.TempDir()
+	wt := addWorkerWorktree(t, repo, "fleet/binary-guard")
+	ctx := context.Background()
+
+	// A worker that builds without -o leaves the binary at the default
+	// repo-relative path. It must never be staged or committed.
+	binPath := filepath.Join(wt, "packages", "fleet", "fleet")
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("fake elf binary\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "feature.txt"), []byte("real change\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := CommitAndEnqueue(ctx, queueDir, wt, "main", "", CommitOptions{})
+	if err != nil {
+		t.Fatalf("CommitAndEnqueue failed: %v", err)
+	}
+	if got.Commit.FilesChanged != 1 {
+		t.Fatalf("expected FilesChanged=1 (binary excluded), got %d", got.Commit.FilesChanged)
+	}
+	committedFiles := gitMust(t, wt, "show", "--name-only", "--pretty=format:", got.Commit.CommitSHA)
+	if strings.TrimSpace(committedFiles) != "feature.txt" {
+		t.Fatalf("expected only feature.txt committed, got %q", committedFiles)
+	}
+	if _, statErr := os.Stat(binPath); statErr != nil {
+		t.Fatalf("exclusion must not delete the binary from the worktree: %v", statErr)
+	}
+	staged := gitMust(t, wt, "diff", "--cached", "--name-only")
+	if staged != "" {
+		t.Fatalf("expected clean index after commit, got %q", staged)
+	}
+}
+
+func TestCommitAndEnqueue_RefusesOversizedFile(t *testing.T) {
+	withGitAuthorEnv(t)
+	repo := initTestRepo(t)
+	queueDir := t.TempDir()
+	wt := addWorkerWorktree(t, repo, "fleet/big-file")
+	beforeSHA := gitMust(t, wt, "rev-parse", "HEAD")
+	ctx := context.Background()
+
+	bigPath := filepath.Join(wt, "big.bin")
+	big := bytes.Repeat([]byte{0x41}, 6*1024*1024) // 6 MiB > MaxAutolandFileBytes
+	if err := os.WriteFile(bigPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := CommitAndEnqueue(ctx, queueDir, wt, "main", "feat: add big blob", CommitOptions{})
+	if !errors.Is(err, ErrLargeFile) {
+		t.Fatalf("expected ErrLargeFile, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "big.bin") {
+		t.Fatalf("expected offending path in error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), fmt.Sprint(len(big))) {
+		t.Fatalf("expected offending size in error, got: %v", err)
+	}
+	afterSHA := gitMust(t, wt, "rev-parse", "HEAD")
+	if afterSHA != beforeSHA {
+		t.Fatalf("expected no commit when file too large: before=%s after=%s", beforeSHA, afterSHA)
+	}
+	staged := gitMust(t, wt, "diff", "--cached", "--name-only")
+	if staged != "" {
+		t.Fatalf("expected index unstaged after size refusal, got: %q", staged)
+	}
+	if _, statErr := os.Stat(bigPath); statErr != nil {
+		t.Fatalf("refusal must not delete the file: %v", statErr)
+	}
+	items, listErr := List(queueDir, repo)
+	if listErr != nil {
+		t.Fatalf("List failed: %v", listErr)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected nothing enqueued after size refusal, got %+v", items)
+	}
+}
+
+func TestCommitWorktree_FileSizeBoundary(t *testing.T) {
+	withGitAuthorEnv(t)
+	repo := initTestRepo(t)
+	ctx := context.Background()
+
+	t.Run("exactly MaxAutolandFileBytes commits", func(t *testing.T) {
+		wt := addWorkerWorktree(t, repo, "fleet/boundary-ok")
+		atLimit := bytes.Repeat([]byte{0x42}, MaxAutolandFileBytes)
+		if err := os.WriteFile(filepath.Join(wt, "at-limit.bin"), atLimit, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := CommitWorktree(ctx, wt, "feat: at limit", CommitOptions{})
+		if err != nil {
+			t.Fatalf("expected file at exact limit to commit, got %v", err)
+		}
+		if res.State != AutolandCommitted || res.FilesChanged != 1 {
+			t.Fatalf("expected committed 1 file, got %+v", res)
+		}
+	})
+
+	t.Run("one byte over refuses with ErrLargeFile", func(t *testing.T) {
+		wt := addWorkerWorktree(t, repo, "fleet/boundary-over")
+		over := bytes.Repeat([]byte{0x43}, MaxAutolandFileBytes+1)
+		if err := os.WriteFile(filepath.Join(wt, "over.bin"), over, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := CommitWorktree(ctx, wt, "feat: over limit", CommitOptions{})
+		if !errors.Is(err, ErrLargeFile) {
+			t.Fatalf("expected ErrLargeFile, got %v", err)
+		}
+		staged := gitMust(t, wt, "diff", "--cached", "--name-only")
+		if staged != "" {
+			t.Fatalf("expected index unstaged after size refusal, got: %q", staged)
+		}
+	})
+}
+
+func TestCommitWorktree_SmallSourceFileStillCommits(t *testing.T) {
+	withGitAuthorEnv(t)
+	repo := initTestRepo(t)
+	wt := addWorkerWorktree(t, repo, "fleet/small-src")
+	beforeSHA := gitMust(t, wt, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(wt, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := CommitWorktree(context.Background(), wt, "feat: small source", CommitOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.State != AutolandCommitted || res.FilesChanged != 1 {
+		t.Fatalf("expected committed 1 file, got %+v", res)
+	}
+	afterSHA := gitMust(t, wt, "rev-parse", "HEAD")
+	if afterSHA == beforeSHA {
+		t.Fatalf("expected HEAD to advance, stayed at %s", beforeSHA)
 	}
 }

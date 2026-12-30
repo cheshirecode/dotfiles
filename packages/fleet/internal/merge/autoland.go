@@ -20,7 +20,15 @@ const (
 // DefaultAutolandExcludes lists repo-relative paths excluded from autoland staging.
 var DefaultAutolandExcludes = []string{
 	"packages/fleet/internal/cli/.local/",
+	// A worker that runs `go build ./cmd/fleet` without -o leaves the binary
+	// here; it is 10+ MB and must never reach the merge queue.
+	"packages/fleet/fleet",
 }
+
+// MaxAutolandFileBytes is the largest single regular file autoland will commit
+// (5 MiB). Larger staged files are refused; big build artifacts belong outside
+// the queue even when their path is not excluded.
+const MaxAutolandFileBytes = 5 * 1024 * 1024
 
 // DefaultProtectedBranches lists branch names that autoland refuses to commit onto.
 var DefaultProtectedBranches = []string{
@@ -33,6 +41,7 @@ var (
 	ErrProtectedBranch = errors.New("refusing to autoland on protected branch")
 	ErrDetachedHead    = errors.New("refusing to autoland on detached HEAD")
 	ErrLeakGuardFailed = errors.New("leak-guard check failed")
+	ErrLargeFile       = errors.New("refusing to autoland oversized file")
 )
 
 // CommitOptions configures CommitWorktree and CommitAndEnqueue.
@@ -147,9 +156,58 @@ func parseNonEmptyLines(out string) []string {
 	return lines
 }
 
-// CommitWorktree stages non-excluded changes in worktreePath, runs the staged
-// leak-guard check if present, and commits them onto the worktree's current
-// non-protected branch. If the worktree is clean (after exclusions), it returns
+// findOversizedStagedFile stats each staged regular file in wt and returns the
+// first one exceeding MaxAutolandFileBytes. Staged deletions are skipped (their
+// paths do not exist in the worktree); renames and copies are checked at their
+// destination path.
+func findOversizedStagedFile(ctx context.Context, wt string) (string, int64, error) {
+	out, stderr, code, err := runGit(ctx, wt, "diff", "--cached", "--name-status", "-z")
+	if err != nil {
+		return "", 0, err
+	}
+	if code != 0 {
+		return "", 0, fmt.Errorf("merge: git diff --cached --name-status in %s: %s", wt, strings.TrimSpace(stderr))
+	}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); {
+		status := fields[i]
+		if status == "" {
+			i++
+			continue
+		}
+		if i+1 >= len(fields) {
+			break
+		}
+		path := fields[i+1]
+		i += 2
+		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+			// Rename/copy records carry a second path: the destination.
+			if i < len(fields) {
+				path = fields[i]
+				i++
+			}
+		}
+		if strings.HasPrefix(status, "D") {
+			continue // deletion: nothing on disk to stat
+		}
+		info, statErr := os.Lstat(filepath.Join(wt, path))
+		if statErr != nil {
+			continue // vanished between staging and stat; git commit surfaces it
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if info.Size() > MaxAutolandFileBytes {
+			return path, info.Size(), nil
+		}
+	}
+	return "", 0, nil
+}
+
+// CommitWorktree stages non-excluded changes in worktreePath, refuses staged
+// regular files larger than MaxAutolandFileBytes, runs the staged leak-guard
+// check if present, and commits them onto the worktree's current non-protected
+// branch. If the worktree is clean (after exclusions), it returns
 // State == AutolandSkipped without creating an empty commit.
 func CommitWorktree(ctx context.Context, worktreePath, message string, opts CommitOptions) (CommitResult, error) {
 	wt := strings.TrimSpace(worktreePath)
@@ -201,6 +259,17 @@ func CommitWorktree(ctx context.Context, worktreePath, message string, opts Comm
 			Branch: branch,
 			State:  AutolandSkipped,
 		}, nil
+	}
+
+	if path, size, err := findOversizedStagedFile(ctx, wt); err != nil {
+		return CommitResult{Branch: branch, FilesChanged: len(stagedFiles)}, err
+	} else if path != "" {
+		// Fail closed: unstage so no oversized blob lingers in the index.
+		_, _, _, _ = runGit(ctx, wt, "reset")
+		return CommitResult{
+			Branch:       branch,
+			FilesChanged: len(stagedFiles),
+		}, fmt.Errorf("merge: %w: %s is %d bytes (max %d)", ErrLargeFile, path, size, MaxAutolandFileBytes)
 	}
 
 	if !opts.SkipLeakGuard {
