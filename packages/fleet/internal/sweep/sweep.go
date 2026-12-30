@@ -528,7 +528,7 @@ func auditWorklog(dir string, rep *Report) error {
 	return nil
 }
 
-// auditStore reports entry counts and logical bytes across mail/, bodies/,
+// auditStore reports entry counts and logical bytes across mail/, mail/bodies/,
 // bridge/, lineage/, and track.jsonl under stateDir.
 func auditStore(stateDir string, rep *Report) error {
 	// Per-lineage JSONL mailboxes: one entry per line.
@@ -558,11 +558,13 @@ func auditStore(stateDir string, rep *Report) error {
 		rep.Store = append(rep.Store, e)
 	}
 
-	// bodies/, bridge/, lineage/: one entry per file.
-	for _, area := range []struct{ name, ext string }{
-		{"bodies", ""}, {"bridge", ""}, {"lineage", ".json"},
+	// mail/bodies/, bridge/, lineage/: one entry per file.
+	for _, area := range []struct{ name, rel, ext string }{
+		{"bodies", filepath.Join("mail", "bodies"), ""},
+		{"bridge", "bridge", ""},
+		{"lineage", "lineage", ".json"},
 	} {
-		dir := filepath.Join(stateDir, area.name)
+		dir := filepath.Join(stateDir, area.rel)
 		e := StoreEntry{Name: area.name}
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 			rep.Store = append(rep.Store, e)

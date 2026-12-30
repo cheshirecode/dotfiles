@@ -344,7 +344,7 @@ func TestSweep_StoreAudit(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	mailDir := filepath.Join(stateDir, "mail")
-	bodiesDir := filepath.Join(stateDir, "bodies")
+	bodiesDir := filepath.Join(stateDir, "mail", "bodies")
 	bridgeDir := filepath.Join(stateDir, "bridge")
 	linDir := filepath.Join(stateDir, "lineage")
 	for _, d := range []string{mailDir, bodiesDir, bridgeDir, linDir} {

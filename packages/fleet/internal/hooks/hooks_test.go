@@ -985,7 +985,13 @@ func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
 		{name: "fleet busy allowed", command: "fleet busy --ttl 10m", allow: true},
 		{name: "fleet report allowed", command: "fleet report done", allow: true},
 		{name: "fleet ready-to-cycle allowed", command: "fleet ready-to-cycle --note ok", allow: true},
+		{name: "fleet ready-to-close allowed", command: "fleet ready-to-close --note done", allow: true},
+		{name: "fleet merge enqueue allowed", command: "fleet merge enqueue --commit /tmp/wt --base main --json", allow: true},
+		{name: "fleet merge list allowed", command: "fleet merge list", allow: true},
+		{name: "fleet merge run allowed", command: "fleet merge run", allow: true},
 		{name: "fleet layout new-space allowed", command: "fleet layout new-space work", allow: true},
+		{name: "fleet merge chained with shell mutation denied", command: "fleet merge list && touch /tmp/x", allow: false, wantSubstr: "file creation is hands-on work"},
+		{name: "fleet ready-to-close chained with edit denied", command: "fleet ready-to-close && sed -i 's/a/b/' file.go", allow: false, wantSubstr: "in-place text editing"},
 
 		// tail following flags denied; non-following allowed.
 		{name: "tail -f denied", command: "tail -f /tmp/x", allow: false, wantSubstr: "blocks the coordinator turn"},

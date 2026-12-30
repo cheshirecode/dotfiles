@@ -406,7 +406,8 @@ var fleetOrchestratorAllowed = map[string]bool{
 	"cycle": true, "ls": true, "status": true, "get": true, "tree": true,
 	"telemetry": true, "who": true, "discover": true, "gen": true,
 	"mail": true, "report": true, "busy": true, "bridge": true,
-	"ready-to-cycle": true, "doctor": true, "sweep": true, "layout": true,
+	"ready-to-cycle": true, "ready-to-close": true, "doctor": true, "sweep": true,
+	"layout": true, "merge": true,
 	"board":   true, // ADR-0026: internal fleet kanban board
 	"help":    true, // P0-1: CLI usage discovery
 	"route":   true, // B1: ADR-0025 §4 zero-LLM deterministic router probe
