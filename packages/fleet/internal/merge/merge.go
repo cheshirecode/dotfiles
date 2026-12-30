@@ -602,6 +602,112 @@ func isWorktreeClean(ctx context.Context, repoDir string) (bool, error) {
 	return strings.TrimSpace(out) == "", nil
 }
 
+// IsAncestor reports whether branch (or commit SHA) is an ancestor of base.
+func IsAncestor(ctx context.Context, repoRoot, branch, base string) bool {
+	branch = strings.TrimSpace(branch)
+	base = strings.TrimSpace(base)
+	if branch == "" || base == "" {
+		return false
+	}
+	_, _, code, err := runGit(ctx, repoRoot, "merge-base", "--is-ancestor", branch, base)
+	return err == nil && code == 0
+}
+
+func isPrunableStatus(status string) bool {
+	return status == StatusConflicted || status == StatusFailed || status == StatusQueued
+}
+
+func parseItemTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func hasNewerMergedEntry(items []Item, idx int) bool {
+	target := items[idx]
+	targetTime, targetHasTime := parseItemTime(target.AddedAt)
+	for j, other := range items {
+		if j == idx || other.Status != StatusMerged || other.Branch != target.Branch {
+			continue
+		}
+		otherTime, otherHasTime := parseItemTime(other.AddedAt)
+		if targetHasTime && otherHasTime {
+			if otherTime.After(targetTime) {
+				return true
+			}
+			if otherTime.Equal(targetTime) && j > idx {
+				return true
+			}
+			continue
+		}
+		if j > idx {
+			return true
+		}
+	}
+	return false
+}
+
+func pruneMergedLocked(ctx context.Context, jsonPath, repoRoot, base string) (int, error) {
+	items, err := readItems(jsonPath)
+	if err != nil {
+		return 0, err
+	}
+	if len(items) == 0 {
+		return 0, nil
+	}
+	if strings.TrimSpace(base) == "" {
+		base = DefaultBase
+	}
+	kept := make([]Item, 0, len(items))
+	pruned := 0
+	for i, it := range items {
+		if isPrunableStatus(it.Status) {
+			alreadyMerged := hasNewerMergedEntry(items, i)
+			if !alreadyMerged && repoRoot != "" {
+				alreadyMerged = IsAncestor(ctx, repoRoot, it.Branch, base) ||
+					(strings.TrimSpace(it.TipSHA) != "" && IsAncestor(ctx, repoRoot, it.TipSHA, base))
+			}
+			if alreadyMerged {
+				pruned++
+				continue
+			}
+		}
+		kept = append(kept, it)
+	}
+	if pruned > 0 {
+		if err := writeItems(jsonPath, kept); err != nil {
+			return 0, err
+		}
+	}
+	return pruned, nil
+}
+
+// PruneMerged removes conflicted, failed, and queued items whose branch is
+// already an ancestor of base or has a newer merged entry for the same branch
+// in the queue. It returns the number of removed items.
+func PruneMerged(ctx context.Context, queueDir, repoRoot, base string) (int, error) {
+	if strings.TrimSpace(base) == "" {
+		base = DefaultBase
+	}
+	jsonPath, lockPath, err := queuePaths(ctx, queueDir, repoRoot)
+	if err != nil {
+		return 0, err
+	}
+	var pruned int
+	err = withQueueLock(lockPath, func() error {
+		var perr error
+		pruned, perr = pruneMergedLocked(ctx, jsonPath, repoRoot, base)
+		return perr
+	})
+	return pruned, err
+}
+
 // Run executes Stages 1-5 of the optimistic speculative batch merge pipeline under flock.
 func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	base := strings.TrimSpace(opts.Base)
@@ -622,6 +728,11 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	}
 
 	err = withQueueLock(lockPath, func() error {
+		if !opts.DryRun {
+			if _, err := pruneMergedLocked(ctx, jsonPath, opts.RepoDir, base); err != nil {
+				return err
+			}
+		}
 		items, err := readItems(jsonPath)
 		if err != nil {
 			return err

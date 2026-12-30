@@ -778,3 +778,137 @@ func TestRun_TransitionsCleanItemsToMerging(t *testing.T) {
 		t.Fatalf("expected empty queue after merge, got %+v err=%v", after, err)
 	}
 }
+
+func TestIsAncestor(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	ctx := context.Background()
+
+	makeBranch(t, repo, "fleet/unmerged", "unmerged.txt", "u\n")
+	if !IsAncestor(ctx, repo, "main", "main") {
+		t.Fatalf("expected main to be ancestor of main")
+	}
+	if IsAncestor(ctx, repo, "fleet/unmerged", "main") {
+		t.Fatalf("expected fleet/unmerged NOT to be ancestor of main")
+	}
+	if IsAncestor(ctx, repo, "fleet/does-not-exist", "main") {
+		t.Fatalf("expected missing branch NOT to be ancestor of main")
+	}
+
+	gitMust(t, repo, "merge", "--no-edit", "fleet/unmerged")
+	if !IsAncestor(ctx, repo, "fleet/unmerged", "main") {
+		t.Fatalf("expected merged fleet/unmerged to be ancestor of main")
+	}
+}
+
+func TestPruneMerged_RemovesStalePreservesUnmerged(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	// fleet/x is merged into main (ancestor of main).
+	makeBranch(t, repo, "fleet/x", "x.txt", "x\n")
+	xSHA := gitMust(t, repo, "rev-parse", "fleet/x")
+	gitMust(t, repo, "merge", "--no-edit", "fleet/x")
+
+	// fleet/x-dup is NOT an ancestor of main, but has a newer merged entry in queue.
+	makeBranch(t, repo, "fleet/x-dup", "xdup.txt", "xdup\n")
+	xDupSHA := gitMust(t, repo, "rev-parse", "fleet/x-dup")
+
+	// fleet/y and fleet/z are genuinely unmerged.
+	makeBranch(t, repo, "fleet/y", "y.txt", "y\n")
+	ySHA := gitMust(t, repo, "rev-parse", "fleet/y")
+	makeBranch(t, repo, "fleet/z", "z.txt", "z\n")
+	zSHA := gitMust(t, repo, "rev-parse", "fleet/z")
+
+	jsonPath, _, err := queuePaths(ctx, stateDir, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []Item{
+		{ID: "mq-x-conflicted", Branch: "fleet/x", Base: "main", TipSHA: xSHA, AddedAt: "2026-12-30T10:00:00Z", Status: StatusConflicted},
+		{ID: "mq-x-failed", Branch: "fleet/x", Base: "main", TipSHA: xSHA, AddedAt: "2026-12-30T10:01:00Z", Status: StatusFailed},
+		{ID: "mq-x-queued", Branch: "fleet/x", Base: "main", TipSHA: xSHA, AddedAt: "2026-12-30T10:02:00Z", Status: StatusQueued},
+		{ID: "mq-xdup-stale", Branch: "fleet/x-dup", Base: "main", TipSHA: xDupSHA, AddedAt: "2026-12-30T10:03:00Z", Status: StatusConflicted},
+		{ID: "mq-xdup-merged", Branch: "fleet/x-dup", Base: "main", TipSHA: xDupSHA, AddedAt: "2026-12-30T10:04:00Z", Status: StatusMerged},
+		{ID: "mq-y-real", Branch: "fleet/y", Base: "main", TipSHA: ySHA, AddedAt: "2026-12-30T10:05:00Z", Status: StatusConflicted},
+		{ID: "mq-z-real", Branch: "fleet/z", Base: "main", TipSHA: zSHA, AddedAt: "2026-12-30T10:06:00Z", Status: StatusFailed},
+	}
+	if err := writeItems(jsonPath, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned, err := PruneMerged(ctx, stateDir, repo, "main")
+	if err != nil {
+		t.Fatalf("PruneMerged error: %v", err)
+	}
+	if pruned != 4 {
+		t.Fatalf("expected 4 pruned items, got %d", pruned)
+	}
+
+	remaining, err := List(stateDir, repo)
+	if err != nil {
+		t.Fatalf("List error: %v", err)
+	}
+	gotIDs := make([]string, 0, len(remaining))
+	for _, it := range remaining {
+		gotIDs = append(gotIDs, it.ID)
+	}
+	want := []string{"mq-xdup-merged", "mq-y-real", "mq-z-real"}
+	if strings.Join(gotIDs, ",") != strings.Join(want, ",") {
+		t.Fatalf("remaining IDs=%v, want %v", gotIDs, want)
+	}
+}
+
+func TestRun_PrunesStaleConflictedBeforeMerge(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "fleet/stale", "stale.txt", "stale\n")
+	staleSHA := gitMust(t, repo, "rev-parse", "fleet/stale")
+	gitMust(t, repo, "merge", "--no-edit", "fleet/stale")
+
+	makeBranch(t, repo, "fleet/real-conflict", "rc.txt", "rc\n")
+	rcSHA := gitMust(t, repo, "rev-parse", "fleet/real-conflict")
+
+	makeBranch(t, repo, "fleet/good", "good.txt", "good\n")
+
+	jsonPath, _, err := queuePaths(ctx, stateDir, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []Item{
+		{ID: "mq-stale", Branch: "fleet/stale", Base: "main", TipSHA: staleSHA, AddedAt: "2026-12-30T10:00:00Z", Status: StatusConflicted},
+		{ID: "mq-rc", Branch: "fleet/real-conflict", Base: "main", TipSHA: rcSHA, AddedAt: "2026-12-30T10:01:00Z", Status: StatusConflicted},
+	}
+	if err := writeItems(jsonPath, seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enqueue(ctx, repo, stateDir, "fleet/good", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "test -f good.txt",
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(res.Merged) != 1 || res.Merged[0] != "fleet/good" {
+		t.Fatalf("expected fleet/good merged, got %+v", res)
+	}
+
+	remaining, err := List(stateDir, repo)
+	if err != nil {
+		t.Fatalf("List error: %v", err)
+	}
+	if len(remaining) != 1 || remaining[0].ID != "mq-rc" {
+		t.Fatalf("expected only mq-rc remaining after Run prune, got %+v", remaining)
+	}
+}
