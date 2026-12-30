@@ -2078,3 +2078,82 @@ func TestRespawnState_CloseFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("zero-value close fields must be omitted: %s", raw)
 	}
 }
+
+func TestCheckBudgets_IdleGrace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tIdleGrace",
+				Name:    "fl2-worker-1",
+				State:   "live",
+				Status:  &hc.Status{State: "idle"},
+				Labels: map[string]string{
+					"fleet":         "1",
+					"fleet.lineage": "lin-grace",
+					"fleet.harness": "opencode",
+				},
+			},
+		},
+		readByID: map[string]string{
+			"tIdleGrace": "180.0K (18%)",
+		},
+	}
+
+	var mu sync.Mutex
+	var cycled []string
+	srv := NewServer(ServerConfig{
+		HC:         hc.New(runner),
+		StateDir:   dir,
+		SocketPath: filepath.Join(dir, "station.sock"),
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			IdleGrace:     DefaultRespawnIdleGrace,
+			StateDir:      dir,
+			Now:           func() time.Time { return now },
+			CycleFunc: func(_ context.Context, addr string) error {
+				mu.Lock()
+				cycled = append(cycled, addr)
+				mu.Unlock()
+				return nil
+			},
+		},
+	})
+
+	// T=0: peer enters explicit idle while over budget -> 0 cycles.
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets(T=0) error: %v", err)
+	}
+	mu.Lock()
+	if len(cycled) != 0 {
+		t.Fatalf("at T=0: cycled = %v, want 0 cycles during idle grace dwell", cycled)
+	}
+	mu.Unlock()
+
+	// T=9s: still inside 10s dwell -> 0 cycles.
+	now = now.Add(9 * time.Second)
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets(T=9s) error: %v", err)
+	}
+	mu.Lock()
+	if len(cycled) != 0 {
+		t.Fatalf("at T=9s: cycled = %v, want 0 cycles during idle grace dwell", cycled)
+	}
+	mu.Unlock()
+
+	// T=10s: dwell elapsed -> 1 cycle.
+	now = now.Add(1 * time.Second)
+	if err := srv.CheckBudgets(context.Background()); err != nil {
+		t.Fatalf("CheckBudgets(T=10s) error: %v", err)
+	}
+	mu.Lock()
+	got := append([]string(nil), cycled...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "tIdleGrace" {
+		t.Fatalf("at T=10s: cycled = %v, want [tIdleGrace] (1 cycle)", got)
+	}
+}

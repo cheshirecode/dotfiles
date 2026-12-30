@@ -321,6 +321,47 @@ func TestIdleCloseGrace(t *testing.T) {
 	}
 }
 
+func TestRespawnIdleGrace(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, body string) *Config {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "cfg")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg
+	}
+
+	if got := NewEmpty().RespawnIdleGrace(); got != DefaultRespawnIdleGrace {
+		t.Errorf("empty RespawnIdleGrace() = %s, want %s", got, DefaultRespawnIdleGrace)
+	}
+	tests := []struct {
+		name string
+		body string
+		want time.Duration
+	}{
+		{"duration-seconds", "RESPAWN_IDLE_GRACE=15s\n", 15 * time.Second},
+		{"duration-zero", "RESPAWN_IDLE_GRACE=0s\n", 0},
+		{"integer-zero", "RESPAWN_IDLE_GRACE=0\n", 0},
+		{"integer-seconds", "RESPAWN_IDLE_GRACE=20\n", 20 * time.Second},
+		{"invalid", "RESPAWN_IDLE_GRACE=bogus\n", DefaultRespawnIdleGrace},
+		{"negative", "RESPAWN_IDLE_GRACE=-5s\n", DefaultRespawnIdleGrace},
+		{"unset", "RESPAWN_TOKENS=1\n", DefaultRespawnIdleGrace},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := write(t, tc.body).RespawnIdleGrace(); got != tc.want {
+				t.Errorf("RespawnIdleGrace() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestRespawnSecondaryCaps pins RESPAWN_TURNS and RESPAWN_STEPS as secondary
 // OR-caps: unset uses the documented defaults, explicit values win, a literal 0
 // disables one cap without disturbing RESPAWN_TOKENS, and invalid values fall
