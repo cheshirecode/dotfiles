@@ -182,7 +182,8 @@ def trim():
             (f"Oversized bridge notes (>{BRIDGE_MAX_BYTES}B)", f"no bridge dir at {bridge}")
         )
 
-    worklog_dir = os.environ.get("WORKLOG_DIR", "")
+    worklog_repo = os.environ.get("WORKLOG_REPO", "").strip()
+    worklog_dir = worklog_repo or os.environ.get("WORKLOG_DIR", "").strip()
     if worklog_dir and pathlib.Path(worklog_dir).is_dir():
         over = [
             f"{p} ({p.stat().st_size}>{WORKLOG_MAX_BYTES}B)"
@@ -195,7 +196,7 @@ def trim():
         )
     else:
         worklist.append(
-            ("Oversized worklog markdown", "WORKLOG_DIR not set or missing; skipped")
+            ("Oversized worklog markdown", "WORKLOG_REPO/WORKLOG_DIR not set or missing; skipped")
         )
 
     print("doc-budget --trim worklist (a session judges each line; no auto-trim):")
