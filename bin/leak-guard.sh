@@ -11,8 +11,9 @@
 #              canonical side commits with a work identity by design.
 #   --stdin    scan proposed public text before publishing it
 #   --range <rev-list args>  scan each commit's added lines and identities
-#              (pre-push gate for a public remote, e.g. `A..B`) and refuse
-#              any NEW blob over 5MiB, the size class autoland refuses
+#              (pre-push gate for a public remote, e.g. `A..B`), refuse any
+#              NEW blob over 5MiB (the size class autoland refuses), and
+#              scan binary blob content, which `git log -p` never shows, the size class autoland refuses
 #   --range-content <rev-list args>  the same minus identities (publish-public
 #              re-authors a commit whose content is clean)
 #   --range-messages <rev-list args>  only agent attribution and session
@@ -292,6 +293,26 @@ elif MODE in ("--range", "--range-content", "--range-messages"):
             if int(osize) > limit:
                 found.append(f"blob {obj_paths[osha] or osha}: {osize} bytes"
                              " exceeds the 5MiB push limit")
+    # Binary content: git log -p shows a binary file as "Binary files
+    # differ" and the per-line scan above never reads a byte of it, so a
+    # compiled binary's embedded build paths -- it embeds the build
+    # machine's /home/<user>/... -- would publish unscanned. grep -a reads
+    # the blob's bytes as text lines and each line goes through the same
+    # offenders the text scan uses, placeholder carve-outs included.
+    if MODE != "--range-messages" and obj_paths:
+        for osha, oname in obj_paths.items():
+            blob = subprocess.run(["git", "cat-file", "blob", osha],
+                                  capture_output=True)
+            if blob.returncode != 0 or b"\0" not in blob.stdout[:8000]:
+                continue  # text content is scanned as diff lines above
+            as_text = subprocess.run(["grep", "-a", ""],
+                                     input=blob.stdout, capture_output=True)
+            where = f"binary {oname or osha}"
+            for line in as_text.stdout.decode("latin-1").splitlines():
+                hits = offenders_in(where, line)
+                if hits:
+                    found += hits
+                    break  # one offender line is enough to refuse the push
     sha, path = "?", "?"
     for line in log.stdout.splitlines() if MODE != "--range-messages" else ():
         if line.startswith("\x01"):
