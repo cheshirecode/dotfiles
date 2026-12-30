@@ -4749,6 +4749,8 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	replyTo := ""
 	by := ""
 	allowLong := false
+	deliverAtRaw := ""
+	inRaw := ""
 	jsonOut := false
 	pos := []string{}
 	for i := 0; i < len(args); i++ {
@@ -4802,6 +4804,24 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			by = strings.TrimPrefix(arg, "--by=")
 		case arg == "--allow-long":
 			allowLong = true
+		case arg == "--deliver-at":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			deliverAtRaw, i = v, next
+		case strings.HasPrefix(arg, "--deliver-at="):
+			deliverAtRaw = strings.TrimPrefix(arg, "--deliver-at=")
+		case arg == "--in":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
+				return 2
+			}
+			inRaw, i = v, next
+		case strings.HasPrefix(arg, "--in="):
+			inRaw = strings.TrimPrefix(arg, "--in=")
 		case arg == "--json":
 			jsonOut = true
 		case strings.HasPrefix(arg, "-"):
@@ -4814,6 +4834,28 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	if len(pos) < 2 {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %s\n", usageMailSend)
 		return 2
+	}
+	if deliverAtRaw != "" && inRaw != "" {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail send: --deliver-at and --in are mutually exclusive")
+		return 2
+	}
+	var deliverAt *time.Time
+	if deliverAtRaw != "" {
+		t, err := time.Parse(time.RFC3339, deliverAtRaw)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: invalid --deliver-at %q: %v\n", deliverAtRaw, err)
+			return 2
+		}
+		u := t.UTC()
+		deliverAt = &u
+	} else if inRaw != "" {
+		d, err := time.ParseDuration(inRaw)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: invalid --in %q: %v\n", inRaw, err)
+			return 2
+		}
+		u := time.Now().UTC().Add(d)
+		deliverAt = &u
 	}
 	to := pos[0]
 	body := strings.Join(pos[1:], " ")
@@ -4844,14 +4886,15 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 	candidate := mail.Message{
-		From:    from,
-		To:      to,
-		Body:    inlineBody,
-		BodyRef: bodyRef,
-		Kind:    kind,
-		Options: options,
-		ReplyTo: replyTo,
-		By:      by,
+		From:      from,
+		To:        to,
+		Body:      inlineBody,
+		BodyRef:   bodyRef,
+		Kind:      kind,
+		Options:   options,
+		ReplyTo:   replyTo,
+		By:        by,
+		DeliverAt: deliverAt,
 	}
 	if err := mail.Validate(candidate); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", err)
@@ -4860,14 +4903,15 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 
 	client := station.NewClient(station.SocketPath(deps.Getenv))
 	resp, err := client.SendMail(ctx, station.SendMailRequest{
-		From:    from,
-		To:      to,
-		Body:    inlineBody,
-		BodyRef: bodyRef,
-		Kind:    kind,
-		Options: options,
-		ReplyTo: replyTo,
-		By:      by,
+		From:      from,
+		To:        to,
+		Body:      inlineBody,
+		BodyRef:   bodyRef,
+		Kind:      kind,
+		Options:   options,
+		ReplyTo:   replyTo,
+		By:        by,
+		DeliverAt: deliverAt,
 	})
 	if err != nil {
 		if !errors.Is(err, station.ErrUnavailable) {

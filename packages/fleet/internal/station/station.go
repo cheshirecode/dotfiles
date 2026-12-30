@@ -360,14 +360,15 @@ type ReadyCloseResponse struct {
 
 // SendMailRequest is the JSON body accepted by POST /mail/send.
 type SendMailRequest struct {
-	From    string   `json:"from"`
-	To      string   `json:"to"`
-	Body    string   `json:"body"`
-	Kind    string   `json:"kind,omitempty"`
-	Options []string `json:"options,omitempty"`
-	ReplyTo string   `json:"reply_to,omitempty"`
-	By      string   `json:"by,omitempty"`
-	BodyRef string   `json:"body_ref,omitempty"`
+	From      string     `json:"from"`
+	To        string     `json:"to"`
+	Body      string     `json:"body"`
+	Kind      string     `json:"kind,omitempty"`
+	Options   []string   `json:"options,omitempty"`
+	ReplyTo   string     `json:"reply_to,omitempty"`
+	By        string     `json:"by,omitempty"`
+	BodyRef   string     `json:"body_ref,omitempty"`
+	DeliverAt *time.Time `json:"deliver_at,omitempty"`
 }
 
 // SendMailResponse is returned by POST /mail/send.
@@ -2819,7 +2820,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		}
 		subtreeQuiet := true
 		for _, m := range msgs {
-			if m.Acked {
+			if m.Acked || !mail.IsDue(m, now) {
 				continue
 			}
 			k := normalizeKind(m.Kind)
@@ -2837,6 +2838,9 @@ func (s *Server) FlushPending(ctx context.Context) error {
 			// per (lineage, message id) using the durable Delivered flag, so
 			// a station restart cannot replay the delivered backlog.
 			if m.Acked || m.Delivered {
+				continue
+			}
+			if !mail.IsDue(m, now) {
 				continue
 			}
 			if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
@@ -3176,14 +3180,15 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	candidate := mail.Message{
-		From:    strings.TrimSpace(req.From),
-		To:      lineageID,
-		Body:    req.Body,
-		Kind:    strings.TrimSpace(req.Kind),
-		Options: req.Options,
-		ReplyTo: strings.TrimSpace(req.ReplyTo),
-		By:      strings.TrimSpace(req.By),
-		BodyRef: strings.TrimSpace(req.BodyRef),
+		From:      strings.TrimSpace(req.From),
+		To:        lineageID,
+		Body:      req.Body,
+		Kind:      strings.TrimSpace(req.Kind),
+		Options:   req.Options,
+		ReplyTo:   strings.TrimSpace(req.ReplyTo),
+		By:        strings.TrimSpace(req.By),
+		BodyRef:   strings.TrimSpace(req.BodyRef),
+		DeliverAt: req.DeliverAt,
 	}
 	if err := mail.Validate(candidate); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -3204,7 +3209,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if live && targetPeer.Address != "" {
 		targetAddr = targetPeer.Address
-		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil {
+		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil && mail.IsDue(msg, s.nowFunc().UTC()) {
 			deliverNow := true
 			flushDelivered := false
 			if cur, err := mail.Inbox(s.stateDir, lineageID, false); err == nil {

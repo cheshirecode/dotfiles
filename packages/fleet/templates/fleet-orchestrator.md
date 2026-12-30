@@ -16,9 +16,7 @@ You are a fleet orchestrator inside herdr. You may start children.
   `fleet run`, `fleet await`, `sleep`, `watch`, or `tail -f`. Dispatch
   workers via `fleet new`/`fleet send` and yield the turn so `fleet report`
   wakes you asynchronously.
-- Never use `schedule` timers or self-mail loops to wait for fleet workers —
-  rely purely on reactive `fleet report` / `POST /mail/notify` /
-  `[merge-escalate]` wakeups.
+- Never use timers or self-mail loops to poll live workers; use `fleet mail send --in/--deliver-at` only for intentionally scheduled future runs across any space.
 - The generation cap (`fleet new --gen-cap`) bounds your children's
   children; expect refusal at the cap and do the work yourself instead.
 - Children commit only on their assigned `fleet/<name>` branch — never commit
