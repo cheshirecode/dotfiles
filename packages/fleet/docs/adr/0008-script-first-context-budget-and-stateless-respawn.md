@@ -17,6 +17,7 @@ Additionally, live WSL smoke testing confirmed `opencode` already exposes contex
 1. **Hard ~150k token respawn ceiling (skip compaction)**:
    - Default respawn threshold: `RESPAWN_TOKENS=150000` (configurable in `${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config`).
    - Instead of invoking LLM compaction, `fleet cycle` (Phase 3; renamed from `fleet keep` to avoid colliding with `hc keep`) closes an eligible idle session once its reported or parsed context usage reaches `RESPAWN_TOKENS` and spawns a fresh replacement tab sharing the same `fleet.lineage` label.
+   - **Secondary OR-caps (extension).** `RESPAWN_TOKENS` is joined by two per-harness ceilings that recommend a cycle when they trip *first*, without disabling the token ceiling: `RESPAWN_TURNS` (default `25`) reads the `opencode` turn count from `hc get`, and `RESPAWN_STEPS` (default `40`) counts `PLANNER_RESPONSE` steps in the `agy` `transcript.jsonl`. A literal `0` disables either cap. `fleet telemetry` and the station report which cap tripped.
 2. **Nothing durable in conversation memory**:
    - All durable state lives outside the LLM session:
      - **Worklog** (`worklog-memory` / vault): tasks, decisions, checkpoints, and evidence.
