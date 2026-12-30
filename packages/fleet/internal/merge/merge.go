@@ -522,6 +522,33 @@ func List(stateDir, repoDir string) ([]Item, error) {
 	return items, err
 }
 
+// ErrNoRepo reports that repoDir did not resolve to a git repository, so no
+// merge queue can exist for it (diagnostics classify this as "absent", never
+// as broken).
+var ErrNoRepo = errors.New("merge: repo not resolvable")
+
+// Inspect reads the repo's merge queue read-only for diagnostics: it resolves
+// the queue file, reports whether it exists, and returns its items without
+// taking the queue lock and without creating, pruning, or mutating anything
+// (unlike List, whose lock file would create queue state as a side effect).
+// A repoDir that does not resolve to a git repository is reported via
+// ErrNoRepo; a queue file that exists but cannot be read or parsed surfaces
+// as a plain error with exists=true (the diagnostic "broken" state).
+func Inspect(stateDir, repoDir string) (items []Item, exists bool, err error) {
+	jsonPath, _, err := queuePaths(context.Background(), stateDir, repoDir)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", ErrNoRepo, err)
+	}
+	items, err = readItems(jsonPath)
+	if err != nil {
+		return nil, true, err
+	}
+	if _, statErr := os.Stat(jsonPath); errors.Is(statErr, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	return items, true, nil
+}
+
 // Drop removes an item by ID from the repo's merge queue without modifying git refs.
 func Drop(stateDir, repoDir, id string) error {
 	id = strings.TrimSpace(id)
