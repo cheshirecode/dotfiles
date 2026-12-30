@@ -373,5 +373,57 @@ for shape in "ping $DIST about the key" "cd /home/$DIST" \
     && note "distinctive-login: missed leak shape '$shape'"
 done
 
+
+# 19. --range must gate NEW blobs by SIZE. A 13.7MB Go binary reached the
+#     public repo because nothing in the gate reads blob size: every scan is
+#     per-line and git log -p never showed the binary at all. The fixture
+#     blob is zeros -- no leak pattern in it -- so ONLY the size class can
+#     flag it. The range base is a sha, not a remote ref, so the assertion
+#     is about what the push would add, exactly what the hook passes.
+#     Commits use the project identity (see 14) so the identity scan cannot
+#     be what trips the guard.
+PUBID=(-c user.email=1631630+cheshirecode@users.noreply.github.com -c user.name=cheshireCode -c core.hooksPath=/dev/null)
+git init -q --bare "$TMP/pub.git"
+git remote add pub "$TMP/pub.git"
+git "${PUBID[@]}" commit -q --allow-empty -m pub-base
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE1="$(git rev-parse HEAD)"
+head -c 6000000 /dev/zero > big.bin
+git add big.bin && git "${PUBID[@]}" commit -q -m big-blob
+out="$(bash bin/leak-guard.sh --range "$BASE1"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 1 ] || note "--range passed a new 6MiB blob (rc=$rc)"
+printf '%s' "$out" | grep -q 'big\.bin' \
+  || note "--range refused an oversized blob without naming it"
+# (b) once the remote holds the blob it is not NEW: the follow-up push passes.
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE2="$(git rev-parse HEAD)"
+git "${PUBID[@]}" commit -q --allow-empty -m after-big
+out="$(bash bin/leak-guard.sh --range "$BASE2"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 0 ] || note "--range refused work after the big blob was already published (rc=$rc)"
+
+
+# 20. --range must READ binary blob content. git log -p shows a binary file
+#     as "Binary files differ", so the per-line scans never see a byte of
+#     the build-machine paths a compiled binary embeds (a Go binary embeds
+#     /home/<user>/...). The leak shape is composed from $LUSER (see 15)
+#     and the fixture commits as the project identity (see 19), so ONLY the
+#     binary scan can trip the guard.
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE3="$(git rev-parse HEAD)"
+printf 'go build\x00/home/%s/projects/x\x00' "$LUSER" > app.bin
+git add app.bin && git "${PUBID[@]}" commit -q -m bin-leak
+out="$(bash bin/leak-guard.sh --range "$BASE3"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 1 ] || note "--range passed binary content carrying /home/$LUSER (rc=$rc)"
+printf '%s' "$out" | grep -q 'app\.bin' \
+  || note "--range flagged binary content without naming the blob"
+# (b) ...and a binary whose paths are placeholders stays legal: the classes
+#     are the text scan's classes, carve-outs included.
+printf 'build\x00/home/user/work\x00' > ok.bin
+git add ok.bin && git "${PUBID[@]}" commit -q -m bin-clean
+git -C "$TMP" rev-parse -q --verify HEAD >/dev/null
+bash bin/leak-guard.sh --range "$(git rev-parse HEAD~1)"..HEAD >/dev/null 2>&1 \
+  || note "--range blocked a binary carrying only placeholder paths"
+
+
 [ "$fails" -eq 0 ] || exit 1
-echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass"
+echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass, and --range refuses a NEW blob over 5MiB and reads binary blob content"
