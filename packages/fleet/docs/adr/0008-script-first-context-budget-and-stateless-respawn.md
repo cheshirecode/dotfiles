@@ -30,7 +30,7 @@ Additionally, live WSL smoke testing confirmed `opencode` already exposes contex
 4. **Lightweight, local-first routing**:
    - Route tasks using deterministic rules first (role, explicit flags, file paths, `LANE_*` config tables, `HARNESS_<KEY>_*` settle/args profiles).
    - Per-harness startup quirks are configured explicitly (`HARNESS_OPENCODE_SETTLE=4`, `HARNESS_AGY_SETTLE=12`, `HARNESS_<KEY>_ARGS`), with a screen-fingerprint duplicate-send guard so slow-reporting TUIs never receive duplicate fallback sends.
-   - Defer `ROUTER_CMD` (Ollama/Laya/OpenJev) until Phase 3 `fleet relay` hits unstructured prose that deterministic rules misroute (council 2026-12-23).
+   - Defer `ROUTER_CMD` (e.g., Ollama or another lightweight local router) until Phase 3 `fleet relay` hits unstructured prose that deterministic rules misroute (council 2026-12-23).
 
 ## Alternatives and consequences
 
@@ -41,5 +41,5 @@ Additionally, live WSL smoke testing confirmed `opencode` already exposes contex
 
 ## Evidence / History
 
-- Owner architectural directive (2026-12-23): respawn around 150k tokens to skip compaction; zero in-memory durability (Worklog/external state); script-first over LLM tokens; lightweight/local-first routing (Laya, OpenJev, or similar).
+- Owner architectural directive (2026-12-23): respawn around 150k tokens to skip compaction; zero in-memory durability (Worklog/external state); script-first over LLM tokens; lightweight/local-first routing (e.g., Ollama or a similar local-first router).
 - Live WSL smoke test (`opencode` + `agy` side by side in `herdr-core 0.1.23`): both booted cleanly (`oc_rc=0`, `agy_rc=0`), `opencode` reported `18.0K (2%)` in its footer, `agy` ran `fleet report "OK"`, and both closed cleanly.

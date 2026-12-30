@@ -55,6 +55,6 @@ A 6-agent `/council` (`2` research angles, `1` discussion agent, `3` independent
 ## Evidence / History
 
 - Related: [ADR-0004](0004-lineage-generation-cap-and-no-commit-workers.md) (items 5 and 7 updated to match), [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md).
-- Council record: `/tmp/council-respawn/{stage2-findings,stage3-discussion,stage4-candidates}.md` and validated ballots `ballot-{1,2,3}.txt`.
+- Council record: multi-stage review findings, discussion, and three validated ballots from the `/council` session behind this decision (ephemeral session scratch, since deleted; conclusions are recorded in this ADR).
 - Verified baseline: `packages/fleet` `go test -race -count=1 ./...` (12/12 packages), `go vet ./...`, `./tests/run.sh static` (`22 pass, 0 fail`).
 - Live disposable `hc` + rebuilt `fleet` simulations executed against `herdr-core` (Scenarios 1 & 2 verifying `--no-parent --outlive-parent` survival, `hc label` mutation, and `fleet close` exit `3` refusal on legacy `die_with_parent: true` child).

@@ -6,7 +6,7 @@ Status: Accepted.
 
 Unbounded recursive delegation ("an orchestrator spawns an orchestrator spawns an orchestrator") burns tokens, creates orphan trees, and makes review ownership impossible.
 
-In addition, prior measurements (`herdr-mod`, eight blocked dispatches) showed that MCP tool routing is primary-agent-scoped: in-process Task lanes see MCP server names but cannot call their tools, and shared Worklog persistence is not isolated by git worktrees. Allowing workers to commit directly or write to the vault causes race conditions and unreviewed history.
+In addition, prior measurements (eight blocked dispatches, recorded under the `herdr-mod` task in the `worklog-memory` vault) showed that MCP tool routing is primary-agent-scoped: in-process Task lanes see MCP server names but cannot call their tools, and shared Worklog persistence is not isolated by git worktrees. Allowing workers to commit directly or write to the vault causes race conditions and unreviewed history.
 
 ## Decision
 
@@ -29,4 +29,4 @@ In addition, prior measurements (`herdr-mod`, eight blocked dispatches) showed t
 ## Evidence / History
 
 - `docs/decisions/portable-loop-engineering.md`: parent-serialized persistence and worktree non-isolation of Worklog.
-- Vault task `herdr-mod` and commit `e912e96`: measured gen-cap refusal (exit 3) and parent->child `report` delivery against real `herdr-core 0.1.23`.
+- `worklog-memory` vault task `herdr-mod` and commit `e912e96`: measured gen-cap refusal (exit 3) and parent->child `report` delivery against real `herdr-core 0.1.23`.

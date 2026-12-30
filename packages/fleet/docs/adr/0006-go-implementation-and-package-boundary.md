@@ -11,7 +11,7 @@ Status: Accepted.
 - Keeping `fleet` cleanly extractable from `dotfiles` requires a strict package boundary with no upward imports into `dotfiles` internals.
 
 Three language options were weighed against the local WSL2 environment (Rust `1.100.1`, Go `1.27.5`, Python `3.12.3` + `uv`):
-- **Rust**: aligns with `apps/fleet` and `herdr-core`, single static binary, but slower compile loop and heavier HTTP/daemon ergonomics.
+- **Rust**: aligns with the predecessor `apps/fleet` prototype and `herdr-core`, single static binary, but slower compile loop and heavier HTTP/daemon ergonomics.
 - **Go**: single static binary, sub-second incremental compile/test loop, effortless cross-compilation (`GOOS=linux/darwin`), stdlib `net/http` + `encoding/json` + `os/exec`, zero external dependencies needed for Phase 1.
 - **Python**: fastest prototyping, but requires a Python runtime on every remote `--on` machine and weaker daemon/binary distribution.
 

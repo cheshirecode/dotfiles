@@ -10,7 +10,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0004](0004-lineage-generation-cap-and-no-commit-workers.md) | Lineage, generation cap, and no-commit workers | Accepted |
 | [0005](0005-cross-platform-wsl2-and-xdg-isolation.md) | Cross-platform, WSL2, and XDG isolation | Accepted |
 | [0006](0006-go-implementation-and-package-boundary.md) | Go implementation and standalone-ready package boundary | Accepted |
-| [0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) | Phased roadmap aligned with `apps/fleet` | Accepted |
+| [0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) | Phased roadmap for the fleet rebuild | Accepted |
 | [0008](0008-script-first-context-budget-and-stateless-respawn.md) | Script-first execution, ~150k context ceiling, and stateless respawn | Accepted |
 | [0009](0009-dumb-station-mail-and-scoped-hierarchy.md) | Dumb station mail daemon and scoped coordinator hierarchy | Accepted |
 | [0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md) | Non-disruptive respawn backoff and ready protocol | Accepted |

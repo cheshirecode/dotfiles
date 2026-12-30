@@ -6,7 +6,7 @@ Status: Accepted.
 
 **Disposition: EXTEND [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) (Accepted)** (`adr-overlap --query` returned `NEW` at score `1.88`; `--draft` returned `EXTEND` ADR-0007, score `13.11`, revisiting Deferred `0039`/`0060`/`0061`).
 
-[ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) deferred upstream board designs `0039` (`work-board`), `0060` (`task-prerequisites`), and `0061` (`mail-task-link`) on the grounds that `worklog-memory` owns durable tasks. That boundary stays right for narrative, decisions, checkpoints, and evidence—but `worklog-memory` is a markdown/MCP store tuned for human-readable records, not sub-millisecond coordination across 10–30 live agent sessions.
+[ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md) deferred the board-design planning records `0039` (`work-board`), `0060` (`task-prerequisites`), and `0061` (`mail-task-link`) from the maintainer's private `worklog-memory` vault (see the ADR-0007 disposition table) on the grounds that `worklog-memory` owns durable tasks. That boundary stays right for narrative, decisions, checkpoints, and evidence—but `worklog-memory` is a markdown/MCP store tuned for human-readable records, not sub-millisecond coordination across 10–30 live agent sessions.
 
 Without a fast internal execution board, coordinators hit three concrete gaps:
 

@@ -6,7 +6,7 @@ Status: Accepted.
 
 The earlier `oc-herdr` fleet harness coupled templates, naming, and launcher logic exclusively to `opencode` and hardcoded OpenRouter model IDs directly inside template frontmatter. It was removed twice (`84d73b2`, `56de86d`).
 
-Meanwhile, real machines run different combinations of interactive coding CLIs (`claude`, `opencode`, `codex`, `gemini`, `agy`, or custom wrappers), and `apps/fleet` targeted only Claude Code and Codex. Hardcoding a single CLI or model ID causes immediate drift and breaks portability across machines, accounts, and budgets.
+Meanwhile, real machines run different combinations of interactive coding CLIs (`claude`, `opencode`, `codex`, `gemini`, `agy`, or custom wrappers), and the predecessor `apps/fleet` prototype ([ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)) targeted only Claude Code and Codex. Hardcoding a single CLI or model ID causes immediate drift and breaks portability across machines, accounts, and budgets.
 
 ## Decision
 

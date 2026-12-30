@@ -1,10 +1,10 @@
-# 0007: Phased roadmap aligned with `apps/fleet`
+# 0007: Phased roadmap for the fleet rebuild
 
 Status: Accepted.
 
 ## Context
 
-The Google Drive overview `apps/fleet` describes a broad surface covering session management, multi-session coordination, autonomous controls, a web dashboard (`Herdr Hollow`), background supervision, and self-updates. Building all four layers at once would stall delivery and risk unverified abstractions before real day-to-day usage tests the core workflow.
+The predecessor `apps/fleet` prototype (an earlier, unpublished implementation; its planning overview was a private document, since retired) covers a broad surface: session management, multi-session coordination, autonomous controls, a web dashboard (`Herdr Hollow`), background supervision, and self-updates. Building all four layers at once would stall delivery and risk unverified abstractions before real day-to-day usage tests the core workflow.
 
 ## Decision
 
@@ -44,7 +44,7 @@ Deliver `fleet` in four explicit phases, each gated by unit/contract tests and l
 
 ## Source-ADR disposition table
 
-Each applicable upstream design record (the numbered sources behind ADRs 0015-0020) maps to the fleet ADR that carries its decisions; the rest are deferred, rejected, historical, or out of scope for `fleet`.
+Each applicable upstream design record (the numbered sources behind ADRs 0015-0020) maps to the fleet ADR that carries its decisions; the rest are deferred, rejected, historical, or out of scope for `fleet`. The `Source` numbers are planning records in the maintainer's private `worklog-memory` vault — durable worklog entries, not files in this repository — cited here by record number and slug.
 
 | Source | Fleet | Disposition |
 | --- | --- | --- |
@@ -162,10 +162,10 @@ Unused source numbers (no record): `0080–0082`, `0084`, `0087`, `0099–0100`,
 ## Alternatives and consequences
 
 - **Big-bang implementation (Phases 1-4 together)**: delays replacing the bash prototype and mixes unvalidated state schemas with proven Phase 1 transport.
-- **Keep `apps/fleet` as Claude/Codex-only**: violates ADR-0002; every phase remains harness- and model-agnostic.
+- **Keep the predecessor prototype's Claude/Codex-only scope**: violates ADR-0002; every phase remains harness- and model-agnostic.
 
 ## Evidence / History
 
-- Source vision: Google Drive `apps/fleet` (accessed 2026-12-23).
+- Source vision: planning overview of the predecessor `apps/fleet` prototype (private document, retired; scope summarized in Context).
 - Prior shipped baseline: `e912e96` (bash `herdr-fleet`/`herdr-agent`), superseded by Phase 1 Go implementation.
 - ADRs 0015-0020 added (2026-12-24) from the upstream design record; disposition table above records where each source design landed.
