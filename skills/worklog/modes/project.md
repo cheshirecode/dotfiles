@@ -2,6 +2,12 @@
 
 Multi-task projects with declaration-order sequencing, `depends_on:` dep graph, and per-task advisory mutex (file-based, session-id arbitrated). Design lives in the `worklog-project-mode` task; this file is the dispatch surface.
 
+## Ownership split (`worklog` vs `fleet board` vs `bridge/*.md`)
+
+- **`worklog` (`project` mode):** durable *why*, architectural decisions, specs, postmortems, multi-day roadmap, and standalone non-fleet multi-task coordination.
+- **`fleet board`:** short-lived execution status, dependencies, ownership, and priority for fleet-managed work — prefer `fleet board` over `project.sh` claims/mutexes when running inside `fleet`.
+- **`bridge/*.md`:** thin respawn pointer (`worklog_slug`, `card_id`, `branch`, `git_head`, 3-line next action — target `<= 1 KiB`, hard cap `3,072 B`).
+
 **Preamble:** skip for supported `--dry-run` requests (`new`, `add-child`,
 `claim`); use the configured Worklog environment and explicit LDAP directly.
 Even a minimal preamble can create a namespace, and full preamble can autosave.
