@@ -57,7 +57,7 @@ In this repo:
   ship-hygiene, …), each with tests wired into `tests/run.sh all`.
 - `packages/loop-run` — the loop-engineering FSM as a pip package. The skill
   is canonical; the package is a generated render
-  (`tools/sync-from-skill.py --check` fails CI on drift).
+  (`packages/loop-run/tools/sync-from-skill.py --check` fails CI on drift).
 - `packages/worklog-memory-mcp` — MCP agent-memory server over a worklog
   vault; wraps the sibling worklog skill's scripts (no cross-repo dependency).
 
