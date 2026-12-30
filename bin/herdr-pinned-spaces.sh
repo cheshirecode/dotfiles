@@ -48,6 +48,7 @@ pinned() {
   # whitespace fields — the folder-pinned space's EMPTY name would collapse
   # and its folder would land in the name field.
   printf 'name\x1fpersonal-tasks\x1fpersonal-tasks\n'
+  printf 'name\x1fworklog\x1fworklog\n'
   printf 'folder\x1f~/projects/dotfiles\x1fdotfiles\n'
 }
 

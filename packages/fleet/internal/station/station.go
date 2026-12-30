@@ -833,8 +833,9 @@ type Server struct {
 	quotaFunc        func(ctx context.Context) quota.QuotaSnapshot
 	quotaCycleFunc   func(ctx context.Context, addr, harness, model string) error
 	handbackPreflight func(ctx context.Context) error
-	quotaMu          sync.Mutex
-	quotaFailedOver  bool // latch: we already failed the coordinator to opencode
+	quotaMu             sync.Mutex
+	quotaFailedOver     bool            // aggregate latch: true if any live orchestrator peer is failed over
+	quotaPeerFailedOver map[string]bool // per-lineage failover latch for multi-orchestrator CheckQuota
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
@@ -1151,21 +1152,25 @@ func fileExists(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// findOrchestratorPeer returns the live fleet-orchestrator peer's address and
-// current fleet.harness label, or ("", "") when no live orchestrator is
-// found. The quota loop uses this to decide failover vs handback: a peer on
-// agy with Gemini <= 10% fails over; a peer on the opencode stand-in with
-// Gemini > 15% + preflight passes hands back. An unverifiable list returns
-// ("", "") so the loop skips this tick (never triggers a live failover on
-// ambiguous state).
-func (s *Server) findOrchestratorPeer(ctx context.Context) (addr, harness string) {
+type orchestratorPeer struct {
+	addr    string
+	lineage string
+	harness string
+}
+
+// findOrchestratorPeers returns all live fleet-orchestrator peers' address,
+// lineage, and current fleet.harness label. An unverifiable list returns nil
+// so the loop skips this tick (never triggers a live failover on ambiguous
+// state).
+func (s *Server) findOrchestratorPeers(ctx context.Context) []orchestratorPeer {
 	if s.hc == nil {
-		return "", ""
+		return nil
 	}
 	terms, err := s.hc.List(ctx, false)
 	if err != nil {
-		return "", ""
+		return nil
 	}
+	var peers []orchestratorPeer
 	for _, t := range terms {
 		if !strings.EqualFold(strings.TrimSpace(t.State), "live") {
 			continue
@@ -1173,9 +1178,17 @@ func (s *Server) findOrchestratorPeer(ctx context.Context) (addr, harness string
 		if !strings.EqualFold(strings.TrimSpace(t.Labels["fleet.lane"]), "fleet-orchestrator") {
 			continue
 		}
-		return t.Address, strings.TrimSpace(t.Labels["fleet.harness"])
+		lin := strings.TrimSpace(t.Labels["fleet.lineage"])
+		if lin == "" {
+			lin = t.Address
+		}
+		peers = append(peers, orchestratorPeer{
+			addr:    t.Address,
+			lineage: lin,
+			harness: strings.TrimSpace(t.Labels["fleet.harness"]),
+		})
 	}
-	return "", ""
+	return peers
 }
 
 // quotaHarnessOrder returns the active HARNESS_ORDER for quota failover and
@@ -1258,55 +1271,81 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 	if snap.State != quota.StateOK {
 		return nil
 	}
-	addr, currentHarness := s.findOrchestratorPeer(ctx)
-	if addr == "" {
+	peers := s.findOrchestratorPeers(ctx)
+	if len(peers) == 0 {
 		return nil
 	}
 	order := quotaHarnessOrder()
-	failoverHarness, failoverModel := resolveQuotaFailoverTarget(order, currentHarness)
-	handbackHarness, handbackModel := resolveQuotaHandbackTarget(order, currentHarness)
+	var firstErr error
+	anyFailedOver := false
 
-	curNorm := strings.ToLower(strings.TrimSpace(currentHarness))
+	for _, peer := range peers {
+		failoverHarness, failoverModel := resolveQuotaFailoverTarget(order, peer.harness)
+		handbackHarness, handbackModel := resolveQuotaHandbackTarget(order, peer.harness)
+
+		curNorm := strings.ToLower(strings.TrimSpace(peer.harness))
+		s.quotaMu.Lock()
+		if s.quotaPeerFailedOver == nil {
+			s.quotaPeerFailedOver = map[string]bool{}
+		}
+		failedOver, tracked := s.quotaPeerFailedOver[peer.lineage]
+		// Preserve single-peer callers/tests that pre-set s.quotaFailedOver directly.
+		if !tracked && s.quotaFailedOver && len(peers) == 1 {
+			failedOver = true
+			s.quotaPeerFailedOver[peer.lineage] = true
+		}
+		// Reconcile the in-memory latch against the live terminal's fleet.harness
+		// label so a station restart while an orchestrator is on a stand-in still
+		// recognizes failover state and hands back once quota refills.
+		if !failedOver && curNorm != "" && curNorm != strings.ToLower(strings.TrimSpace(handbackHarness)) {
+			failedOver = true
+			s.quotaPeerFailedOver[peer.lineage] = true
+		}
+		s.quotaMu.Unlock()
+
+		// Failover edge: Gemini exhausted and this orchestrator is still on the
+		// primary harness (not on a stand-in).
+		if !failedOver && snap.GeminiMinFraction <= quota.FailoverThreshold {
+			if err := s.quotaCycleFunc(ctx, peer.addr, failoverHarness, failoverModel); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			failedOver = true
+			s.quotaMu.Lock()
+			s.quotaPeerFailedOver[peer.lineage] = true
+			s.quotaMu.Unlock()
+		} else if failedOver && snap.GeminiMinFraction > quota.HandbackThreshold {
+			// Handback edge: already failed over and Gemini refilled past the 5pt
+			// hysteresis gap. The preflight is the gate; the quota probe is the
+			// trigger. Never hand back without the preflight.
+			if err := s.handbackPreflight(ctx); err != nil {
+				anyFailedOver = true
+				continue // preflight failed: hold this peer on the stand-in
+			}
+			if err := s.quotaCycleFunc(ctx, peer.addr, handbackHarness, handbackModel); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				anyFailedOver = true
+				continue
+			}
+			failedOver = false
+			s.quotaMu.Lock()
+			s.quotaPeerFailedOver[peer.lineage] = false
+			s.quotaMu.Unlock()
+		}
+
+		if failedOver {
+			anyFailedOver = true
+		}
+	}
+
 	s.quotaMu.Lock()
-	failedOver := s.quotaFailedOver
-	// Reconcile the in-memory latch against the live terminal's fleet.harness
-	// label so a station restart while the orchestrator is on a stand-in still
-	// recognizes failover state and hands back once quota refills.
-	if !failedOver && curNorm != "" && curNorm != strings.ToLower(strings.TrimSpace(handbackHarness)) {
-		failedOver = true
-		s.quotaFailedOver = true
-	}
+	s.quotaFailedOver = anyFailedOver
 	s.quotaMu.Unlock()
-
-	// Failover edge: Gemini exhausted and the orchestrator is still on the
-	// primary harness (not on a stand-in).
-	if !failedOver && snap.GeminiMinFraction <= quota.FailoverThreshold {
-		if err := s.quotaCycleFunc(ctx, addr, failoverHarness, failoverModel); err != nil {
-			return err
-		}
-		s.quotaMu.Lock()
-		s.quotaFailedOver = true
-		s.quotaMu.Unlock()
-		return nil
-	}
-
-	// Handback edge: already failed over and Gemini refilled past the 5pt
-	// hysteresis gap. The preflight is the gate; the quota probe is the
-	// trigger. Never hand back without the preflight.
-	if failedOver && snap.GeminiMinFraction > quota.HandbackThreshold {
-		if err := s.handbackPreflight(ctx); err != nil {
-			return nil // preflight failed: hold on the stand-in this tick
-		}
-		if err := s.quotaCycleFunc(ctx, addr, handbackHarness, handbackModel); err != nil {
-			return err
-		}
-		s.quotaMu.Lock()
-		s.quotaFailedOver = false
-		s.quotaMu.Unlock()
-		return nil
-	}
-
-	return nil
+	return firstErr
 }
 
 // GitWorktreeDirty reports whether the git worktree containing cwd has an
