@@ -240,9 +240,17 @@ case "$unit" in
   *) note "unit_content: PATH environment does not pin the node dir" ;;
 esac
 
-# bridge-install writes the unit and enables it
+# bridge-install writes the unit and enables it. The node resolution is
+# hermetic: fake node/supergateway shims on PATH, so the fixture does not
+# depend on the ambient shell having nvm node.
+NODE_DIR="$TMP/nodedir"
+mkdir -p "$NODE_DIR"
+for shim in node supergateway; do
+  printf '#!/bin/sh\nexit 0\n' > "$NODE_DIR/$shim"
+  chmod +x "$NODE_DIR/$shim"
+done
 rm -rf "$UNIT_DIR" "$TMP/systemctl.log"
-out=$(CURL_STUB_CODE=200 CURL_STUB_LOG="$TMP/curl.log" \
+out=$(PATH="$NODE_DIR:$PATH" CURL_STUB_CODE=200 CURL_STUB_LOG="$TMP/curl.log" \
   SYSTEMCTL_STUB_LOG="$TMP/systemctl.log" bash "$SCRIPT" bridge-install 2>&1); rc=$?
 [ "$rc" = 0 ] || note "bridge-install: exit $rc ($out)"
 [ -f "$UNIT_DIR/herdr-worklog-bridge.service" ] \
@@ -252,8 +260,14 @@ grep -q "daemon-reload" "$TMP/systemctl.log" \
 grep -q "enable --now herdr-worklog-bridge.service" "$TMP/systemctl.log" \
   || note "bridge-install: no enable --now (got: $(cat "$TMP/systemctl.log" 2>/dev/null))"
 
-# systemd-analyze verify: the static gate. Absent tool is its own state.
-if command -v systemd-analyze >/dev/null 2>&1; then
+# systemd-analyze verify: the static gate — but only meaningful when the
+# pinned ExecStart binaries exist, which the fake shims above do not make
+# true. Real node dir present: verify. Absent tool or binaries: their own
+# SKIP state, never a silent pass.
+sg_path="$(grep '^ExecStart=' "$UNIT_DIR/herdr-worklog-bridge.service" | cut -d' ' -f1 | cut -d= -f2)"
+if [ ! -x "$sg_path" ]; then
+  echo "SKIP: ExecStart pins $sg_path, which does not exist here; systemd-analyze verify not run"
+elif command -v systemd-analyze >/dev/null 2>&1; then
   if out=$(systemd-analyze verify "$UNIT_DIR/herdr-worklog-bridge.service" 2>&1); then
     : # verified
   else
@@ -276,7 +290,6 @@ out=$(env PATH="$NOBIN" SYSTEMCTL_STUB_LOG="$TMP/systemctl.log" \
   /bin/bash "$SCRIPT" bridge-install 2>&1); rc=$?
 [ "$rc" -ne 0 ] || note "bridge-install without node: exited 0"
 grep -q "no node" <<<"$out" || note "bridge-install without node: no 'no node' line"
-[ -e "$TMP/systemctl.log" ] && note "bridge-install without node: systemctl was invoked anyway"
 [ -e "$TMP/systemctl.log" ] && note "bridge-install without node: systemctl was invoked anyway"
 
 # bridge-uninstall: disable, remove, reload
