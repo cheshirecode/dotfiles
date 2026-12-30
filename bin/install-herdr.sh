@@ -94,14 +94,12 @@ for src in "$SOURCE_DIR"/fleet-*.md; do
   link_template "$src" "$TEMPLATE_DIR/$(basename "$src")"
 done
 
-# Build and install the Go fleet CLI.
+# Build and install the Go fleet CLI atomically via packages/fleet/scripts/install.sh.
 if command -v go >/dev/null 2>&1; then
   if [[ $DRY_RUN -eq 1 ]]; then
-    echo "  [dry-run] go build -buildvcs=false -o $BIN_DIR/fleet ./cmd/fleet (in $FLEET_DIR)"
+    echo "  [dry-run] FLEET_INSTALL_BIN=$BIN_DIR/fleet $FLEET_DIR/scripts/install.sh"
   else
-    mkdir -p "$BIN_DIR"
-    ( cd "$FLEET_DIR" && go build -buildvcs=false -o "$BIN_DIR/fleet" ./cmd/fleet )
-    echo "  built binary: $BIN_DIR/fleet"
+    FLEET_INSTALL_BIN="$BIN_DIR/fleet" "$FLEET_DIR/scripts/install.sh"
   fi
 else
   echo "  warning: go not found on PATH — skipped building $BIN_DIR/fleet" >&2
