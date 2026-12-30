@@ -48,12 +48,36 @@ type Item struct {
 	Detail   string   `json:"detail,omitempty"`
 }
 
+// EscalationHint advises how to resolve an isolated conflict or failing gate
+// via an LLM lane. It is emitted ONLY when Run isolates an item; clean
+// zero-LLM merges never emit an escalation hint.
+type EscalationHint struct {
+	Action          string   `json:"action"`
+	Reason          string   `json:"reason"`
+	Branch          string   `json:"branch"`
+	BaseSHA         string   `json:"base_sha,omitempty"`
+	Worktree        string   `json:"worktree,omitempty"`
+	ConflictFiles   []string `json:"conflict_files,omitempty"`
+	CheckCmd        string   `json:"check_cmd,omitempty"`
+	ExitCode        *int     `json:"exit_code,omitempty"`
+	OutputTail      string   `json:"output_tail,omitempty"`
+	SuggestedPrompt string   `json:"suggested_prompt"`
+}
+
 // IsolatedItem reports a branch isolated as conflicted or failed during Run.
 type IsolatedItem struct {
-	ID     string `json:"id"`
-	Branch string `json:"branch"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	ID            string          `json:"id"`
+	Branch        string          `json:"branch"`
+	BaseSHA       string          `json:"base_sha,omitempty"`
+	Worktree      string          `json:"worktree,omitempty"`
+	Status        string          `json:"status"`
+	CheckCmd      string          `json:"check_cmd,omitempty"`
+	ExitCode      *int            `json:"exit_code,omitempty"`
+	StdoutTail    string          `json:"stdout_tail,omitempty"`
+	StderrTail    string          `json:"stderr_tail,omitempty"`
+	ConflictFiles []string        `json:"conflict_files,omitempty"`
+	Detail        string          `json:"detail,omitempty"`
+	Escalation    *EscalationHint `json:"escalation,omitempty"`
 }
 
 // RunOptions configures one batch merge queue execution.
@@ -67,13 +91,14 @@ type RunOptions struct {
 
 // RunResult summarizes the outcome of one batch merge queue execution.
 type RunResult struct {
-	Base     string         `json:"base"`
-	DryRun   bool           `json:"dry_run,omitempty"`
-	Merged   []string       `json:"merged"`
-	Isolated []IsolatedItem `json:"isolated"`
-	GateRuns int            `json:"gate_runs"`
-	NewHead  string         `json:"new_head,omitempty"`
-	Disjoint bool           `json:"disjoint"`
+	Base               string         `json:"base"`
+	DryRun             bool           `json:"dry_run,omitempty"`
+	Merged             []string       `json:"merged"`
+	Isolated           []IsolatedItem `json:"isolated"`
+	GateRuns           int            `json:"gate_runs"`
+	NewHead            string         `json:"new_head,omitempty"`
+	Disjoint           bool           `json:"disjoint"`
+	EscalationRequired bool           `json:"escalation_required,omitempty"`
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, string, int, error) {
@@ -95,23 +120,155 @@ func runGit(ctx context.Context, dir string, args ...string) (string, string, in
 	return stdout.String(), stderr.String(), -1, fmt.Errorf("exec git %s: %w", strings.Join(args, " "), err)
 }
 
-func runShell(ctx context.Context, dir, script string) (string, int, error) {
+func runShell(ctx context.Context, dir, script string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", script)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	var combined bytes.Buffer
-	cmd.Stdout = &combined
-	cmd.Stderr = &combined
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
-		return combined.String(), 0, nil
+		return stdout.String(), stderr.String(), 0, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return combined.String(), exitErr.ExitCode(), nil
+		return stdout.String(), stderr.String(), exitErr.ExitCode(), nil
 	}
-	return combined.String(), -1, fmt.Errorf("exec sh -c: %w", err)
+	return stdout.String(), stderr.String(), -1, fmt.Errorf("exec sh -c: %w", err)
+}
+
+const (
+	diagTailMaxLines = 40
+	diagTailMaxBytes = 2048
+)
+
+func tailOutput(s string, maxLines, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	out := strings.Join(lines, "\n")
+	if maxBytes > 0 && len(out) > maxBytes {
+		out = out[len(out)-maxBytes:]
+	}
+	return strings.TrimSpace(out)
+}
+
+func parseConflictFiles(output string) []string {
+	seen := map[string]bool{}
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		// git merge-tree --write-tree stage lines: "<mode> <oid> <stage>\t<path>"
+		if idx := strings.IndexByte(line, '\t'); idx > 0 {
+			fields := strings.Fields(line[:idx])
+			if len(fields) == 3 && (fields[2] == "1" || fields[2] == "2" || fields[2] == "3") {
+				path := strings.TrimSpace(line[idx+1:])
+				if path != "" {
+					seen[path] = true
+				}
+			}
+			continue
+		}
+		// git merge / merge-tree conflict messages: "CONFLICT (...): ... in <path>"
+		if strings.HasPrefix(line, "CONFLICT (") {
+			if inIdx := strings.LastIndex(line, " in "); inIdx >= 0 {
+				path := strings.TrimSpace(line[inIdx+4:])
+				if path != "" {
+					seen[path] = true
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	files := make([]string, 0, len(seen))
+	for f := range seen {
+		files = append(files, f)
+	}
+	sort.Strings(files)
+	return files
+}
+
+func buildIsolatedItem(
+	it Item,
+	baseSHA, status, checkCmd string,
+	exitCode *int,
+	stdout, stderr string,
+	conflictFiles []string,
+	detail string,
+) IsolatedItem {
+	stdoutTail := tailOutput(stdout, diagTailMaxLines, diagTailMaxBytes)
+	stderrTail := tailOutput(stderr, diagTailMaxLines, diagTailMaxBytes)
+	if len(conflictFiles) == 0 && status == StatusConflicted {
+		conflictFiles = parseConflictFiles(detail)
+	}
+
+	reason := "check_failed"
+	outputTail := stderrTail
+	if outputTail == "" {
+		outputTail = stdoutTail
+	}
+	if outputTail == "" {
+		outputTail = tailOutput(detail, diagTailMaxLines, diagTailMaxBytes)
+	}
+
+	var prompt string
+	if status == StatusConflicted {
+		reason = "merge_conflict"
+		filesDesc := strings.Join(conflictFiles, ", ")
+		if filesDesc == "" {
+			filesDesc = "conflicting files listed in detail"
+		}
+		prompt = fmt.Sprintf(
+			"Resolve merge conflict on branch %s (base %s, worktree %s) affecting: %s. Rebase or merge onto base, verify checks pass, and re-enqueue.",
+			it.Branch, baseSHA, it.Worktree, filesDesc,
+		)
+	} else {
+		codeStr := "unknown"
+		if exitCode != nil {
+			codeStr = fmt.Sprintf("%d", *exitCode)
+		}
+		prompt = fmt.Sprintf(
+			"Fix failing merge gate on branch %s (base %s, worktree %s): `%s` exited %s. Inspect stdout/stderr tail, fix on branch, and re-enqueue.",
+			it.Branch, baseSHA, it.Worktree, checkCmd, codeStr,
+		)
+	}
+
+	return IsolatedItem{
+		ID:            it.ID,
+		Branch:        it.Branch,
+		BaseSHA:       baseSHA,
+		Worktree:      it.Worktree,
+		Status:        status,
+		CheckCmd:      checkCmd,
+		ExitCode:      exitCode,
+		StdoutTail:    stdoutTail,
+		StderrTail:    stderrTail,
+		ConflictFiles: conflictFiles,
+		Detail:        detail,
+		Escalation: &EscalationHint{
+			Action:          "escalate_to_llm",
+			Reason:          reason,
+			Branch:          it.Branch,
+			BaseSHA:         baseSHA,
+			Worktree:        it.Worktree,
+			ConflictFiles:   conflictFiles,
+			CheckCmd:        checkCmd,
+			ExitCode:        exitCode,
+			OutputTail:      outputTail,
+			SuggestedPrompt: prompt,
+		},
+	}
 }
 
 func repoKey(ctx context.Context, repoDir string) (string, error) {
@@ -495,12 +652,8 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			}
 			if code == 1 {
 				detail := strings.TrimSpace(out + "\n" + stderr)
-				iso := IsolatedItem{
-					ID:     it.ID,
-					Branch: it.Branch,
-					Status: StatusConflicted,
-					Detail: detail,
-				}
+				exitCode := code
+				iso := buildIsolatedItem(it, baseSHA, StatusConflicted, "", &exitCode, out, stderr, parseConflictFiles(detail), detail)
 				res.Isolated = append(res.Isolated, iso)
 				isolatedByID[it.ID] = iso
 				continue
@@ -596,6 +749,9 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 
 		return persistQueueUpdates(jsonPath, items, mergedIDs, isolatedByID)
 	})
+	if len(res.Isolated) > 0 {
+		res.EscalationRequired = true
+	}
 	return res, err
 }
 
@@ -615,10 +771,15 @@ func persistQueueUpdates(jsonPath string, items []Item, mergedIDs map[string]boo
 }
 
 type subsetTestResult struct {
-	passed      bool
-	headSHA     string
-	conflictIdx int
-	detail      string
+	passed        bool
+	headSHA       string
+	conflictIdx   int
+	detail        string
+	checkCmd      string
+	exitCode      *int
+	stdout        string
+	stderr        string
+	conflictFiles []string
 }
 
 func testSubset(ctx context.Context, repoDir, baseSHA string, subset []Item, checkCmd string, gateRuns *int) (subsetTestResult, error) {
@@ -647,25 +808,50 @@ func testSubset(ctx context.Context, repoDir, baseSHA string, subset []Item, che
 			return subsetTestResult{}, err
 		}
 		if code != 0 {
+			exitCode := code
+			detail := strings.TrimSpace(out + "\n" + stderr)
+			uOut, _, uCode, uErr := runGit(ctx, wtDir, "diff", "--name-only", "--diff-filter=U")
+			var conflictFiles []string
+			if uErr == nil && uCode == 0 {
+				for _, line := range strings.Split(strings.TrimSpace(uOut), "\n") {
+					if f := strings.TrimSpace(line); f != "" {
+						conflictFiles = append(conflictFiles, f)
+					}
+				}
+				sort.Strings(conflictFiles)
+			}
+			if len(conflictFiles) == 0 {
+				conflictFiles = parseConflictFiles(detail)
+			}
 			return subsetTestResult{
-				passed:      false,
-				conflictIdx: i,
-				detail:      strings.TrimSpace(out + "\n" + stderr),
+				passed:        false,
+				conflictIdx:   i,
+				detail:        detail,
+				exitCode:      &exitCode,
+				stdout:        out,
+				stderr:        stderr,
+				conflictFiles: conflictFiles,
 			}, nil
 		}
 	}
 
 	if strings.TrimSpace(checkCmd) != "" {
 		*gateRuns++
-		out, code, err := runShell(ctx, wtDir, checkCmd)
+		stdout, stderr, code, err := runShell(ctx, wtDir, checkCmd)
 		if err != nil {
 			return subsetTestResult{}, err
 		}
 		if code != 0 {
+			exitCode := code
+			detail := strings.TrimSpace(strings.TrimSpace(stdout) + "\n" + strings.TrimSpace(stderr))
 			return subsetTestResult{
 				passed:      false,
 				conflictIdx: -1,
-				detail:      strings.TrimSpace(out),
+				detail:      strings.TrimSpace(detail),
+				checkCmd:    checkCmd,
+				exitCode:    &exitCode,
+				stdout:      stdout,
+				stderr:      stderr,
 			}, nil
 		}
 	}
@@ -701,20 +887,15 @@ func verifyAndBisect(
 		return clean, tr.headSHA, nil
 	}
 
-	recordIso := func(it Item, status, detail string) {
-		iso := IsolatedItem{
-			ID:     it.ID,
-			Branch: it.Branch,
-			Status: status,
-			Detail: detail,
-		}
+	recordIso := func(it Item, status string, r subsetTestResult) {
+		iso := buildIsolatedItem(it, baseSHA, status, r.checkCmd, r.exitCode, r.stdout, r.stderr, r.conflictFiles, r.detail)
 		isolatedByID[it.ID] = iso
 		*isolatedOut = append(*isolatedOut, iso)
 	}
 
 	if tr.conflictIdx >= 0 && tr.conflictIdx < len(clean) {
 		bad := clean[tr.conflictIdx]
-		recordIso(bad, StatusConflicted, tr.detail)
+		recordIso(bad, StatusConflicted, tr)
 		rest := make([]Item, 0, len(clean)-1)
 		rest = append(rest, clean[:tr.conflictIdx]...)
 		rest = append(rest, clean[tr.conflictIdx+1:]...)
@@ -725,7 +906,7 @@ func verifyAndBisect(
 	}
 
 	if len(clean) == 1 {
-		recordIso(clean[0], StatusFailed, tr.detail)
+		recordIso(clean[0], StatusFailed, tr)
 		return nil, "", nil
 	}
 
@@ -747,7 +928,7 @@ func verifyAndBisect(
 			if r.conflictIdx >= 0 {
 				st = StatusConflicted
 			}
-			recordIso(group[0], st, r.detail)
+			recordIso(group[0], st, r)
 			return nil, "", nil
 		}
 		mid := len(group) / 2
@@ -809,7 +990,7 @@ func verifyAndBisect(
 			for len(kept) > 1 {
 				drop := kept[len(kept)-1]
 				kept = kept[:len(kept)-1]
-				recordIso(drop, StatusFailed, comb.detail)
+				recordIso(drop, StatusFailed, comb)
 				re, err := testSubset(ctx, repoDir, baseSHA, kept, checkCmd, gateRuns)
 				if err != nil {
 					return nil, "", err
@@ -827,7 +1008,7 @@ func verifyAndBisect(
 				if last.passed {
 					return kept, last.headSHA, nil
 				}
-				recordIso(kept[0], StatusFailed, last.detail)
+				recordIso(kept[0], StatusFailed, last)
 				return nil, "", nil
 			}
 		}

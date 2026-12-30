@@ -6033,7 +6033,28 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 	_, _ = fmt.Fprintf(deps.Stdout, "merge run: base=%s dry_run=%v disjoint=%v gate_runs=%d merged=%d isolated=%d\n",
 		res.Base, res.DryRun, res.Disjoint, res.GateRuns, len(res.Merged), len(res.Isolated))
 	for _, iso := range res.Isolated {
-		_, _ = fmt.Fprintf(deps.Stdout, "  isolated: %s (%s) status=%s\n", iso.Branch, iso.ID, iso.Status)
+		_, _ = fmt.Fprintf(deps.Stdout, "  isolated: %s (%s) status=%s base_sha=%s worktree=%s\n",
+			iso.Branch, iso.ID, iso.Status, iso.BaseSHA, iso.Worktree)
+		if len(iso.ConflictFiles) > 0 {
+			_, _ = fmt.Fprintf(deps.Stdout, "    conflict_files: %s\n", strings.Join(iso.ConflictFiles, ", "))
+		}
+		if iso.CheckCmd != "" {
+			codeStr := "unknown"
+			if iso.ExitCode != nil {
+				codeStr = fmt.Sprintf("%d", *iso.ExitCode)
+			}
+			_, _ = fmt.Fprintf(deps.Stdout, "    check_cmd: %s (exit %s)\n", iso.CheckCmd, codeStr)
+		}
+		if iso.StdoutTail != "" {
+			_, _ = fmt.Fprintf(deps.Stdout, "    stdout_tail: %s\n", strings.ReplaceAll(iso.StdoutTail, "\n", "\n      "))
+		}
+		if iso.StderrTail != "" {
+			_, _ = fmt.Fprintf(deps.Stdout, "    stderr_tail: %s\n", strings.ReplaceAll(iso.StderrTail, "\n", "\n      "))
+		}
+		if iso.Escalation != nil {
+			_, _ = fmt.Fprintf(deps.Stdout, "    escalation: action=%s reason=%s prompt=%q\n",
+				iso.Escalation.Action, iso.Escalation.Reason, iso.Escalation.SuggestedPrompt)
+		}
 	}
 	return rc
 }

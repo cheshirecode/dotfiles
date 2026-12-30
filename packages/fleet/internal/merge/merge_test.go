@@ -2,6 +2,7 @@ package merge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -487,5 +488,215 @@ func TestRun_MergeTreeFatalError(t *testing.T) {
 	}
 	if len(res.Isolated) != 0 {
 		t.Fatalf("fatal merge-tree error must not be laundered into isolated conflict: %+v", res.Isolated)
+	}
+}
+
+func makeWorktreeBranch(t *testing.T, repo, branch, file, content string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), strings.ReplaceAll(branch, "/", "-"))
+	gitMust(t, repo, "worktree", "add", "-b", branch, wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, file), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return wt
+}
+
+func TestRun_CleanZeroLLMCommitEnqueueRunFFOnly(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	baseSHA := gitMust(t, repo, "rev-parse", "main")
+	wt := makeWorktreeBranch(t, repo, "fleet/clean-1", "clean.txt", "ok\n")
+
+	ce, err := CommitAndEnqueue(ctx, stateDir, wt, "main", "feat: clean change", CommitOptions{SkipLeakGuard: true})
+	if err != nil {
+		t.Fatalf("CommitAndEnqueue error: %v", err)
+	}
+	if ce.Commit.State != "committed" || ce.Commit.CommitSHA == "" {
+		t.Fatalf("unexpected commit result: %+v", ce.Commit)
+	}
+	if got := gitMust(t, repo, "rev-parse", "main"); got != baseSHA {
+		t.Fatalf("main moved before Run: got %s want %s", got, baseSHA)
+	}
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "test -f clean.txt",
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(res.Merged) != 1 || res.Merged[0] != "fleet/clean-1" {
+		t.Fatalf("expected fleet/clean-1 merged, got %+v", res)
+	}
+	if len(res.Isolated) != 0 {
+		t.Fatalf("expected no isolated items on clean merge, got %+v", res.Isolated)
+	}
+	if res.NewHead != ce.Commit.CommitSHA {
+		t.Fatalf("expected ff-only NewHead=%s, got %s", ce.Commit.CommitSHA, res.NewHead)
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := payload["escalation_required"]; ok && v == true {
+		t.Fatalf("clean zero-LLM merge must NOT set escalation_required=true: %s", string(raw))
+	}
+	if strings.Contains(string(raw), "escalate_to_llm") {
+		t.Fatalf("clean zero-LLM merge must NOT emit escalation hint: %s", string(raw))
+	}
+}
+
+func TestRun_FailingCheckIsolatedWithDiagnosticsAndEscalation(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	baseSHA := gitMust(t, repo, "rev-parse", "main")
+	wt := makeWorktreeBranch(t, repo, "fleet/fail-check", "feature.txt", "boom\n")
+	if _, err := CommitAndEnqueue(ctx, stateDir, wt, "main", "feat: fail check", CommitOptions{SkipLeakGuard: true}); err != nil {
+		t.Fatalf("CommitAndEnqueue error: %v", err)
+	}
+
+	checkCmd := "echo check-stdout-line; echo check-stderr-line >&2; exit 42"
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: checkCmd,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if got := gitMust(t, repo, "rev-parse", "main"); got != baseSHA {
+		t.Fatalf("main must remain untouched on failing gate: got %s want %s", got, baseSHA)
+	}
+	if len(res.Merged) != 0 || len(res.Isolated) != 1 {
+		t.Fatalf("expected 0 merged and 1 isolated, got %+v", res)
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		EscalationRequired bool             `json:"escalation_required"`
+		Isolated           []map[string]any `json:"isolated"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.EscalationRequired {
+		t.Fatalf("expected escalation_required=true on failing gate, got JSON: %s", string(raw))
+	}
+	iso := payload.Isolated[0]
+	if iso["base_sha"] != baseSHA {
+		t.Fatalf("expected isolated base_sha=%s, got %v", baseSHA, iso["base_sha"])
+	}
+	if iso["worktree"] == nil || !strings.Contains(iso["worktree"].(string), "fleet-fail-check") {
+		t.Fatalf("expected isolated worktree path, got %v", iso["worktree"])
+	}
+	if iso["check_cmd"] != checkCmd {
+		t.Fatalf("expected isolated check_cmd=%q, got %v", checkCmd, iso["check_cmd"])
+	}
+	if code, ok := iso["exit_code"].(float64); !ok || int(code) != 42 {
+		t.Fatalf("expected isolated exit_code=42, got %v", iso["exit_code"])
+	}
+	if st, ok := iso["stdout_tail"].(string); !ok || !strings.Contains(st, "check-stdout-line") {
+		t.Fatalf("expected stdout_tail containing check-stdout-line, got %v", iso["stdout_tail"])
+	}
+	if se, ok := iso["stderr_tail"].(string); !ok || !strings.Contains(se, "check-stderr-line") {
+		t.Fatalf("expected stderr_tail containing check-stderr-line, got %v", iso["stderr_tail"])
+	}
+	esc, ok := iso["escalation"].(map[string]any)
+	if !ok || esc["action"] != "escalate_to_llm" || esc["reason"] != "check_failed" {
+		t.Fatalf("expected escalation hint with action=escalate_to_llm reason=check_failed, got %v", iso["escalation"])
+	}
+	if sp, ok := esc["suggested_prompt"].(string); !ok || !strings.Contains(sp, "fleet/fail-check") {
+		t.Fatalf("expected suggested_prompt naming branch, got %v", esc["suggested_prompt"])
+	}
+}
+
+func TestRun_MergeConflictIsolatedWithConflictFilesAndEscalation(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	// Advance main on shared.txt line1, then conflict from a worker worktree branched at base.
+	origBase := gitMust(t, repo, "rev-parse", "main")
+	wt := filepath.Join(t.TempDir(), "fleet-conflict")
+	gitMust(t, repo, "worktree", "add", "-b", "fleet/conflict", wt, origBase)
+	if err := os.WriteFile(filepath.Join(wt, "shared.txt"), []byte("worker-line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("main-line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, repo, "add", "shared.txt")
+	gitMust(t, repo, "commit", "-m", "main edits shared.txt")
+	mainSHA := gitMust(t, repo, "rev-parse", "main")
+
+	if _, err := CommitAndEnqueue(ctx, stateDir, wt, "main", "feat: conflicting edit", CommitOptions{SkipLeakGuard: true}); err != nil {
+		t.Fatalf("CommitAndEnqueue error: %v", err)
+	}
+
+	res, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+		CheckCmd: "true",
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if got := gitMust(t, repo, "rev-parse", "main"); got != mainSHA {
+		t.Fatalf("main must remain untouched on merge conflict: got %s want %s", got, mainSHA)
+	}
+	if len(res.Merged) != 0 || len(res.Isolated) != 1 {
+		t.Fatalf("expected 0 merged and 1 isolated, got %+v", res)
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		EscalationRequired bool             `json:"escalation_required"`
+		Isolated           []map[string]any `json:"isolated"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.EscalationRequired {
+		t.Fatalf("expected escalation_required=true on merge conflict, got JSON: %s", string(raw))
+	}
+	iso := payload.Isolated[0]
+	if iso["base_sha"] != mainSHA {
+		t.Fatalf("expected isolated base_sha=%s, got %v", mainSHA, iso["base_sha"])
+	}
+	if iso["worktree"] == nil || !strings.Contains(iso["worktree"].(string), "fleet-conflict") {
+		t.Fatalf("expected isolated worktree path, got %v", iso["worktree"])
+	}
+	cf, ok := iso["conflict_files"].([]any)
+	if !ok || len(cf) != 1 || cf[0] != "shared.txt" {
+		t.Fatalf("expected conflict_files=[shared.txt], got %v (json=%s)", iso["conflict_files"], string(raw))
+	}
+	esc, ok := iso["escalation"].(map[string]any)
+	if !ok || esc["action"] != "escalate_to_llm" || esc["reason"] != "merge_conflict" {
+		t.Fatalf("expected escalation hint with action=escalate_to_llm reason=merge_conflict, got %v", iso["escalation"])
+	}
+	if sp, ok := esc["suggested_prompt"].(string); !ok || !strings.Contains(sp, "shared.txt") {
+		t.Fatalf("expected suggested_prompt naming conflicting file, got %v", esc["suggested_prompt"])
 	}
 }
