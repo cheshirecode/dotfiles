@@ -25,7 +25,7 @@ A 6-agent `/council` (`2` research angles, `1` discussion agent, `3` independent
 
 2. **Lineage-keyed logical hierarchy (`fleet.parent_lineage`).**
    - `parentContext` resolves the caller's durable lineage key (`fleet.lineage`, else `Name`, else `Address`). `cmdNew` stamps `fleet.parent_lineage=<key>` atomically at spawn (unless overridden), and `cmdCycle` preserves `fleet.parent_lineage` on replacements.
-   - `cmdReport` resolves `fleet.parent_lineage` to the unique non-retired live terminal carrying that `fleet.lineage` (via `lineage.RetiredAddresses`). Zero or multiple live matches fail closed with exit `3`. It falls back to `hc` `term.Parent` only when `fleet.parent_lineage` is unset.
+   - `cmdReport` resolves `fleet.parent_lineage` to the unique non-retired live terminal carrying that `fleet.lineage` (via `lineage.RetiredAddresses`). Zero or multiple live matches fail closed with exit `3`. It falls back to `hc` `term.Parent` only when `fleet.parent_lineage` is unset. *(Amended by [ADR-0022 §1](0022-two-phase-lineage-messaging-and-space-isolation.md) for two-phase lineage messaging.)*
    - `cmdTree`, `liveChildrenOf`, and `station.FilterScope` (`fleet who`) resolve parent-child and sibling edges via `fleet.parent_lineage` first, falling back to `term.Parent` only for legacy terminals lacking `fleet.parent_lineage`.
    - In multi-level trees (`gen 0 -> gen 1 -> gen 2`), respawning at any depth swaps only the live terminal holding that lineage; upward, downward, and sibling edges stay intact regardless of respawn order.
 
@@ -37,7 +37,7 @@ A 6-agent `/council` (`2` research angles, `1` discussion agent, `3` independent
 4. **Fail-closed cascade-kill guards on both `cmdClose` and `cmdCycle`.**
    - `hc.Terminal` unmarshals `DieWithParent *bool` (`json:"die_with_parent,omitempty"`) with helper `DiesWithParent()`. Using `*bool` distinguishes absent/older-`hc` fields from explicit `true`/`false`.
    - `dieWithParentChildren` inspects live terminals (enriching via `hc get` when `parent` or `die_with_parent` is missing from `hc ls`) and returns any live terminal whose `parent == target && die_with_parent == true`. If `hc get` or `hc ls` fails during inspection, the guard fails closed with exit `3` unless `--cascade` is explicitly passed.
-   - `fleet close` refuses with exit `3` (naming dependent children or the unverified terminal, without calling `kill` or `rm`) unless `--cascade` is explicitly passed.
+   - `fleet close` refuses with exit `3` (naming dependent children or the unverified terminal, without calling `kill` or `rm`) unless `--cascade` is explicitly passed. *(Amended by [ADR-0014 §3](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md) for bound-child close refusal.)*
    - `fleet cycle` runs the guard **pre-flight before spawning**, recording the cycle, or sending handoff mail: it refuses with exit `3` (no duplicate replacement leaked, no premature `"cycled"` mail) unless `--keep-old` or `--cascade` is passed. `--force` overrides telemetry thresholds **only** and never bypasses cascade-kill protection.
 
 5. **Post-spawn label mutation and legacy fleet rehoming.**

@@ -15,7 +15,7 @@ Even after fixing the status source, naive auto-respawn creates a second failure
 ### 1. Fail-closed idle-only gate
 - Read runtime state from `detail.Status.State` as the primary source, falling back to `detail.Labels["fleet.status"]` only when `Status.State` is empty (never overriding a non-empty `Status.State`). Bare `detail.Labels["status"]` is explicitly dropped.
 - This extends `ADR-0009`'s zero-LLM station with a third mechanical responsibility (fail-closed respawn backoff and ready/busy signaling; still zero LLM and no planning).
-- Auto-respawn fires **only** when the peer's status is explicitly `"idle"` or `"done"` **and** has remained eligible past a short configurable grace period (e.g., `RESPAWN_IDLE_GRACE`, default `10s`).
+- Auto-respawn fires **only** when the peer's status is explicitly `"idle"` or `"done"` *(design note: the proposed `RESPAWN_IDLE_GRACE` `10s` timer is **not currently implemented in code**; auto-respawn evaluates explicit `"idle"`/`"done"` immediately without a grace window)*.
 - `"working"`, `"blocked"`, `"unknown"`, or empty string `""` **never** trigger auto-respawn. Missing or unreadable status fails closed.
 
 ### 2. Mechanical exponential backoff (zero LLM, zero busy-loop)
@@ -37,7 +37,7 @@ Sessions push lifecycle boundaries directly to the station over its local Unix s
   - Sets a mechanical lease preventing auto-respawn until `busy_until = now + ttl` expires or `fleet ready-to-cycle` clears it.
   - Default TTL: `10m`. Bounded maximum TTL (e.g., `60m`); requests exceeding the cap are rejected (exit `2`, HTTP `400`).
 - **One-shot advisory mail**:
-  - The station emits at most **one** non-repeating advisory mail per threshold crossing or lease expiry (`warned_at` guards deduplication), telling the busy session that it is over `RESPAWN_TOKENS` and how to run `fleet ready-to-cycle` or `fleet busy --ttl <dur> --reason <text>`.
+  - The station emits at most **one** non-repeating advisory mail per threshold crossing or lease expiry (`warned_at` guards deduplication), bounded by a **5m budget-mail cooldown** (`DefaultBudgetMailCooldown = 5 * time.Minute` via `hasRecentBudgetMail` in `station.go`) so telemetry oscillation cannot emit duplicate `"context budget exceeded"` mails within 5 minutes. Tells the busy session that it is over `RESPAWN_TOKENS` and how to run `fleet ready-to-cycle` or `fleet busy --ttl <dur> --reason <text>`.
   - Re-arm `warned_at` only when the peer drops below threshold, rotates to a new generation, or an active `busy_until` lease expires while still over budget.
 
 ### 4. Per-peer respawn state schema
@@ -56,7 +56,7 @@ Stored by the station keyed by `fleet.lineage` (persisted alongside station stat
 
 | Command | HTTP endpoint | Request JSON | Success JSON |
 | --- | --- | --- | --- |
-| `fleet ready-to-cycle [--note TEXT]` | `POST /respawn/ready` | `{"lineage","address","note"}` | `{"ok":true,"ready_flag":true,"cycle_triggered":bool}` |
+| `fleet ready-to-cycle [--note TEXT]` | `POST /respawn/ready` | `{"lineage","address","note"}` | `{"schema_version":1,"ok":true,"key":"...","ready_flag":true,"cycle_triggered":bool,"in_flight":bool,"reason":"..."}` *(async cycle initiation; `in_flight` and `reason` omitted when unset)* |
 | `fleet busy [--ttl DUR] [--reason TEXT]` | `POST /respawn/busy` | `{"lineage","address","ttl","reason"}` | `{"ok":true,"busy_until":"...","busy_reason":"..."}` |
 
 Request keying and offline asymmetry:
