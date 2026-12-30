@@ -83,6 +83,52 @@ if (!mcpKinds) {
   }
 }
 
+// --- recommended_kinds ---
+const CORE_KINDS = [
+  "impl", "review", "plan", "ops", "proposal",
+  "project", "cleanup", "tooling", "bugfix", "design",
+];
+const rec = schema.recommended_kinds;
+if (!Array.isArray(rec) || rec.length === 0) {
+  bad("task-schema.json exposes no non-empty recommended_kinds array");
+} else {
+  const notInKinds = rec.filter((k) => !schema.kinds.includes(k));
+  const missingCore = CORE_KINDS.filter((k) => !rec.includes(k));
+  const dupes = rec.filter((k, i) => rec.indexOf(k) !== i);
+  if (notInKinds.length === 0 && missingCore.length === 0 && dupes.length === 0 && rec.length === CORE_KINDS.length) {
+    ok(`recommended_kinds holds the ${CORE_KINDS.length} core kinds and is a subset of kinds`);
+  } else {
+    bad(`recommended_kinds mismatch — not in kinds: [${notInKinds.join(", ")}]; missing core: [${missingCore.join(", ")}]; dupes: [${dupes.join(", ")}]; count: ${rec.length}`);
+  }
+
+  const createTool = byName["memory_task_create"];
+  const desc = createTool?.description || "";
+  const kindDesc = createTool?.inputSchema?.properties?.kind?.description || "";
+  const missingInDesc = rec.filter((k) => !desc.includes(k));
+  const missingInKindDesc = rec.filter((k) => !kindDesc.includes(k));
+  if (missingInDesc.length === 0 && missingInKindDesc.length === 0) {
+    ok("memory_task_create surfaces recommended_kinds in tool description and kind schema hint");
+  } else {
+    bad(`memory_task_create does not surface recommended_kinds — missing from description: [${missingInDesc.join(", ")}]; missing from kind description: [${missingInKindDesc.join(", ")}]`);
+  }
+}
+
+// --- deprecated_frontmatter ---
+const DEPRECATED_KEYS = ["worklog_id", "timestamp", "type"];
+const deprecated = schema.deprecated_frontmatter;
+if (!deprecated || typeof deprecated !== "object" || Array.isArray(deprecated)) {
+  bad("task-schema.json exposes no deprecated_frontmatter metadata object");
+} else {
+  const missingKeys = DEPRECATED_KEYS.filter(
+    (k) => typeof deprecated[k] !== "string" || deprecated[k].trim().length === 0
+  );
+  if (missingKeys.length === 0) {
+    ok(`deprecated_frontmatter lists legacy write-deprecated keys with reasons (${DEPRECATED_KEYS.join(", ")})`);
+  } else {
+    bad(`deprecated_frontmatter missing keys or empty reasons: [${missingKeys.join(", ")}]`);
+  }
+}
+
 // --- statuses an agent may set ---
 const mcpStatuses = enumOf("memory_checkpoint", "status");
 const writable = schema.statuses.agent_writable;

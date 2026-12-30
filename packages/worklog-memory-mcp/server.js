@@ -73,6 +73,10 @@ try {
   process.exit(78);
 }
 const KINDS = SCHEMA.kinds;
+const RECOMMENDED_KINDS =
+  Array.isArray(SCHEMA.recommended_kinds) && SCHEMA.recommended_kinds.length > 0
+    ? SCHEMA.recommended_kinds
+    : KINDS;
 // What a tool may SET, which is not what may EXIST. `archived` is valid in a
 // committed file but is withheld here: reaching it also moves the file from
 // active/ to archive/, so writing the frontmatter alone is not the transition.
@@ -278,10 +282,10 @@ server.tool(
 
 server.tool(
   "memory_task_create",
-  "Create a new task file (draft) in the vault and commit it. Body is markdown after the frontmatter.",
+  `Create a new task file (draft) in the vault and commit it. Body is markdown after the frontmatter. Recommended kinds: ${RECOMMENDED_KINDS.join(", ")} (all ${KINDS.length} schema kinds remain accepted for backward compatibility).`,
   {
     slug: z.string().regex(SLUG),
-    kind: z.enum([...KINDS]).default("plan"),
+    kind: z.enum([...KINDS]).default("plan").describe(`Recommended: ${RECOMMENDED_KINDS.join(", ")}. Full schema set accepted for backward compatibility.`),
     context: z.string().min(1),
     next_action: z.string().min(1),
   },
