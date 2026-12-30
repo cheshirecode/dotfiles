@@ -284,11 +284,15 @@ type QuotaResponse struct {
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
 type BudgetSnapshot struct {
-	Address        string           `json:"address"`
-	Name           string           `json:"name"`
-	Lineage        string           `json:"lineage,omitempty"`
-	ParentLineage  string           `json:"parent_lineage,omitempty"`
-	Lifecycle      string           `json:"lifecycle,omitempty"`
+	Address       string `json:"address"`
+	Name          string `json:"name"`
+	Lineage       string `json:"lineage,omitempty"`
+	ParentLineage string `json:"parent_lineage,omitempty"`
+	Lifecycle     string `json:"lifecycle,omitempty"`
+	// State mirrors the hc terminal state ("live"/"exited"), distinct from
+	// the agent Status (ADR-0029 §1.3 wake guard reads it). Additive;
+	// unknown/empty means undetermined.
+	State          string           `json:"state,omitempty"`
 	Status         string           `json:"status,omitempty"`
 	Telemetry      telemetry.Result `json:"telemetry"`
 	PID            int              `json:"pid,omitempty"`
@@ -1827,6 +1831,7 @@ func (s *Server) collectBudgetsFromSnapshot(ctx context.Context, ts *tickSnapsho
 			Lineage:        detail.Labels["fleet.lineage"],
 			ParentLineage:  detail.Labels["fleet.parent_lineage"],
 			Lifecycle:      ts.lifecycles[detail.Address],
+			State:          detail.State,
 			Status:         status,
 			Telemetry:      res,
 			PID:            detail.PID,
@@ -2761,10 +2766,51 @@ func (s *Server) shouldWake(key, status string, now time.Time) bool {
 	return false
 }
 
+// wakeAbsentStates are the terminal states proving a peer is not live
+// (ADR-0029 §1.3): an exited/closed/absent terminal cannot act on a wake
+// notice, so notifying its parent would raise a ghost alert. Unknown and
+// empty are deliberately absent from this set — a state the probe could not
+// determine must never silence a blocked/error alert (fail open).
+var wakeAbsentStates = map[string]struct{}{
+	"exited": {},
+	"closed": {},
+	"absent": {},
+}
+
+// peerAbsentForWake reports whether snap proves the peer cannot act on a
+// wake notice: its terminal state is explicitly non-live, or its address was
+// retired by a later lineage cycle (a replacement owns the address). Errors
+// reading lineage history fail open — an unreadable record must not silence
+// a real peer's alert (ADR-0029 §1.3).
+func (s *Server) peerAbsentForWake(snap BudgetSnapshot) bool {
+	if _, gone := wakeAbsentStates[strings.ToLower(strings.TrimSpace(snap.State))]; gone {
+		return true
+	}
+	addr := strings.TrimSpace(snap.Address)
+	lineageID := strings.TrimSpace(snap.Lineage)
+	if addr == "" || lineageID == "" || strings.TrimSpace(s.stateDir) == "" {
+		return false
+	}
+	retired, err := lineage.RetiredAddresses(s.stateDir, lineageID)
+	if err != nil {
+		return false
+	}
+	return retired[addr]
+}
+
 // maybeNotifyPeerState emits a debounced parent notification when a peer
 // enters or remains past the debounce window in blocked/error state.
+// ADR-0029 §1.3: peers proven not live — exited/closed/absent terminal
+// state, or an address retired by a later lineage cycle — never enqueue a
+// notice (ghost-alert guard), and the guard runs before the debounce edge is
+// consumed so a ghost cannot delay its live replacement's wake (both share
+// the lineage respawn key). The appended message stamps PeerRef with the
+// respawn key so parents can correlate wakes with peers.
 func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.Time) {
 	if strings.TrimSpace(key) == "" {
+		return
+	}
+	if s.peerAbsentForWake(snap) {
 		return
 	}
 	if !s.shouldWake(key, snap.Status, now) {
@@ -2777,10 +2823,11 @@ func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.
 	state := strings.ToLower(strings.TrimSpace(snap.Status))
 	body := fmt.Sprintf("peer %s (%s) is %s", snap.Name, key, state)
 	if _, err := mail.Append(s.stateDir, target, mail.Message{
-		From: "station",
-		To:   target,
-		Kind: systemNoticeKind,
-		Body: body,
+		From:    "station",
+		To:      target,
+		Kind:    systemNoticeKind,
+		Body:    body,
+		PeerRef: key,
 	}); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "station: wake notice for %s to %s failed: %v\n", key, target, err)
 	}
