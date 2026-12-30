@@ -71,7 +71,7 @@ func TestRedactSnapshotScrubsFreeText(t *testing.T) {
 		BuildID: "abc123",
 		Station: StationView{Socket: "/tmp/x", Detail: "Bearer abcdef0123456789"},
 		Sessions: []SessionView{{
-			Name:  "fl0-x",
+			Name:   "fl0-x",
 			Keeper: KeeperView{LastError: "ghp_0123456789abcdefXYZ in " + token},
 		}},
 		Board: BoardView{Cards: []BoardCardView{{Title: "hold ghp_0123456789abcdefXYZ"}}},

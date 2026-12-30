@@ -692,10 +692,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 // states:
 //   - ok:       station is running and build_id matches CLI BuildID
 //   - mismatch: station is running with a different build_id (fails doctor,
-//               names `fleet station reload`)
+//     names `fleet station reload`)
 //   - absent:   station is stopped (missing socket or unavailable/stale socket)
 //   - unknown:  station omits build_id (older daemon) or returns a health error
-//               (fails doctor; omitted build_id names `fleet station reload`)
+//     (fails doctor; omitted build_id names `fleet station reload`)
 func doctorStationBuildID(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
 	cliBuildID := strings.TrimSpace(BuildID)
 	if cliBuildID == "" {
@@ -736,10 +736,10 @@ var routerStandardLanes = []string{"orchestrator", "coder", "mechanic", "reviewe
 // routerRowState derives the four-state verdict for the doctor router row:
 //   - unknown: the config is unparseable (resolution cannot even start)
 //   - absent:  the tier table yields NO standard lanes (router package
-//              missing/stripped) — absent never reads as ok, but like the
-//              other absent rows it does not fail doctor by itself
+//     missing/stripped) — absent never reads as ok, but like the
+//     other absent rows it does not fail doctor by itself
 //   - broken:  the tier table is missing some lanes, or the sample
-//              resolution failed (e.g. no harness on PATH)
+//     resolution failed (e.g. no harness on PATH)
 //   - ok:      the table loads and a sample lane resolves without error
 func routerRowState(cfgErr error, missingLanes []string, resolveErr error) (string, bool) {
 	switch {
@@ -4259,7 +4259,8 @@ func routeSpawn(ctx context.Context, lane, task, harness, model string, cfg *con
 	return harness, model
 }
 
-func parentContext(ctx context.Context, parentID string, deps Deps) (int, string, string) {	termID := parentID
+func parentContext(ctx context.Context, parentID string, deps Deps) (int, string, string) {
+	termID := parentID
 	if termID == "" {
 		termID = deps.Getenv("HC_TERMINAL_ID")
 	}

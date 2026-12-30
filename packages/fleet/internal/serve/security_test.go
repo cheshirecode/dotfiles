@@ -52,14 +52,14 @@ func TestValidateLoopbackAddr(t *testing.T) {
 		}
 	}
 	badCases := []string{
-		"0.0.0.0:8787",     // wildcard IPv4
-		"::",               // wildcard IPv6, no port
+		"0.0.0.0:8787",      // wildcard IPv4
+		"::",                // wildcard IPv6, no port
 		"192.168.1.10:8787", // LAN
-		":8787",            // empty host
-		"example.com:8787", // hostname, not an IP literal
-		"127.0.0.1:99999",  // port out of range
-		"127.0.0.1",        // missing port
-		"",                 // empty
+		":8787",             // empty host
+		"example.com:8787",  // hostname, not an IP literal
+		"127.0.0.1:99999",   // port out of range
+		"127.0.0.1",         // missing port
+		"",                  // empty
 	}
 	for _, in := range badCases {
 		if _, _, err := ValidateLoopbackAddr(in); err == nil {

@@ -96,10 +96,11 @@ func markCycle(res *Result, reason string) {
 }
 
 // opencode footer examples:
-//   "18.0K (2%) · $0.00 · 98% cache"
-//   "152.3K (15%)"
-//   "1.2M (60%)"
-//   "850 (0%)"
+//
+//	"18.0K (2%) · $0.00 · 98% cache"
+//	"152.3K (15%)"
+//	"1.2M (60%)"
+//	"850 (0%)"
 var openCodeTokenRe = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?)([KM])?\s*\(\d+%\)`)
 
 // ParseOpenCodeFooter extracts the token count from an opencode TUI footer.

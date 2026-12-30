@@ -73,11 +73,11 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 
 	steps := []step{
 		{
-			name:        "healthy 98% stays on agy",
-			frac:        0.98,
-			wantCycles:  0,
-			wantLatch:   false,
-			wantPFCall:  false,
+			name:       "healthy 98% stays on agy",
+			frac:       0.98,
+			wantCycles: 0,
+			wantLatch:  false,
+			wantPFCall: false,
 		},
 		{
 			name:        "drop to 8% fails over to opencode stand-in",
@@ -89,18 +89,18 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 			wantPFCall:  false,
 		},
 		{
-			name:        "partial recovery 12% holds on opencode (hysteresis)",
-			frac:        0.12,
-			wantCycles:  0,
-			wantLatch:   true,
-			wantPFCall:  false,
+			name:       "partial recovery 12% holds on opencode (hysteresis)",
+			frac:       0.12,
+			wantCycles: 0,
+			wantLatch:  true,
+			wantPFCall: false,
 		},
 		{
-			name:        "partial recovery 14% holds on opencode (hysteresis)",
-			frac:        0.14,
-			wantCycles:  0,
-			wantLatch:   true,
-			wantPFCall:  false,
+			name:       "partial recovery 14% holds on opencode (hysteresis)",
+			frac:       0.14,
+			wantCycles: 0,
+			wantLatch:  true,
+			wantPFCall: false,
 		},
 		{
 			name:         "refill 16% blocked by failing preflight holds on opencode",
@@ -120,11 +120,11 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 			wantPFCall:  true,
 		},
 		{
-			name:        "dip to 14% after handback holds on agy (no flap)",
-			frac:        0.14,
-			wantCycles:  0,
-			wantLatch:   false,
-			wantPFCall:  false,
+			name:       "dip to 14% after handback holds on agy (no flap)",
+			frac:       0.14,
+			wantCycles: 0,
+			wantLatch:  false,
+			wantPFCall: false,
 		},
 	}
 

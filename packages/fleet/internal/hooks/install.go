@@ -79,6 +79,7 @@ var jsonSpecs = []jsonSpec{
 }
 
 var opencodeRelPath = filepath.Join(".config", "opencode", "plugins", "fleet-orchestrator-guard.js")
+
 const opencodeCommand = "fleet hook pre-tool --harness opencode"
 
 func (o *Options) out() io.Writer {

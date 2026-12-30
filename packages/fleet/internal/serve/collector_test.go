@@ -21,15 +21,15 @@ import (
 
 // fakeStation is a scriptable StationSource.
 type fakeStation struct {
-	mu        sync.Mutex
-	health    station.HealthResponse
-	healthErr error
-	peers     []station.Peer
-	peersErr  error
-	budgets   []station.BudgetSnapshot
-	budgetErr error
-	quota     quota.QuotaSnapshot
-	quotaErr  error
+	mu         sync.Mutex
+	health     station.HealthResponse
+	healthErr  error
+	peers      []station.Peer
+	peersErr   error
+	budgets    []station.BudgetSnapshot
+	budgetErr  error
+	quota      quota.QuotaSnapshot
+	quotaErr   error
 	quotaCalls int
 }
 
