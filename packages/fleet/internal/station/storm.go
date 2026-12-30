@@ -192,8 +192,10 @@ func (g *StormGuard) Record(lineage string, at time.Time) {
 	}
 }
 
-// ClearStorm resets lineage with an explicit waiver: events are dropped, the
-// stop latch is released, and the waiver timestamp is recorded. When backed by
+// ClearStorm grants a one-time waiver for lineage: the stop latch is released
+// and the waiver timestamp is recorded, while up to limit-1 recent in-window
+// events are retained so the very next respawn inside the window re-latches
+// the lineage instead of granting a full fresh retry budget. When backed by
 // StatePath, the read-modify-write runs under a cross-process exclusive flock
 // and refuses to overwrite a corrupt state file.
 func (g *StormGuard) ClearStorm(lineage string) {
@@ -211,7 +213,14 @@ func (g *StormGuard) ClearStorm(lineage string) {
 			rec = &stormRecord{}
 			g.states[lineage] = rec
 		}
-		rec.Events = nil
+		g.prune(rec, now)
+		if keep := g.limit - 1; len(rec.Events) > keep {
+			if keep <= 0 {
+				rec.Events = nil
+			} else {
+				rec.Events = append([]time.Time(nil), rec.Events[len(rec.Events)-keep:]...)
+			}
+		}
 		rec.Stopped = false
 		rec.WaivedAt = &now
 		if g.path != "" {

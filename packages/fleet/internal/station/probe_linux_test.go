@@ -131,6 +131,37 @@ func TestProbeAt_MissingRootIsNoProcessView(t *testing.T) {
 	}
 }
 
+func TestProbe_RespectsCustomRoot(t *testing.T) {
+	t.Parallel()
+	terminal := 4242
+
+	t.Run("work_running in custom Root", func(t *testing.T) {
+		root := t.TempDir()
+		makeProcStat(t, root, terminal, 1, "S", "bash")
+		makeProcStat(t, root, 5000, terminal, "S", "node")
+		makeProcStat(t, root, 5001, 5000, "S", "go")
+		p := &ProcWorkProbe{Root: root}
+		got, err := p.Probe(terminal)
+		if err != nil {
+			t.Fatalf("Probe() error: %v", err)
+		}
+		if got != WorkRunning {
+			t.Fatalf("Probe() = %q, want %q", got, WorkRunning)
+		}
+	})
+
+	t.Run("missing custom Root returns ErrNoProcessView", func(t *testing.T) {
+		p := &ProcWorkProbe{Root: filepath.Join(t.TempDir(), "no-such-proc")}
+		got, err := p.Probe(terminal)
+		if got != NoProcessView {
+			t.Fatalf("Probe() = %q, want %q", got, NoProcessView)
+		}
+		if !errors.Is(err, ErrNoProcessView) {
+			t.Fatalf("Probe() err = %v, want ErrNoProcessView", err)
+		}
+	})
+}
+
 func TestProbe_RealChildProcess(t *testing.T) {
 	t.Parallel()
 	p := NewProcWorkProbe()
