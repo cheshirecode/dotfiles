@@ -4541,6 +4541,7 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			RespawnTurns:    cfg.RespawnTurns(),
 			RespawnSteps:    cfg.RespawnSteps(),
 			BudgetInterval:  cfg.RespawnCheckInterval(),
+			IdleGrace:       cfg.RespawnIdleGrace(),
 			IdleCloseGrace:  cfg.IdleCloseGrace(),
 			Getenv:          deps.Getenv,
 			StateDir:        stateDir,

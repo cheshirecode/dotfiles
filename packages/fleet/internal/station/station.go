@@ -67,6 +67,10 @@ const (
 	// the automatic close fires after the advisory (two grace periods total).
 	DefaultIdleCloseGrace = 10 * time.Minute
 
+	// DefaultRespawnIdleGrace is the default continuous-idle dwell required
+	// before ADR-0010 auto-respawn fires (RESPAWN_IDLE_GRACE).
+	DefaultRespawnIdleGrace = 10 * time.Second
+
 	// DefaultWakeDebounceWindow is the minimum interval between repeated
 	// parent wake-up notifications for the same terminal remaining in the same
 	// blocked/error state.
@@ -159,6 +163,7 @@ type RespawnState struct {
 	BusyReason     string     `json:"busy_reason,omitempty"`
 	ReadyFlag      bool       `json:"ready_flag,omitempty"`
 	WarnedAt       *time.Time `json:"warned_at,omitempty"`
+	IdleSince      *time.Time `json:"idle_since,omitempty"`
 	LastError      string     `json:"last_error,omitempty"`
 	CloseWarnedAt  *time.Time `json:"close_warned_at,omitempty"`
 	// CloseBackoffUntil/CloseBackoffStep bound the retry rate of a failed
@@ -744,6 +749,11 @@ type ServerOptions struct {
 	// respawns inside the sliding window and refuses further auto-cycles
 	// until an explicit ClearStorm waiver.
 	StormGuard *StormGuard
+	// IdleGrace is the continuous-idle dwell required before ADR-0010
+	// auto-respawn fires (RESPAWN_IDLE_GRACE). Zero disables the dwell for
+	// instant test overrides; `fleet station serve` supplies config's default
+	// (10s) or parsed RESPAWN_IDLE_GRACE.
+	IdleGrace time.Duration
 	// IdleCloseGrace is the continuous-idle duration the ADR-0024 idle-close
 	// gate requires before its advisory and again before the close. Non-positive
 	// selects DefaultIdleCloseGrace.
@@ -820,6 +830,7 @@ type Server struct {
 	storm          *StormGuard
 	digestInterval time.Duration
 	lastDigest     map[string]time.Time
+	idleGrace      time.Duration
 	idleCloseGrace time.Duration
 	closeFunc      func(ctx context.Context, addr string) error
 	worktreeDirty  func(cwd string) (bool, error)
@@ -902,6 +913,19 @@ func NewServer(cfg ServerConfig) *Server {
 	if nowFunc == nil {
 		nowFunc = time.Now
 	}
+	idleGrace := cfg.Options.IdleGrace
+	if idleGrace == 0 {
+		if raw := strings.TrimSpace(getenv("RESPAWN_IDLE_GRACE")); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+				idleGrace = d
+			} else if secs, err := strconv.Atoi(raw); err == nil && secs >= 0 {
+				idleGrace = time.Duration(secs) * time.Second
+			}
+		}
+	}
+	if idleGrace < 0 {
+		idleGrace = 0
+	}
 	idleCloseGrace := cfg.Options.IdleCloseGrace
 	if idleCloseGrace <= 0 {
 		idleCloseGrace = DefaultIdleCloseGrace
@@ -956,6 +980,7 @@ func NewServer(cfg ServerConfig) *Server {
 		storm:              cfg.Options.StormGuard,
 		digestInterval:     digestInterval,
 		lastDigest:         map[string]time.Time{},
+		idleGrace:          idleGrace,
 		idleCloseGrace:     idleCloseGrace,
 		closeFunc:          closeFunc,
 		worktreeDirty:      worktreeDirty,
@@ -1886,6 +1911,10 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 			changed = true
 		}
 		leased := st.BusyUntil != nil && now.Before(*st.BusyUntil)
+		if (leased || !isIdleStatus(snap.Status)) && st.IdleSince != nil {
+			st.IdleSince = nil
+			changed = true
+		}
 		if changed {
 			s.respawnStates[key] = st
 			s.saveRespawnStatesLocked()
@@ -1900,9 +1929,16 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 
 		s.budgetMu.Lock()
 		st = s.respawnStates[key]
+		if st.IdleSince == nil {
+			t := now
+			st.IdleSince = &t
+			s.respawnStates[key] = st
+			s.saveRespawnStatesLocked()
+		}
+		idleGraceHold := s.idleGrace > 0 && now.Sub(*st.IdleSince) < s.idleGrace
 		deferred := !st.ReadyFlag && st.NextEligibleAt != nil && now.Before(*st.NextEligibleAt)
 		s.budgetMu.Unlock()
-		if deferred {
+		if idleGraceHold || deferred {
 			continue
 		}
 
@@ -2273,10 +2309,11 @@ func (s *Server) resetRespawnOnHealthy(key string, now time.Time) {
 		return
 	}
 	changed := false
-	if st.BackoffStep != 0 || st.NextEligibleAt != nil || st.WarnedAt != nil || st.LastError != "" {
+	if st.BackoffStep != 0 || st.NextEligibleAt != nil || st.WarnedAt != nil || st.IdleSince != nil || st.LastError != "" {
 		st.BackoffStep = 0
 		st.NextEligibleAt = nil
 		st.WarnedAt = nil
+		st.IdleSince = nil
 		st.LastError = ""
 		changed = true
 	}

@@ -36,6 +36,10 @@ const DefaultRespawnSteps = 40
 // DefaultRespawnCheckInterval is how often the station checks peer context budgets.
 const DefaultRespawnCheckInterval = 15 * time.Second
 
+// DefaultRespawnIdleGrace is the default continuous-idle dwell required before
+// ADR-0010 auto-respawn fires. A literal RESPAWN_IDLE_GRACE=0 disables the dwell.
+const DefaultRespawnIdleGrace = 10 * time.Second
+
 // DefaultIdleCloseGrace is the default continuous-idle duration before the
 // ADR-0024 idle-close gate may advise and close a finished leaf worker.
 const DefaultIdleCloseGrace = 10 * time.Minute
@@ -346,6 +350,23 @@ func (c *Config) RespawnCheckInterval() time.Duration {
 		return time.Duration(secs) * time.Second
 	}
 	return DefaultRespawnCheckInterval
+}
+
+// RespawnIdleGrace returns RESPAWN_IDLE_GRACE or DefaultRespawnIdleGrace when unset/invalid (ADR-0010).
+// Accepts a Go duration string (e.g. "10s", "0s") or a non-negative integer number of seconds.
+// Zero explicitly disables the idle dwell.
+func (c *Config) RespawnIdleGrace() time.Duration {
+	raw := strings.TrimSpace(c.Get("RESPAWN_IDLE_GRACE"))
+	if raw == "" {
+		return DefaultRespawnIdleGrace
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs >= 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return DefaultRespawnIdleGrace
 }
 
 // IdleCloseGrace returns IDLE_CLOSE_GRACE or DefaultIdleCloseGrace when unset/invalid (ADR-0024).
