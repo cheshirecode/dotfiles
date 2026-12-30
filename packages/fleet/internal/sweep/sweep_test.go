@@ -843,3 +843,80 @@ func TestSweep_AutoAckStalePeers(t *testing.T) {
 		}
 	})
 }
+
+func TestSweep_StaleCandidateWordBoundary(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	oldTime := now.Add(-45 * 24 * time.Hour)
+
+	setup := func(t *testing.T, otherBody string) NoteFinding {
+		t.Helper()
+		dir := t.TempDir()
+		goPath := writeNote(t, dir, "go.md", "# Go note\n\nold note\n")
+		otherPath := writeNote(t, dir, "other.md", otherBody)
+		for _, p := range []string{goPath, otherPath} {
+			if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+				t.Fatalf("Chtimes %s: %v", p, err)
+			}
+		}
+		rep, err := Run(Options{
+			BridgeDir: dir,
+			Now:       func() time.Time { return now },
+			DryRun:    true,
+		})
+		if err != nil {
+			t.Fatalf("Run() error: %v", err)
+		}
+		for _, n := range rep.Notes {
+			if filepath.Base(n.Path) == "go.md" {
+				return n
+			}
+		}
+		t.Fatalf("go.md missing from report: %+v", rep.Notes)
+		return NoteFinding{}
+	}
+
+	t.Run("substring inside unrelated words does not keep stem alive", func(t *testing.T) {
+		t.Parallel()
+		n := setup(t, "# Other\n\nwe are going to ship cargo soon\n")
+		if !n.StaleCandidate {
+			t.Fatalf("go.md should be stale when only 'going'/'cargo' appear, got %+v", n)
+		}
+		if n.ReferencedBy != 0 {
+			t.Fatalf("go.md ReferencedBy = %d, want 0", n.ReferencedBy)
+		}
+	})
+
+	t.Run("hyphenated or underscored neighbor does not keep stem alive", func(t *testing.T) {
+		t.Parallel()
+		n := setup(t, "# Other\n\nsee go-worker and my_go notes\n")
+		if !n.StaleCandidate {
+			t.Fatalf("go.md should be stale when only 'go-worker'/'my_go' appear, got %+v", n)
+		}
+		if n.ReferencedBy != 0 {
+			t.Fatalf("go.md ReferencedBy = %d, want 0", n.ReferencedBy)
+		}
+	})
+
+	t.Run("exact token reference keeps stem alive", func(t *testing.T) {
+		t.Parallel()
+		n := setup(t, "# Other\n\nwe are going to check go soon\n")
+		if n.StaleCandidate {
+			t.Fatalf("go.md must not be stale when exact token 'go' appears, got %+v", n)
+		}
+		if n.ReferencedBy != 1 {
+			t.Fatalf("go.md ReferencedBy = %d, want 1", n.ReferencedBy)
+		}
+	})
+
+	t.Run("exact filename reference keeps stem alive", func(t *testing.T) {
+		t.Parallel()
+		n := setup(t, "# Other\n\nsee (go.md) for context\n")
+		if n.StaleCandidate {
+			t.Fatalf("go.md must not be stale when 'go.md' appears, got %+v", n)
+		}
+		if n.ReferencedBy != 1 {
+			t.Fatalf("go.md ReferencedBy = %d, want 1", n.ReferencedBy)
+		}
+	})
+}

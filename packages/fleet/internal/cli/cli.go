@@ -3658,6 +3658,28 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 			_ = mail.Remove(stateDir, lin)
 		}
 	}
+	// ADR-0019 §3: best-effort lifecycle log append on close.
+	if strings.TrimSpace(stateDir) != "" && filepath.IsAbs(stateDir) {
+		rec := struct {
+			TS      string `json:"ts"`
+			Event   string `json:"event"`
+			Lineage string `json:"lineage,omitempty"`
+			Addr    string `json:"addr,omitempty"`
+			Target  string `json:"target,omitempty"`
+		}{
+			TS:      time.Now().UTC().Format(time.RFC3339),
+			Event:   "end",
+			Lineage: targetLineage,
+			Addr:    targetAddr,
+			Target:  target,
+		}
+		if line, err := json.Marshal(rec); err == nil {
+			trackPath := filepath.Join(stateDir, "track.jsonl")
+			if err := sweep.AppendTrack(trackPath, line); err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: warning: append track: %v\n", err)
+			}
+		}
+	}
 	return 0
 }
 
