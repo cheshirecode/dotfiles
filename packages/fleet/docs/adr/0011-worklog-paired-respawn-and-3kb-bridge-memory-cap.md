@@ -28,6 +28,7 @@ Both failure modes weaken multi-generation reliability. A clear contract is need
   - every harness-startup memory file across every harness in `HARNESS_ORDER`, present and future (currently `opencode`, `agy`, `claude`, `codex`, `gemini`).
 - Exact enforcement semantics:
   - **Write rejects over-cap input**: if payload length `> 3072` bytes, `fleet bridge write` fails with a non-zero exit code (`2` for invalid flags/usage or `3` for over-cap payload) and writes nothing. **Never silently truncate.**
+  - **80% soft warning (`2457 B`)**: notes at or above `SoftWarnBytes` (`(MaxBytes * 80) / 100 = 2457` B, shipped in `823fbc9`) emit a non-fatal near-cap warning (`near_cap: true` in JSON when `2457 <= bytes <= max_bytes`).
   - **Read and check report exact byte counts**: checking an oversized file reports its exact byte size and limit, and exits non-zero.
   - **Separate `absent` from `ok`**: a missing bridge note or memory file reports `absent` (never collapsed into `ok` or `0` bytes silently treated as healthy).
 
@@ -38,16 +39,16 @@ Both failure modes weaken multi-generation reliability. A clear contract is need
 - `fleet bridge read [--lineage ID]`
   - Prints the bridge note content and reports `absent` distinctly (non-zero when missing or unreadable).
 - `fleet bridge check [--lineage ID | --all | --path FILE] [--max-bytes 3072] [--json]`
-  - Reports exact `bytes`, `max_bytes`, and four-state `status`: `ok` | `over-cap` | `absent` | `unknown`.
-  - Exits `0` only when all checked targets are `ok` (or policy-allowed `absent` when explicitly requested); exits non-zero on `over-cap` or `unknown`.
-  - Note: `fleet bridge read` exits non-zero when absent because it is a consumer expecting content to load, whereas `fleet bridge check` reports `absent` as a distinct four-state diagnostic (`ok` | `over-cap` | `absent` | `unknown`).
+  - Reports exact `bytes`, `max_bytes`, optional `near_cap` (`>= 80%` / `2457 B` and `<= max_bytes`), and four-state `state` (`CheckResult.State`): `ok` | `over-cap` | `absent` | `unknown`.
+  - Exits `0` for `ok` and unconditionally `0` for `absent`; exits `3` on `over-cap` and `1` on `unknown`.
+  - Note: `fleet bridge read` exits non-zero when absent because it is a consumer expecting content to load, whereas `fleet bridge check` reports `absent` as a distinct four-state diagnostic (`ok` | `over-cap` | `absent` | `unknown`) with exit `0`.
 
 ### 5. `fleet doctor` integration
 - `fleet doctor` inspects bridge notes and configured harness-startup memory files and reports byte budget status using the same four states: `ok`, `over-cap`, `absent`, `unknown`.
 - Oversized files surface exact byte counts and recommend trimming into Worklog rather than silently passing.
 
 ### 6. Codification across fleet instructions
-- `skills/fleet/SKILL.md` and `packages/fleet/templates/fleet-*.md` instruct every harness (`opencode`, `agy`, `claude`, `codex`) to:
+- `skills/fleet/SKILL.md` and `packages/fleet/templates/fleet-*.md` instruct every harness (`opencode`, `agy`, `claude`, `codex`, `gemini`) to:
   1. checkpoint durable state, decisions, and evidence to Worklog before cycling, and
   2. keep bridge notes and startup memory files `<= 3072` bytes, storing only pointers and immediate next steps.
 

@@ -14,12 +14,12 @@ Meanwhile, real machines run different combinations of interactive coding CLIs (
 2. Resolve `harness`, `model`, and `lane` with strict, deterministic precedence (highest to lowest):
    1. Explicit CLI flags (`--harness`, `--model`, `--lane`)
    2. `hc` terminal labels on `$HC_TERMINAL_ID` (`fleet.harness`, `fleet.model`, `fleet.lane`)
-   3. Safe line-by-line config file (`${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config}`): `LANE_<UPPER_SHORT_LANE>_HARNESS`/`_MODEL`, then `DEFAULT_HARNESS`/`_MODEL`, then `HARNESS_ORDER`
+   3. Safe line-by-line config file (`${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config}`): `LANE_<UPPER_SHORT_LANE>_HARNESS`/`_MODEL`, `HARNESS_<KEY>_MODEL`, then `DEFAULT_HARNESS`/`_MODEL`, then `HARNESS_ORDER` *(note: `agent.Resolve` reads `HARNESS_<KEY>_MODEL`, whereas `internal/router/router.go` does not — known gap)*
    4. Environment variables (`HERDR_HARNESS`, `HERDR_MODEL`, `HERDR_HARNESS_ORDER`)
-   5. First executable found on `PATH` from `HARNESS_ORDER` (default: `claude opencode codex gemini agy`)
+   5. First executable found on `PATH` from `HARNESS_ORDER` (default: `opencode agy claude codex gemini`, aligned across `config.DefaultHarnessOrder` and `router.DefaultHarnessOrder` in `aa4166a`)
 3. Ship interactive-only harness adapters (never one-shot print mode, so every child stays steerable):
    - `claude`: `claude [--model ID]`
-   - `opencode`: `opencode [-m ID]`
+   - `opencode`: `opencode -s <sessionID>` (model applied at spawn time via `opencode api session.create`; OpenCode v2 root command rejects `-m` — see [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md))
    - `codex`: `codex --no-daemon [-m ID]` (per `hc --skill`)
    - `gemini`: `gemini [-m ID]`
    - `agy`: `agy [--model ID]`
