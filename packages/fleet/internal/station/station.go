@@ -274,6 +274,7 @@ type QuotaResponse struct {
 	SchemaVersion int                  `json:"schema_version"`
 	Gemini        *quota.QuotaSnapshot `json:"gemini"`
 	FailedOver    bool                 `json:"failed_over,omitempty"`
+	BudgetMode    quota.BudgetMode     `json:"budget_mode,omitempty"`
 }
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
@@ -771,6 +772,11 @@ type ServerOptions struct {
 	// Injectable for hermetic tests so the loop never triggers a live
 	// failover from inside a test.
 	QuotaFunc func(ctx context.Context) quota.QuotaSnapshot
+	// BudgetSnapsFunc optionally supplies multi-provider budget snapshots for
+	// quota.EvaluateBudgetSwitch in shadow mode. When nil, CheckQuota builds
+	// an honest single-provider map containing only "agy" from QuotaFunc so
+	// unprobed providers are never reported as ok.
+	BudgetSnapsFunc func(ctx context.Context) map[string]quota.ProviderBudgetSnapshot
 	// QuotaCycleFunc cycles the orchestrator terminal at addr to (harness,
 	// model). Defaults to `fleet cycle <addr> --harness <h> [--model <m>]
 	// --allow-below-threshold --json`. Injectable for tests so the loop
@@ -829,16 +835,20 @@ type Server struct {
 	// instead of silently misclassifying a terminal as independent.
 	lastLifecycles map[string]string
 	// quotaLoop state: the Gemini quota failover/handback loop.
-	quotaInterval    time.Duration
-	quotaFunc        func(ctx context.Context) quota.QuotaSnapshot
-	quotaCycleFunc   func(ctx context.Context, addr, harness, model string) error
-	handbackPreflight func(ctx context.Context) error
+	quotaInterval       time.Duration
+	quotaFunc           func(ctx context.Context) quota.QuotaSnapshot
+	budgetSnapsFunc     func(ctx context.Context) map[string]quota.ProviderBudgetSnapshot
+	quotaCycleFunc      func(ctx context.Context, addr, harness, model string) error
+	handbackPreflight   func(ctx context.Context) error
 	quotaMu             sync.Mutex
 	quotaFailedOver     bool            // aggregate latch: true if any live orchestrator peer is failed over
 	quotaPeerFailedOver map[string]bool // per-lineage failover latch for multi-orchestrator CheckQuota
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
+	// quotaShadowDecision records the latest advisory decision emitted when
+	// BUDGET_AWARE_HEURISTIC=shadow (never mutates harness or latches).
+	quotaShadowDecision *quota.BudgetDecision
 	// serverCtx is the lifetime context of Serve(ctx), used for background
 	// cycle goroutines spawned by async HTTP handlers.
 	serverCtx context.Context
@@ -957,6 +967,7 @@ func NewServer(cfg ServerConfig) *Server {
 		lastLifecycles:     map[string]string{},
 		quotaInterval:      quotaInterval,
 		quotaFunc:          quotaFunc,
+		budgetSnapsFunc:    cfg.Options.BudgetSnapsFunc,
 		quotaCycleFunc:     quotaCycleFunc,
 		handbackPreflight:  handbackPreflight,
 		notifyCh:           make(chan struct{}, 1),
@@ -1276,10 +1287,23 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		return nil
 	}
 	order := quotaHarnessOrder()
+	mode := s.budgetMode()
 	var firstErr error
 	anyFailedOver := false
 
 	for _, peer := range peers {
+		if mode == quota.BudgetModeShadow {
+			snaps := s.budgetSnapshots(ctx, snap)
+			decision := quota.EvaluateBudgetSwitch(order, peer.harness, snaps, mode)
+			s.quotaMu.Lock()
+			d := decision
+			s.quotaShadowDecision = &d
+			s.quotaMu.Unlock()
+			_, _ = fmt.Fprintf(os.Stderr, "station: budget shadow decision: action=%s from=%s to=%s reason=%s (remaining=%.2f)\n",
+				decision.Action, decision.FromHarness, decision.ToHarness, decision.Reason, decision.RemainingFraction)
+			continue
+		}
+
 		failoverHarness, failoverModel := resolveQuotaFailoverTarget(order, peer.harness)
 		handbackHarness, handbackModel := resolveQuotaHandbackTarget(order, peer.harness)
 
@@ -1342,9 +1366,11 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		}
 	}
 
-	s.quotaMu.Lock()
-	s.quotaFailedOver = anyFailedOver
-	s.quotaMu.Unlock()
+	if mode != quota.BudgetModeShadow {
+		s.quotaMu.Lock()
+		s.quotaFailedOver = anyFailedOver
+		s.quotaMu.Unlock()
+	}
 	return firstErr
 }
 
@@ -2857,13 +2883,37 @@ func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.quotaResponse())
 }
 
+func (s *Server) budgetMode() quota.BudgetMode {
+	if s.getenv == nil {
+		return quota.BudgetModeOff
+	}
+	return quota.ParseBudgetMode(s.getenv("BUDGET_AWARE_HEURISTIC"))
+}
+
+func (s *Server) budgetSnapshots(ctx context.Context, snap quota.QuotaSnapshot) map[string]quota.ProviderBudgetSnapshot {
+	if s.budgetSnapsFunc != nil {
+		return s.budgetSnapsFunc(ctx)
+	}
+	return map[string]quota.ProviderBudgetSnapshot{
+		"agy": {
+			Provider:          "gemini",
+			Harness:           "agy",
+			State:             snap.State,
+			RemainingFraction: snap.GeminiMinFraction,
+			Detail:            snap.Detail,
+		},
+	}
+}
+
 func (s *Server) quotaResponse() QuotaResponse {
+	mode := s.budgetMode()
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
 	resp := QuotaResponse{
 		SchemaVersion: SchemaVersion,
 		Gemini:        s.quotaSnapshot,
 		FailedOver:    s.quotaFailedOver,
+		BudgetMode:    mode,
 	}
 	if resp.Gemini == nil {
 		state := quota.StateUnknown
