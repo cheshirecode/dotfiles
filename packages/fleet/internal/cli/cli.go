@@ -5971,6 +5971,8 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 	}
 	base := merge.DefaultBase
 	checkCmd := ""
+	notifyLineage := ""
+	space := ""
 	dryRun := false
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
@@ -5994,6 +5996,24 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 			checkCmd, i = v, next
 		case strings.HasPrefix(arg, "--check="):
 			checkCmd = strings.TrimPrefix(arg, "--check=")
+		case arg == "--notify":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
+				return 2
+			}
+			notifyLineage, i = v, next
+		case strings.HasPrefix(arg, "--notify="):
+			notifyLineage = strings.TrimPrefix(arg, "--notify=")
+		case arg == "--space":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
+				return 2
+			}
+			space, i = v, next
+		case strings.HasPrefix(arg, "--space="):
+			space = strings.TrimPrefix(arg, "--space=")
 		case arg == "--dry-run":
 			dryRun = true
 		case arg == "--json":
@@ -6018,6 +6038,13 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge run: %v\n", err)
 		return 1
+	}
+
+	if !dryRun {
+		targetLineage := resolveMergeNotifyLineage(notifyLineage, deps.Getenv)
+		if targetLineage != "" && len(res.Isolated) > 0 {
+			escalateIsolatedItems(ctx, targetLineage, resolveMergeSpace(repoDir, space), res.Isolated, deps)
+		}
 	}
 
 	rc := 0
