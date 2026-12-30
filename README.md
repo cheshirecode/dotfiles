@@ -90,6 +90,26 @@ Satellite repos (each exists because its channel requires a standalone repo):
 - **Docker helpers**: Cleanup and management aliases
 - **WSL compatibility**: Works seamlessly in WSL environments
 
+## Documentation
+
+Decisions:
+
+- [Agent guidance and documentation](docs/decisions/agent-guidance.md) — where
+  shared rules, host setup, and historical records live.
+- [Portable loop engineering](docs/decisions/portable-loop-engineering.md) —
+  ownership split across the skill, `loop-run`, Worklog, and `evidence-gate`.
+
+Guides and lessons:
+
+- [Handback/respawn handover staleness](docs/handback-handover-staleness.md) —
+  lesson and four-state preflight guard (`bin/handback-preflight.sh`).
+- [Optional MCP servers](docs/mcp-servers.md) — adding search or vault memory
+  servers when a task needs them.
+- [Windows worker over herdr](docs/windows-wsl.md) — running agents on a
+  Windows box through `bin/windows-worker.sh` and `hc`/`fleet`.
+- [zsh word splitting (`zsplit`)](docs/zsh-word-split.md) — splitting strings
+  into argv arrays without enabling `SH_WORD_SPLIT`.
+
 ## License
 
 MIT License - See [LICENSE](LICENSE) file for details
