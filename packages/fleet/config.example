@@ -42,7 +42,7 @@ HARNESS_AGY_MODEL=gemini-helium-medium
 # cheap tier and escalate only on complexity keywords; oc runs the GLM Flash
 # Latest ladder low/high/max (no medium). A LANE_<KEY>_MODEL pin bypasses that
 # tiering entirely — set one only when a lane must always use a specific model.
-# LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon
+# LANE_ORCHESTRATOR_MODEL=gemini-pro-orchestrator-neon  # pin removed: router governs the tier (owner directive 2026-12-25 01:03 supersedes Carbon-first (bd94650): agy orchestrators default to Gemini Helium (Medium) -> Gemini Helium (High) -> Orchestrator (Neon); Helium is the floor, no Carbon)
 # LANE_REVIEWER_HARNESS=opencode
 # LANE_REVIEWER_MODEL=openrouter/qwen/qwen3.7-flash
 # LANE_CODER_HARNESS=agy

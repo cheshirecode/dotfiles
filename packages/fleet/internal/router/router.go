@@ -72,13 +72,13 @@ var laneSpecs = map[string]LaneSpec{
 	"orchestrator": {
 		Lane:           "orchestrator",
 		PrimaryHarness: "agy",
-		// Cost-tiered default (ADR-0025 §2): coordinators start on the lightest
-		// Carbon tier (skills/which-model/references/routing.md documents
-		// Orchestrator (Carbon) for routine coordination — suitable, not just
-		// cheap), escalate to Helium on planning/research keywords, and reach
-		// the expensive Orchestrator (Neon) tier only on fleet-scale pressure
-		// keyword escalation.
-		DefaultModels: []string{"Orchestrator (Carbon)", "Gemini Helium (Medium)", "Orchestrator (Neon)"},
+		// Cost-tiered default (ADR-0025 §2, amended 2026-12-25): coordinators
+		// start on Gemini Helium (Medium) — the lightest tier suitable for
+		// routine coordination — escalate to Gemini Helium (High) on
+		// planning/research keywords, and reach the expensive Orchestrator
+		// (Neon) tier only on fleet-scale pressure keyword escalation. No lane
+		// defaults to Carbon (owner directive: Helium is the floor).
+		DefaultModels: []string{"Gemini Helium (Medium)", "Gemini Helium (High)", "Orchestrator (Neon)"},
 	},
 	"coder": {
 		Lane:           "coder",
@@ -331,15 +331,15 @@ func (r *RulesBackend) Route(_ context.Context, lane string, task string) (Decis
 	if lower != "" {
 		switch spec.Lane {
 		case "orchestrator":
-			// Three-step ladder (ADR-0025 §2): planning/research keywords
-			// escalate Carbon -> Helium; fleet-scale pressure keywords
-			// escalate to Orchestrator (Neon).
+			// Three-step ladder (ADR-0025 §2, amended 2026-12-25):
+			// planning/research keywords escalate Helium Medium -> Helium High;
+			// fleet-scale pressure keywords escalate to Orchestrator (Neon).
 			if containsAny(lower, ocMaxKeywords...) {
 				model = spec.DefaultModels[2]
 				reason = fmt.Sprintf("pressure orchestrator task matched neon tier on primary %s", spec.PrimaryHarness)
 			} else if containsAny(lower, ocHardKeywordsByLane["orchestrator"]...) {
 				model = spec.DefaultModels[1]
-				reason = fmt.Sprintf("complex orchestrator task matched helium tier on primary %s", spec.PrimaryHarness)
+				reason = fmt.Sprintf("complex orchestrator task matched helium high tier on primary %s", spec.PrimaryHarness)
 			}
 		case "coder":
 			if containsAny(lower, "architect", "refactor", "concurrency", "migration", "multi-file", "redesign", "complex") {

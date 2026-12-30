@@ -11,10 +11,10 @@ import (
 )
 
 // TestRulesOrchestratorEscalation proves the cost-tiered three-step
-// orchestrator ladder: routine coordination starts on the Orchestrator
-// (Carbon) tier, planning/research keywords escalate to Gemini Helium
-// (Medium), and fleet-scale pressure keywords escalate to Orchestrator
-// (Neon).
+// orchestrator ladder (amended 2026-12-25): routine coordination starts on
+// Gemini Helium (Medium), planning/research keywords escalate to Gemini Helium
+// (High), and fleet-scale pressure keywords escalate to Orchestrator (Neon).
+// No lane defaults to Carbon — Helium is the floor (owner directive).
 func TestRulesOrchestratorEscalation(t *testing.T) {
 	b := &RulesBackend{}
 
@@ -22,8 +22,8 @@ func TestRulesOrchestratorEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Route default: %v", err)
 	}
-	if res.Model != "Orchestrator (Carbon)" {
-		t.Errorf("default orchestrator model = %q, want Orchestrator (Carbon)", res.Model)
+	if res.Model != "Gemini Helium (Medium)" {
+		t.Errorf("default orchestrator model = %q, want Gemini Helium (Medium)", res.Model)
 	}
 	if res.Reason != "default orchestrator tier on primary agy" {
 		t.Errorf("default orchestrator reason = %q, want %q", res.Reason, "default orchestrator tier on primary agy")
@@ -33,11 +33,11 @@ func TestRulesOrchestratorEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Route hard: %v", err)
 	}
-	if res.Model != "Gemini Helium (Medium)" {
-		t.Errorf("hard orchestrator model = %q, want Gemini Helium (Medium)", res.Model)
+	if res.Model != "Gemini Helium (High)" {
+		t.Errorf("hard orchestrator model = %q, want Gemini Helium (High)", res.Model)
 	}
-	if !strings.Contains(res.Reason, "complex orchestrator task matched helium tier") {
-		t.Errorf("hard orchestrator reason = %q, want helium-tier escalation reason", res.Reason)
+	if !strings.Contains(res.Reason, "complex orchestrator task matched helium high tier") {
+		t.Errorf("hard orchestrator reason = %q, want helium-high-tier escalation reason", res.Reason)
 	}
 
 	res, err = b.Route(context.Background(), "orchestrator", "drive the multi-lane incident response")
