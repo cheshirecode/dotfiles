@@ -527,4 +527,3 @@ func TestCheckQuota_BudgetAwareEnvPreservesNilOffAndOptIn(t *testing.T) {
 		}
 	})
 }
->>>>>>> theirs

@@ -25,7 +25,7 @@ func ocOverThresholdFixture(t *testing.T, status string) (Deps, *mockHC, *bytes.
 	mock.getByID["t4"] = `{"address":"t4","name":"fl1-coder-1","state":"live","status":{"state":"` + status + `"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-w","fleet.harness":"opencode"}}`
 	mock.lsJSON = `{"terminals":[{"address":"t4","name":"fl1-coder-1","state":"live"}]}`
 	mock.readByID["t4"] = "assistant reply\n160k (95%)\n"
-	deps, stdout, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true, "opencode": true})
+	deps, stdout, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": t.TempDir()}, map[string]bool{"hc": true, "opencode": true})
 	return deps, mock, stdout
 }
 
@@ -41,7 +41,7 @@ func agyUnknownFixture(t *testing.T, status string) (Deps, *mockHC, *bytes.Buffe
 	mock := newMockHC()
 	mock.getByID["t7"] = `{"address":"t7","name":"fl0-orchestrator-1","state":"live","status":{"state":"` + status + `"},"labels":{"fleet":"1","fleet.gen":"0","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"agy"}}`
 	mock.lsJSON = `{"terminals":[{"address":"t7","name":"fl0-orchestrator-1","state":"live"}]}`
-	deps, stdout, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath}, map[string]bool{"hc": true, "agy": true})
+	deps, stdout, _ := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": cfgPath, "XDG_STATE_HOME": t.TempDir()}, map[string]bool{"hc": true, "agy": true})
 	return deps, mock, stdout
 }
 
