@@ -43,6 +43,10 @@ const DefaultMailReadAge = 14 * 24 * time.Hour
 // DefaultMailBodyAge is the default retention for stored long-body mail files.
 const DefaultMailBodyAge = 30 * 24 * time.Hour
 
+// DefaultStalePeerMailAge is the default age past which unread non-ask mail
+// from non-live peers is auto-acknowledged during sweep.
+const DefaultStalePeerMailAge = 24 * time.Hour
+
 // openWorkWords mark sections that may still be load-bearing.
 var openWorkWords = []string{"TODO", "FIXME", "BLOCKED", "reminder", "pending", "follow-up", "waiting"}
 
@@ -95,6 +99,12 @@ type Options struct {
 	// MailCompactBytes overrides mail.DefaultCompactBytes for the compaction
 	// size trigger and target.
 	MailCompactBytes int64
+	// LivePeers names peers currently considered live for auto-acknowledging
+	// stale unread non-ask mail. When nil, stale peer auto-ack is skipped.
+	LivePeers map[string]bool
+	// StalePeerMailAge overrides DefaultStalePeerMailAge for auto-acking
+	// stale unread non-ask mail from peers absent from LivePeers.
+	StalePeerMailAge time.Duration
 	// Now overrides time.Now for deterministic stale detection.
 	Now func() time.Time
 }
@@ -148,6 +158,7 @@ type Report struct {
 	StoreTruncated  bool             `json:"store_truncated,omitempty"`
 	PrunedMail      int              `json:"pruned_mail"`
 	CompactedMail   int              `json:"compacted_mail"`
+	AutoAckedMail   int              `json:"auto_acked_mail"`
 }
 
 // Run performs the audits configured in opts and returns a Report.
@@ -201,9 +212,44 @@ func Run(opts Options) (Report, error) {
 				return rep, fmt.Errorf("sweep: prune mail: %w", err)
 			}
 			rep.PrunedMail = pruned
+			if opts.LivePeers != nil {
+				stalePeerAge := opts.StalePeerMailAge
+				if stalePeerAge <= 0 {
+					stalePeerAge = DefaultStalePeerMailAge
+				}
+				acked, err := autoAckStalePeerMail(dir, opts.LivePeers, stalePeerAge, opts.Now())
+				if err != nil {
+					return rep, err
+				}
+				rep.AutoAckedMail = acked
+			}
 		}
 	}
 	return rep, nil
+}
+
+func autoAckStalePeerMail(stateDir string, livePeers map[string]bool, maxAge time.Duration, now time.Time) (int, error) {
+	mailDir := filepath.Join(stateDir, "mail")
+	entries, err := os.ReadDir(mailDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("sweep: read mail dir: %w", err)
+	}
+	total := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		lineageID := strings.TrimSuffix(entry.Name(), ".jsonl")
+		n, err := mail.AutoAckStalePeers(stateDir, lineageID, livePeers, maxAge, now)
+		if err != nil {
+			return total, fmt.Errorf("sweep: auto-ack stale peers for %s: %w", lineageID, err)
+		}
+		total += n
+	}
+	return total, nil
 }
 
 func sweepNotes(dir string, opts Options, rep *Report) error {
