@@ -2387,7 +2387,8 @@ VERCHECK
     fail "worklog-memory-mcp version drift - $vers"
   fi
 
-  # packages/fleet: Go CLI (stdlib-only). Skip cleanly when go is absent.
+  # packages/fleet: Go CLI (stdlib-only). Fail closed in CI when go is absent;
+  # skip cleanly on local machines without Go installed.
   if command -v go >/dev/null 2>&1; then
     local fleet_test_out fleet_vet_out
     if fleet_test_out="$(cd packages/fleet && go test -race ./... 2>&1)"; then
@@ -2400,6 +2401,8 @@ VERCHECK
     else
       fail_with_output "packages/fleet go vet" "$fleet_vet_out"
     fi
+  elif [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    fail "packages/fleet (go not installed in CI)"
   else
     say SKIP "packages/fleet (go not installed)"
   fi
