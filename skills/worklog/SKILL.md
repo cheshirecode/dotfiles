@@ -73,6 +73,15 @@ and tracker hydration.
 - Follow AGENTS.md checkpoint discipline after any mode completes.
 - Prefer `"$WORKLOG_BIN/checkpoint.sh"` and `"$WORKLOG_BIN/autosave.sh"` over hand-rolling commits. New helper needed → new single-purpose script.
 - **Never** force-push, rebase, or rewrite history in the worklog repo during normal operations. Maintenance ops (`log-compact.sh`, `cache-purge.sh`) are the carve-out — see AGENTS.md.
+- **Search tooling:** `"$WORKLOG_BIN/search.sh"` uses `rg` directly with a POSIX `grep` fallback (`zg` / `zvec-grep` is optional and may be absent on fleet hosts).
+
+## Ownership split (single source of truth)
+
+Keep durable knowledge, live execution, and respawn state separated so they do not drift:
+
+- **`worklog`:** durable *why*, architectural decisions, specs, postmortems, multi-day roadmap.
+- **`fleet board`:** short-lived execution status, dependencies, ownership, priority.
+- **`bridge/*.md`:** thin respawn pointer (`worklog_slug`, `card_id`, `branch`, `git_head`, 3-line next action — target `<= 1 KiB`, hard cap `3,072 B`).
 
 ## Skill maintenance opt-in
 
