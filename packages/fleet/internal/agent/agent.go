@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
@@ -481,11 +483,28 @@ func Exec(ctx context.Context, resolved Resolved, env Env) error {
 // withFleetEnv exports FLEET_LANE and FLEET_HARNESS (overwriting any inherited
 // values) so child-side guard hooks can identify the session's lane and
 // harness without another hc round-trip.
+//
+// ADR-0029 §2 also makes the spawned environment deterministic for every
+// harness: tool directories that exist on this machine ($HOME/.local/bin,
+// $HOME/.local/go/bin, and the active/default nvm node bin directory) are
+// prepended to PATH when missing, so a non-login spawn can run node, jq,
+// go, and gitleaks without login-shell ceremony. For opencode worker lanes
+// (any non-empty lane except personal/butler), OPENCODE_CONFIG_CONTENT is
+// set — only when the caller has not already set it — to disable the MCP
+// servers workers never route to (paper, worklog-memory, gdrive).
 func withFleetEnv(environ []string, resolved Resolved) []string {
-	out := make([]string, 0, len(environ)+2)
+	out := make([]string, 0, len(environ)+4)
+	pathSeen := false
+	ocConfigSeen := false
 	for _, entry := range environ {
-		if strings.HasPrefix(entry, "FLEET_LANE=") || strings.HasPrefix(entry, "FLEET_HARNESS=") {
+		switch {
+		case strings.HasPrefix(entry, "FLEET_LANE=") || strings.HasPrefix(entry, "FLEET_HARNESS="):
 			continue
+		case strings.HasPrefix(entry, "PATH="):
+			pathSeen = true
+			continue
+		case strings.HasPrefix(entry, "OPENCODE_CONFIG_CONTENT="):
+			ocConfigSeen = true
 		}
 		out = append(out, entry)
 	}
@@ -495,7 +514,167 @@ func withFleetEnv(environ []string, resolved Resolved) []string {
 	if resolved.Harness != "" {
 		out = append(out, "FLEET_HARNESS="+resolved.Harness)
 	}
+	if pathSeen {
+		if path, ok := envValue(environ, "PATH"); ok {
+			if augmented, changed := prependToolDirs(path, homeDir(environ)); changed {
+				out = append(out, "PATH="+augmented)
+			} else {
+				out = append(out, "PATH="+path)
+			}
+		}
+	}
+	if NormalizeHarness(resolved.Harness) == "opencode" && isWorkerLane(resolved.Lane) && !ocConfigSeen {
+		out = append(out, "OPENCODE_CONFIG_CONTENT="+opencodeWorkerMCPContent)
+	}
 	return out
+}
+
+// opencodeWorkerMCPContent is the inline opencode config overlay (native
+// OPENCODE_CONFIG_CONTENT support) disabling the MCP servers fleet workers
+// never route to. Personal/interactive sessions are unaffected.
+const opencodeWorkerMCPContent = `{"mcp":{"paper":{"enabled":false},"worklog-memory":{"enabled":false},"gdrive":{"enabled":false}}}`
+
+// isWorkerLane reports whether lane names a fleet worker/reviewer lane (i.e.
+// a lane that must not spawn personal MCP servers). An empty lane is a
+// personal/interactive session; the explicit personal and butler lanes are
+// the owner's own sessions.
+func isWorkerLane(lane string) bool {
+	l := strings.ToLower(strings.TrimSpace(lane))
+	l = strings.TrimPrefix(l, "fleet-")
+	if l == "" {
+		return false
+	}
+	return l != "personal" && l != "butler"
+}
+
+// envValue finds key's value in an environ slice.
+func envValue(environ []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix), true
+		}
+	}
+	return "", false
+}
+
+// homeDir extracts HOME from an environ slice.
+func homeDir(environ []string) string {
+	home, _ := envValue(environ, "HOME")
+	return home
+}
+
+// prependToolDirs prepends the deterministic ADR-0029 §2 tool directories
+// (those that exist under home) ahead of the existing PATH value, skipping
+// directories already present. It reports whether the value changed.
+func prependToolDirs(existingPath, home string) (string, bool) {
+	dirs := fleetToolDirs(home)
+	if len(dirs) == 0 {
+		return existingPath, false
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, e := range filepath.SplitList(existingPath) {
+		if e != "" {
+			seen[filepath.Clean(e)] = true
+		}
+	}
+	add := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if !seen[filepath.Clean(d)] {
+			seen[filepath.Clean(d)] = true
+			add = append(add, d)
+		}
+	}
+	if len(add) == 0 {
+		return existingPath, false
+	}
+	merged := append(add, existingPath)
+	return strings.Join(merged, string(os.PathListSeparator)), true
+}
+
+// fleetToolDirs returns the tool directories under home that exist on this
+// machine, in prepend order: ~/.local/bin, ~/.local/go/bin, and the
+// active/default nvm node bin directory.
+func fleetToolDirs(home string) []string {
+	if strings.TrimSpace(home) == "" {
+		return nil
+	}
+	candidates := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".local", "go", "bin"),
+	}
+	if nvm := nvmNodeBinDir(home); nvm != "" {
+		candidates = append(candidates, nvm)
+	}
+	out := make([]string, 0, len(candidates))
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
+// nvmNodeBinDir resolves the nvm-managed node bin directory: the version
+// named by <home>/.nvm/alias/default when installed, else the newest
+// installed version — the same resolution bin/worklog-mcp performs. Returns
+// "" when nvm is absent or holds no node install.
+func nvmNodeBinDir(home string) string {
+	versionsDir := filepath.Join(home, ".nvm", "versions", "node")
+	if info, err := os.Stat(versionsDir); err != nil || !info.IsDir() {
+		return ""
+	}
+	if raw, err := os.ReadFile(filepath.Join(home, ".nvm", "alias", "default")); err == nil {
+		if v := strings.TrimSpace(string(raw)); v != "" {
+			bin := filepath.Join(versionsDir, v, "bin")
+			if info, err := os.Stat(bin); err == nil && info.IsDir() {
+				return bin
+			}
+		}
+	}
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		return ""
+	}
+	best, bestMod, bestVer := "", time.Time{}, ""
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		bin := filepath.Join(versionsDir, e.Name(), "bin")
+		nodeInfo, err := os.Stat(filepath.Join(bin, "node"))
+		if err != nil || nodeInfo.IsDir() {
+			continue
+		}
+		mod := nodeInfo.ModTime()
+		if best == "" || mod.After(bestMod) || (mod.Equal(bestMod) && compareVersions(e.Name(), bestVer) > 0) {
+			best, bestMod, bestVer = bin, mod, e.Name()
+		}
+	}
+	return best
+}
+
+// compareVersions compares dotted version strings segment by segment
+// ("v24.13.0" vs "v22.22.0"): -1 when a < b, 0 when equal, 1 when a > b.
+// Non-numeric segments compare as strings.
+func compareVersions(a, b string) int {
+	as, bs := strings.Split(strings.TrimPrefix(a, "v"), "."), strings.Split(strings.TrimPrefix(b, "v"), ".")
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		var an, bn int
+		if i < len(as) {
+			an, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			bn, _ = strconv.Atoi(bs[i])
+		}
+		if an != bn {
+			if an > bn {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
 }
 
 func scrubDirenvEnv(environ []string) []string {

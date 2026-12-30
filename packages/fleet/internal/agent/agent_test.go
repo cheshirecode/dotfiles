@@ -241,8 +241,21 @@ func TestExec_ExportsFleetLaneAndHarness(t *testing.T) {
 	if len(harnessVals) != 1 || harnessVals[0] != "claude" {
 		t.Fatalf("FLEET_HARNESS entries %v, want exactly one claude", harnessVals)
 	}
-	if !slices.Contains(gotEnvv, "PATH="+os.Getenv("PATH")) {
+	// ADR-0029 §2: existing PATH entries are preserved verbatim as a suffix;
+	// existing tool directories ($HOME/.local/bin, ~/.local/go/bin, nvm node)
+	// may be prepended when missing.
+	origPath := os.Getenv("PATH")
+	gotPath := ""
+	for _, entry := range gotEnvv {
+		if strings.HasPrefix(entry, "PATH=") {
+			gotPath = strings.TrimPrefix(entry, "PATH=")
+		}
+	}
+	if gotPath == "" {
 		t.Fatalf("existing env vars must be preserved; missing PATH among %d entries", len(gotEnvv))
+	}
+	if gotPath != origPath && !strings.HasSuffix(gotPath, origPath) {
+		t.Fatalf("existing PATH entries must be preserved verbatim; got %q, want suffix %q", gotPath, origPath)
 	}
 }
 
