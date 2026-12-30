@@ -173,7 +173,7 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdNew(ctx, args[1:], deps)
 	case "run":
 		return cmdRun(ctx, args[1:], deps)
-	case "ls":
+	case "ls", "list":
 		return cmdList(ctx, args[1:], deps)
 	case "get":
 		return cmdGet(ctx, args[1:], deps)
@@ -196,7 +196,7 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	case "report":
 		return cmdReport(ctx, args[1:], deps)
 	case "gen":
-		return cmdGen(ctx, deps)
+		return cmdGen(ctx, args[1:], deps)
 	case "agent-exec":
 		return cmdAgentExec(ctx, args[1:], deps)
 	case "route":
@@ -226,6 +226,10 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 	case "board":
 		return cmdBoard(ctx, args[1:], deps)
 	default:
+		if args[0] == "status" {
+			_, _ = fmt.Fprintln(deps.Stderr, helpHintStatus)
+			return 2
+		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: unknown command %q (try: fleet --help)\n", args[0])
 		return 2
 	}
@@ -242,7 +246,7 @@ func printUsage(w io.Writer) {
                                  harness-specific JSON verdict (fleet-orchestrator guard)
   new [opts] [-- TASK...]        Start a lane session with atomic fleet.* labels
   run [opts] -- CMD [ARGS...]    Start a named non-LLM command tab in Herdr (fleet.kind=cmd)
-  ls [--all] [--json]            List fleet sessions (fl* names, fleet.* labels)
+  ls | list [--all] [--json]     List fleet sessions (fl* names, fleet.* labels)
   get NAME                       Print one session's full JSON record
   read NAME [--lines N]          Print session screen/history
   send NAME MSG...               Send instructions to a running session
@@ -267,8 +271,10 @@ func printUsage(w io.Writer) {
                                  Manage the dumb Unix-socket mail & discovery daemon
   mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
                                  Send durable async mail to a lineage/name/address
-  mail inbox [--lineage ID] [--unread] [--text] [--json]
-                                 Read durable mailbox messages
+  mail inbox [--lineage ID] [--unread | --all] [--limit N] [--text] [--json]
+                                 Read durable mailbox messages (default:
+                                 unread only, oldest first, limit 20;
+                                 --limit 0 shows all)
   mail ack <id> [--lineage ID] [--json]
                                  Acknowledge a mailbox message
   sweep [--dry-run] [--worklog-dir DIR] [--json]
@@ -1446,6 +1452,9 @@ func parseNewArgs(args []string) (newOptions, error) {
 }
 
 func cmdNew(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageNew)
+	}
 	opts, err := parseNewArgs(args)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
@@ -2112,6 +2121,9 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdList(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageList)
+	}
 	includeAll := false
 	jsonOut := false
 	for _, arg := range args {
@@ -2186,6 +2198,9 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdGet(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageGet)
+	}
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: get: usage: fleet get NAME")
 		return 2
@@ -2203,6 +2218,9 @@ func cmdGet(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdRead(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageRead)
+	}
 	if len(args) < 1 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: read: usage: fleet read NAME [--lines N]")
 		return 2
@@ -2241,6 +2259,9 @@ func cmdRead(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdSend(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageSend)
+	}
 	if len(args) < 2 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: send: usage: fleet send NAME MSG...")
 		return 2
@@ -2275,6 +2296,9 @@ func printSecretRefusal(w io.Writer, cmd string, findings []hooks.SecretFinding)
 }
 
 func cmdAwait(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageAwait)
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: usage: fleet await [hc-wait args | --pr N | --run ID [--repo OWNER/REPO]]")
 		return 2
@@ -2370,6 +2394,9 @@ func lifecycleTag(lc string) string {
 }
 
 func cmdTree(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageTree)
+	}
 	includeAll := false
 	jsonOut := false
 	for _, arg := range args {
@@ -2487,6 +2514,9 @@ func respawnCaps(cfg *config.Config) telemetry.Caps {
 }
 
 func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageTelemetry)
+	}
 	if len(args) < 1 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: telemetry: usage: fleet telemetry NAME [--json]")
 		return 2
@@ -2825,6 +2855,9 @@ func startupEstimate(cfg *config.Config, handoffBody string) (estimate, firstRep
 }
 
 func cmdCycle(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageCycle)
+	}
 	// ADR-0016: --clear TARGET clears a storm-guard stop latch waiver.
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--clear" {
@@ -3434,6 +3467,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdStop(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageStop)
+	}
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: stop: usage: fleet stop NAME")
 		return 2
@@ -3446,6 +3482,9 @@ func cmdStop(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdClose(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageClose)
+	}
 	cascade := false
 	pos := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -3750,7 +3789,19 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
-func cmdGen(ctx context.Context, deps Deps) int {
+func cmdGen(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageGen)
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		if strings.HasPrefix(args[i], "-") {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: gen: unknown option %s\n", args[i])
+			return 2
+		}
+	}
 	gen, _, _ := parentContext(ctx, "", deps)
 	_, _ = fmt.Fprintf(deps.Stdout, "%d\n", gen)
 	return 0
@@ -3857,6 +3908,11 @@ States and exit codes (never conflated):
 ({"lane","harness","model","source","backend","fallback","fallback_reason",
 "reason","latency_ms"}) and {"state":"error|absent|unknown","error":"..."}
 on failure.
+
+Caller-label isolation (ADR-0029 P0-3): when --lane targets a lane different
+from this terminal's own fleet.lane label, the caller's fleet.harness and
+fleet.model labels are ignored so Level 2 never over-provisions the target
+lane. Same-lane and unlabeled callers keep Level-2 label behavior.
 `
 
 // cmdRoute implements `fleet route` (ADR-0025 §4): a strictly zero-LLM
@@ -4351,6 +4407,9 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|reload|status [--json]")
 		return 2
 	}
+	if args[0] == "-h" || args[0] == "--help" {
+		return printSubHelp(deps.Stdout, usageStation)
+	}
 	sub := args[0]
 	rest := args[1:]
 	jsonOut := false
@@ -4358,6 +4417,9 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		switch arg {
 		case "--json":
 			jsonOut = true
+		case "-h", "--help":
+			_, _ = fmt.Fprintf(deps.Stdout, "usage: fleet station %s [--json]\n", sub)
+			return 0
 		default:
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station %s: unknown option %s\n", sub, arg)
 			return 2
@@ -4518,6 +4580,9 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdMail(ctx context.Context, args []string, deps Deps) int {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		return printSubHelp(deps.Stdout, usageMail)
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail: usage: fleet mail send|inbox|ack ...")
 		return 2
@@ -4557,6 +4622,9 @@ func resolveCallerLineage(ctx context.Context, deps Deps) string {
 }
 
 func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMailSend)
+	}
 	from := ""
 	kind := ""
 	var options []string
@@ -4726,10 +4794,14 @@ func splitCSV(s string) []string {
 }
 
 func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMailInbox)
+	}
 	lineageID := ""
-	unreadOnly := false
+	unreadOnly := true
 	textOut := false
 	jsonOut := false
+	limit := mail.DefaultInboxLimit
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -4744,6 +4816,28 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			lineageID = strings.TrimPrefix(arg, "--lineage=")
 		case arg == "--unread":
 			unreadOnly = true
+		case arg == "--all":
+			unreadOnly = false
+		case arg == "--limit":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", err)
+				return 2
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: invalid --limit %q\n", v)
+				return 2
+			}
+			limit, i = n, next
+		case strings.HasPrefix(arg, "--limit="):
+			v := strings.TrimPrefix(arg, "--limit=")
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: invalid --limit %q\n", v)
+				return 2
+			}
+			limit = n
 		case arg == "--text":
 			textOut = true
 		case arg == "--json":
@@ -4763,7 +4857,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 
 	stateDir := config.StateDir(deps.Getenv)
 	client := station.NewClient(station.SocketPath(deps.Getenv))
-	resp, err := client.Inbox(ctx, lineageID, unreadOnly)
+	resp, err := client.InboxWithLimit(ctx, lineageID, unreadOnly, limit)
 	if err != nil {
 		if !errors.Is(err, station.ErrUnavailable) {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail inbox: %v\n", err)
@@ -4779,6 +4873,16 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			Lineage:       lineageID,
 			Messages:      msgs,
 		}
+	}
+
+	// ADR-0029 P0-2: bound the mailbox view. The station slices server-side
+	// when it understands `limit`; older daemons and the offline JSONL
+	// fallback return everything, so slice here too. readAll is chronological
+	// oldest-first, so the kept prefix is the oldest N items (ADR-0017 §2).
+	truncated := 0
+	if limit > 0 && len(resp.Messages) > limit {
+		truncated = len(resp.Messages) - limit
+		resp.Messages = resp.Messages[:limit]
 	}
 
 	if jsonOut {
@@ -4815,6 +4919,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 				}
 			}
 		}
+		printInboxTruncationFooter(deps.Stdout, truncated)
 		return 0
 	}
 	if len(resp.Messages) == 0 {
@@ -4832,7 +4937,17 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.ID, state, dashOr(m.From), m.Body)
 	}
 	_ = tw.Flush()
+	printInboxTruncationFooter(deps.Stdout, truncated)
 	return 0
+}
+
+// printInboxTruncationFooter appends the one-line remaining-count footer to
+// non-JSON inbox views (ADR-0017 §2 names the command for the rest). --json
+// output stays pure JSON with no footer.
+func printInboxTruncationFooter(w io.Writer, truncated int) {
+	if truncated > 0 {
+		_, _ = fmt.Fprintf(w, "... (%d more messages hidden; pass --limit 0 to show all)\n", truncated)
+	}
 }
 
 func prepareMailBody(stateDir, body string) (inlineBody, bodyRef string, err error) {
@@ -4926,7 +5041,7 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 	}
 	_, _ = fmt.Fprintf(
 		deps.Stdout,
-		"sweep: dry_run=%v notes=%d over_cap=%d trimmed=%d (%dB) stale=%d worklog_over_cap=%d store_areas=%d pruned_mail=%d\n",
+		"sweep: dry_run=%v notes=%d over_cap=%d trimmed=%d (%dB) stale=%d worklog_over_cap=%d store_areas=%d compacted_mail=%d pruned_mail=%d\n",
 		rep.DryRun,
 		len(rep.Notes),
 		rep.NotesOverCap,
@@ -4935,6 +5050,7 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 		rep.StaleCandidates,
 		rep.WorklogOverCap,
 		len(rep.Store),
+		rep.CompactedMail,
 		rep.PrunedMail,
 	)
 	for _, n := range rep.Notes {
@@ -4951,6 +5067,9 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdMailAck(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMailAck)
+	}
 	lineageID := ""
 	jsonOut := false
 	pos := []string{}
@@ -5014,6 +5133,9 @@ func cmdMailAck(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdWho(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageWho)
+	}
 	all := false
 	lifecycle := ""
 	jsonOut := false
@@ -5054,6 +5176,9 @@ func cmdWho(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdDiscover(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageDiscover)
+	}
 	role := ""
 	lifecycle := ""
 	jsonOut := false
@@ -5240,13 +5365,19 @@ func cmdReadyToCycle(ctx context.Context, args []string, deps Deps) int {
 				head = strings.TrimSpace(string(out))
 			}
 		}
-		if _, err := bridge.Write(config.StateDir(deps.Getenv), bLin, worklogSlug, head, note); err != nil {
-			if errors.Is(err, bridge.ErrTooLarge) {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
+		n, wErr := bridge.Write(config.StateDir(deps.Getenv), bLin, worklogSlug, head, note)
+		if wErr != nil {
+			if errors.Is(wErr, bridge.ErrTooLarge) {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", wErr)
 				return 3
 			}
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: write bridge: %v\n", err)
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: write bridge: %v\n", wErr)
 			return 1
+		}
+		if bridge.IsNearCap(n, bridge.MaxBytes) {
+			_, _ = fmt.Fprintf(deps.Stderr,
+				"fleet: ready-to-cycle: warning: bridge note is at %d/%d bytes (%d%% of %dB cap) — distill durable details into worklog-memory\n",
+				n, bridge.MaxBytes, capPercent(n, bridge.MaxBytes), bridge.MaxBytes)
 		}
 	}
 
@@ -5261,6 +5392,10 @@ func cmdReadyToCycle(ctx context.Context, args []string, deps Deps) int {
 		if errors.Is(err, station.ErrBadRequest) {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
 			return 2
+		}
+		if errors.Is(err, station.ErrUnavailable) {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: ready-to-cycle: station daemon unavailable (run 'fleet station start' or check 'fleet station status')")
+			return 1
 		}
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: ready-to-cycle: %v\n", err)
 		return 1
@@ -5439,6 +5574,9 @@ func cmdBridge(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageBridgeWrite)
+	}
 	lin := ""
 	worklogSlug := ""
 	filePath := ""
@@ -5552,11 +5690,27 @@ func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: bridge write: %v\n", err)
 		return 2
 	}
+	// ADR-0011 §3-4: non-fatal 80% soft warning; the hard cap is unchanged
+	// and the exit code stays 0.
+	if bridge.IsNearCap(n, bridge.MaxBytes) {
+		_, _ = fmt.Fprintf(deps.Stderr,
+			"fleet: bridge write: warning: %s is at %d/%d bytes (%d%% of %dB cap) — distill durable details into worklog-memory\n",
+			lin, n, bridge.MaxBytes, capPercent(n, bridge.MaxBytes), bridge.MaxBytes)
+	}
 	_, _ = fmt.Fprintf(deps.Stdout, "bridge: wrote %s (%d/%d bytes)\n", lin, n, bridge.MaxBytes)
 	return 0
 }
 
+// capPercent reports byteCount against max as a ceiling percentage so a note
+// at the 80% threshold reads as 80%, not 79%.
+func capPercent(byteCount, maxBytes int) int {
+	return (byteCount*100 + maxBytes - 1) / maxBytes
+}
+
 func cmdBridgeRead(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageBridgeRead)
+	}
 	lin := ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -5601,6 +5755,9 @@ func cmdBridgeRead(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdBridgeCheck(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageBridgeCheck)
+	}
 	lin := ""
 	filePath := ""
 	checkAll := false
@@ -5718,6 +5875,20 @@ func cmdBridgeCheck(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(tw, "%s\t%d/%d\t%s\t%s\n", r.State, r.ByteCount, r.MaxBytes, r.Path, r.Detail)
 	}
 	_ = tw.Flush()
+	// ADR-0011 §3-4: near-cap is a non-fatal stderr warning (exit stays 0);
+	// over-cap keeps exit 3 and adds the actionable distillation hint.
+	for _, r := range results {
+		if r.NearCap {
+			_, _ = fmt.Fprintf(deps.Stderr,
+				"fleet: bridge check: warning: %s is at %d/%d bytes (%d%% of %dB cap) — distill durable details into worklog-memory\n",
+				r.Path, r.ByteCount, r.MaxBytes, capPercent(r.ByteCount, r.MaxBytes), r.MaxBytes)
+		}
+	}
+	if rc == 3 {
+		_, _ = fmt.Fprintf(deps.Stderr,
+			"fleet: bridge check: note exceeds %dB cap — distill details into worklog-memory and rewrite via 'fleet bridge write' (or run 'fleet sweep')\n",
+			bridge.MaxBytes)
+	}
 	return rc
 }
 
@@ -5742,6 +5913,9 @@ func cmdMerge(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdMergeEnqueue(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMergeEnqueue)
+	}
 	base := merge.DefaultBase
 	jsonOut := false
 	pos := []string{}
@@ -5790,6 +5964,9 @@ func cmdMergeEnqueue(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdMergeList(args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMergeList)
+	}
 	jsonOut := false
 	for _, arg := range args {
 		switch arg {
@@ -5829,6 +6006,9 @@ func cmdMergeList(args []string, deps Deps) int {
 }
 
 func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMergeRun)
+	}
 	base := merge.DefaultBase
 	checkCmd := ""
 	dryRun := false
@@ -5899,6 +6079,9 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 }
 
 func cmdMergeDrop(args []string, deps Deps) int {
+	if hasHelpFlag(args) {
+		return printSubHelp(deps.Stdout, usageMergeDrop)
+	}
 	jsonOut := false
 	pos := []string{}
 	for _, arg := range args {
