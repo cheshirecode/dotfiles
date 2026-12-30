@@ -21,6 +21,11 @@ dist/
 build/
 coverage/
 
+# Built fleet binary (13.7 MB), built in place by packages/fleet scripts.
+# Anchored and file-specific on purpose: a bare `fleet` pattern would also
+# ignore the packages/fleet/cmd/fleet/ source directory.
+/packages/fleet/fleet
+
 # Temp and backup files
 *.tmp
 *.temp
