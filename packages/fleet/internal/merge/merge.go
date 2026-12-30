@@ -42,6 +42,7 @@ type Item struct {
 	Branch   string   `json:"branch"`
 	Worktree string   `json:"worktree,omitempty"`
 	Base     string   `json:"base"`
+	CardID   string   `json:"card_id,omitempty"`
 	Files    []string `json:"files,omitempty"`
 	AddedAt  string   `json:"added_at"`
 	Status   string   `json:"status"`
@@ -68,6 +69,7 @@ type EscalationHint struct {
 type IsolatedItem struct {
 	ID            string          `json:"id"`
 	Branch        string          `json:"branch"`
+	CardID        string          `json:"card_id,omitempty"`
 	BaseSHA       string          `json:"base_sha,omitempty"`
 	Worktree      string          `json:"worktree,omitempty"`
 	Status        string          `json:"status"`
@@ -94,6 +96,7 @@ type RunResult struct {
 	Base               string         `json:"base"`
 	DryRun             bool           `json:"dry_run,omitempty"`
 	Merged             []string       `json:"merged"`
+	MergedItems        []Item         `json:"merged_items,omitempty"`
 	Isolated           []IsolatedItem `json:"isolated"`
 	GateRuns           int            `json:"gate_runs"`
 	NewHead            string         `json:"new_head,omitempty"`
@@ -247,6 +250,7 @@ func buildIsolatedItem(
 	return IsolatedItem{
 		ID:            it.ID,
 		Branch:        it.Branch,
+		CardID:        it.CardID,
 		BaseSHA:       baseSHA,
 		Worktree:      it.Worktree,
 		Status:        status,
@@ -409,6 +413,12 @@ func changedFiles(ctx context.Context, repoDir, baseRef, branchRef string) ([]st
 // Enqueue resolves target (a worktree directory or branch name), records its
 // changed files against base, and appends it to the repo's queue under flock.
 func Enqueue(ctx context.Context, repoDir, stateDir, target, base string) (Item, error) {
+	return EnqueueWithCard(ctx, repoDir, stateDir, target, base, "")
+}
+
+// EnqueueWithCard is like Enqueue and optionally links the queue item to a
+// board card ID (empty string leaves CardID unset).
+func EnqueueWithCard(ctx context.Context, repoDir, stateDir, target, base, cardID string) (Item, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return Item{}, errors.New("merge: empty enqueue target")
@@ -478,6 +488,7 @@ func Enqueue(ctx context.Context, repoDir, stateDir, target, base string) (Item,
 			Branch:   branch,
 			Worktree: wtPath,
 			Base:     base,
+			CardID:   strings.TrimSpace(cardID),
 			Files:    files,
 			AddedAt:  now.Format(time.RFC3339),
 			Status:   StatusQueued,
@@ -743,6 +754,7 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 			res.NewHead = integrationSHA
 			for _, it := range landed {
 				res.Merged = append(res.Merged, it.Branch)
+				res.MergedItems = append(res.MergedItems, it)
 				mergedIDs[it.ID] = true
 			}
 		}
