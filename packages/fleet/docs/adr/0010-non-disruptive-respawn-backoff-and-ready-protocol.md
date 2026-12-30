@@ -15,7 +15,7 @@ Even after fixing the status source, naive auto-respawn creates a second failure
 ### 1. Fail-closed idle-only gate
 - Read runtime state from `detail.Status.State` as the primary source, falling back to `detail.Labels["fleet.status"]` only when `Status.State` is empty (never overriding a non-empty `Status.State`). Bare `detail.Labels["status"]` is explicitly dropped.
 - This extends `ADR-0009`'s zero-LLM station with a third mechanical responsibility (fail-closed respawn backoff and ready/busy signaling; still zero LLM and no planning).
-- Auto-respawn fires **only** when the peer's status is explicitly `"idle"` or `"done"` *(design note: the proposed `RESPAWN_IDLE_GRACE` `10s` timer is **not currently implemented in code**; auto-respawn evaluates explicit `"idle"`/`"done"` immediately without a grace window)*.
+- Auto-respawn fires **only** when the peer's status is explicitly `"idle"` or `"done"` and has dwelled for `RESPAWN_IDLE_GRACE` (`10s`, tracked via `IdleSince` in `station.CheckBudgets`).
 - `"working"`, `"blocked"`, `"unknown"`, or empty string `""` **never** trigger auto-respawn. Missing or unreadable status fails closed.
 
 ### 2. Mechanical exponential backoff (zero LLM, zero busy-loop)

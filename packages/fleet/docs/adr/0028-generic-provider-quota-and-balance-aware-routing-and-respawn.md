@@ -1,6 +1,6 @@
 # 0028: Generic provider quota and balance-aware routing and respawn
 
-Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; live provider wiring and shadow-mode soak still pending).
+Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; `BUDGET_AWARE_HEURISTIC` wired into `station GET /quota` + `fleet doctor` in `9b809a0`; shadow-mode soak pending).
 
 ## Context
 
@@ -80,7 +80,7 @@ One pure, deterministic decision function over cached snapshots (zero LLM calls,
   - Otherwise, if target provider is `exhausted` (or latched failed-over): cycle to an eligible failover `(harness, model)`, or **defer cleanly** with an explicit reason (`provider_budget_exhausted:<provider>`) without advancing ADR-0010 backoff or tripping `StormGuard`.
   - Coordinator handback still requires both refill past the handback threshold **and** passing `handbackPreflightScript`.
 
-### 4. Opt-in configuration *(`ParseBudgetMode` shipped `78f4571`)*
+### 4. Opt-in configuration *(`ParseBudgetMode` shipped `78f4571`; `BUDGET_AWARE_HEURISTIC` wired into `station GET /quota` and `fleet doctor` in `9b809a0`)*
 
 Safe `KEY=VALUE` config (never `source`):
 
@@ -112,4 +112,5 @@ Keep `BUDGET_AWARE_HEURISTIC=0` by default until:
 - 2026-12-30 (`d16027c`): wired `serveOpts.QuotaFunc` behind `HERDR_QUOTA_LOOP=1`, added `GET /quota`, and added `fleet cycle --harness/--model/--allow-below-threshold`.
 - 2026-12-30 (`aa4166a`): derived `QuotaFailoverModel` from `router.OpenCodeModelForLane("orchestrator", "")`, fixed `handbackPreflightScript` resolution, and aligned `config.DefaultHarnessOrder` with `router.DefaultHarnessOrder` for dynamic cross-harness failover.
 - 2026-12-30 (`78f4571`, `b-0006`): added `packages/fleet/internal/quota/heuristic.go` with `ProviderBudgetSnapshot`, `BudgetModeOff`/`BudgetModeShadow`/`BudgetModeEnforce`, `ParseBudgetMode`, `BudgetDecision`, and `EvaluateBudgetSwitch`; remains `Proposed` until shadow-mode soak finishes.
+- 2026-12-30 (`9b809a0`): wired `BUDGET_AWARE_HEURISTIC` into `station GET /quota` and `fleet doctor`.
 - Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md), [ADR-0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md).

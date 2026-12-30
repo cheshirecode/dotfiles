@@ -44,9 +44,9 @@ We need a deterministic, zero-LLM merge pipeline that optimizes for the common c
 
 ### 4. CLI surface
 - `fleet merge enqueue [--commit] <worktree|branch> [--json]`
-  - Validates the branch/worktree exists and records its ref, changed files, and enqueue timestamp under `merge-queue/`. *(Note: `tip_sha` persistence remains unimplemented.)*
+  - Validates the branch/worktree exists and records its ref, `tip_sha`, changed files, and enqueue timestamp under `merge-queue/` (`tip_sha` implemented on `merge.Item` in `8f01506`).
 - `fleet merge list [--json]`
-  - Lists queued items with status (`queued` | `merged` | `conflicted` | `failed`) and changed-file count. *(Note: `merging` intermediate status and `tip_sha` remain unimplemented.)*
+  - Lists queued items with status (`queued` | `merging` | `merged` | `conflicted` | `failed`), `tip_sha`, and changed-file count (`StatusMerging` (`"merging"`) and `tip_sha` implemented in `8f01506`).
 - `fleet merge run [--base main] [--check CMD] [--dry-run] [--json]`
   - Executes Stages 1-5 under the queue `flock`. `--dry-run` performs Stages 1-2 and reports the proposed batch without creating a worktree or updating `<base>`.
 - `fleet merge drop <id>`
