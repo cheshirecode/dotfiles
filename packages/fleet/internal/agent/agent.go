@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -395,11 +396,77 @@ func WrapDirenv(ctx context.Context, harness string, argv []string, env Env) []s
 	return argv
 }
 
+// applyAgyTrust injects an ephemeral `--settings` flag with cwd appended to
+// existing `trustedWorkspaces` from ~/.gemini/antigravity-cli/settings.json
+// when launching `agy` in a workspace not already trusted (e.g. a fleet
+// worktree). Because `agy --settings` replaces specified top-level keys rather
+// than merging arrays, existing entries are preserved while omitted keys
+// (model, colorScheme, permissions.allow) continue to come from settings.json.
+func applyAgyTrust(argv []string, resolved Resolved, env Env) []string {
+	if NormalizeHarness(resolved.Harness) != "agy" || len(argv) == 0 {
+		return argv
+	}
+	for _, arg := range argv[1:] {
+		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
+			return argv
+		}
+	}
+	cwd, err := env.Getwd()
+	if err != nil || cwd == "" {
+		return argv
+	}
+	cwd = filepath.Clean(cwd)
+
+	var existing []string
+	if home := env.Getenv("HOME"); home != "" {
+		settingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+		data, err := os.ReadFile(settingsPath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				_, _ = fmt.Fprintf(env.Stderr, "fleet agent-exec: read %s: %v; launching agy without --settings\n", settingsPath, err)
+				return argv
+			}
+		} else {
+			var parsed struct {
+				TrustedWorkspaces []string `json:"trustedWorkspaces"`
+			}
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				_, _ = fmt.Fprintf(env.Stderr, "fleet agent-exec: parse %s: %v; launching agy without --settings\n", settingsPath, err)
+				return argv
+			}
+			existing = parsed.TrustedWorkspaces
+		}
+	} else {
+		return argv
+	}
+
+	for _, entry := range existing {
+		if filepath.Clean(entry) == cwd {
+			return argv
+		}
+	}
+
+	merged := append(slices.Clone(existing), cwd)
+	payload, err := json.Marshal(struct {
+		TrustedWorkspaces []string `json:"trustedWorkspaces"`
+	}{
+		TrustedWorkspaces: merged,
+	})
+	if err != nil {
+		return argv
+	}
+	out := make([]string, 0, len(argv)+2)
+	out = append(out, argv...)
+	out = append(out, "--settings", string(payload))
+	return out
+}
+
 // Exec resolves the final command (including optional direnv wrapping) and
 // replaces the current process.
 func Exec(ctx context.Context, resolved Resolved, env Env) error {
 	env.fillDefaults()
 	argv := applyOpencodeModel(ctx, resolved, env)
+	argv = applyAgyTrust(argv, resolved, env)
 	argv = WrapDirenv(ctx, resolved.Harness, argv, env)
 	if len(argv) == 0 {
 		return errors.New("empty command")

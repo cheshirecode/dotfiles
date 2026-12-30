@@ -611,3 +611,159 @@ func TestPrintCmdDiagnostic_OpencodeIgnoredModel(t *testing.T) {
 		})
 	}
 }
+
+func TestExec_AgyTrustedWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	writeSettings := func(t *testing.T, home, body string) string {
+		t.Helper()
+		dir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir settings dir: %v", err)
+		}
+		p := filepath.Join(dir, "settings.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatalf("write settings.json: %v", err)
+		}
+		return p
+	}
+
+	const baseSettings = `{"colorScheme":"tokyo night","model":"Gemini Helium (Medium)","permissions":{"allow":["command(hc)"]},"trustedWorkspaces":["/repo/main","/home/user"]}`
+
+	tests := []struct {
+		name         string
+		harness      string
+		cmd          []string
+		cwd          string
+		homeSet      bool
+		settingsJSON string // empty = file absent
+		wantArgv     []string
+		wantStderr   string
+	}{
+		{
+			name:         "untrusted worktree appends cwd preserving existing entries",
+			harness:      "agy",
+			cmd:          []string{"agy", "--model", "m1"},
+			cwd:          "/home/user/.worktrees/dotfiles/task-1",
+			homeSet:      true,
+			settingsJSON: baseSettings,
+			wantArgv:     []string{"agy", "--model", "m1", "--settings", `{"trustedWorkspaces":["/repo/main","/home/user","/home/user/.worktrees/dotfiles/task-1"]}`},
+		},
+		{
+			name:         "already trusted cwd omits --settings",
+			harness:      "agy",
+			cmd:          []string{"agy"},
+			cwd:          "/repo/main/",
+			homeSet:      true,
+			settingsJSON: baseSettings,
+			wantArgv:     []string{"agy"},
+		},
+		{
+			name:     "missing settings.json injects cwd only",
+			harness:  "agy",
+			cmd:      []string{"agy"},
+			cwd:      "/tmp/wt",
+			homeSet:  true,
+			wantArgv: []string{"agy", "--settings", `{"trustedWorkspaces":["/tmp/wt"]}`},
+		},
+		{
+			name:         "existing --settings flag is preserved",
+			harness:      "agy",
+			cmd:          []string{"agy", "--settings", `{"trustedWorkspaces":["/custom"]}`},
+			cwd:          "/tmp/wt",
+			homeSet:      true,
+			settingsJSON: baseSettings,
+			wantArgv:     []string{"agy", "--settings", `{"trustedWorkspaces":["/custom"]}`},
+		},
+		{
+			name:         "existing --settings= flag is preserved",
+			harness:      "agy",
+			cmd:          []string{"agy", `--settings={"trustedWorkspaces":["/custom"]}`},
+			cwd:          "/tmp/wt",
+			homeSet:      true,
+			settingsJSON: baseSettings,
+			wantArgv:     []string{"agy", `--settings={"trustedWorkspaces":["/custom"]}`},
+		},
+		{
+			name:         "invalid settings.json warns and leaves argv unchanged",
+			harness:      "agy",
+			cmd:          []string{"agy"},
+			cwd:          "/tmp/wt",
+			homeSet:      true,
+			settingsJSON: "{not json",
+			wantArgv:     []string{"agy"},
+			wantStderr:   "parse",
+		},
+		{
+			name:         "non-agy harness is unchanged",
+			harness:      "claude",
+			cmd:          []string{"claude"},
+			cwd:          "/tmp/wt",
+			homeSet:      true,
+			settingsJSON: baseSettings,
+			wantArgv:     []string{"claude"},
+		},
+		{
+			name:     "empty HOME leaves argv unchanged",
+			harness:  "agy",
+			cmd:      []string{"agy"},
+			cwd:      "/tmp/wt",
+			homeSet:  false,
+			wantArgv: []string{"agy"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var home string
+			var settingsPath string
+			if tc.homeSet {
+				home = t.TempDir()
+				if tc.settingsJSON != "" {
+					settingsPath = writeSettings(t, home, tc.settingsJSON)
+				}
+			}
+
+			var gotArgv []string
+			var stderr bytes.Buffer
+			env := Env{
+				Getenv: func(k string) string {
+					if k == "HOME" {
+						return home
+					}
+					return ""
+				},
+				Getwd:    func() (string, error) { return tc.cwd, nil },
+				LookPath: func(name string) (string, error) { return "/bin/" + name, nil },
+				Stderr:   &stderr,
+				Exec: func(_ string, argv []string, _ []string) error {
+					gotArgv = argv
+					return nil
+				},
+			}
+			resolved := Resolved{Harness: tc.harness, Cmd: tc.cmd}
+			if err := Exec(context.Background(), resolved, env); err != nil {
+				t.Fatalf("Exec() error: %v", err)
+			}
+			if !reflect.DeepEqual(gotArgv, tc.wantArgv) {
+				t.Fatalf("Exec argv = %v, want %v", gotArgv, tc.wantArgv)
+			}
+			if tc.wantStderr == "" && stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %q", stderr.String())
+			}
+			if tc.wantStderr != "" && !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Fatalf("stderr %q missing substring %q", stderr.String(), tc.wantStderr)
+			}
+			if settingsPath != "" {
+				after, err := os.ReadFile(settingsPath)
+				if err != nil {
+					t.Fatalf("re-read settings.json: %v", err)
+				}
+				if string(after) != tc.settingsJSON {
+					t.Fatalf("settings.json was mutated: got %q, want %q", string(after), tc.settingsJSON)
+				}
+			}
+		})
+	}
+}
