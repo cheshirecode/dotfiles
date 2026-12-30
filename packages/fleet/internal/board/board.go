@@ -213,6 +213,48 @@ type Board struct {
 	now      func() time.Time
 }
 
+// ReadState reports the four-state outcome of a zero-mutation snapshot read.
+type ReadState string
+
+const (
+	ReadStateOK      ReadState = "ok"
+	ReadStateAbsent  ReadState = "absent"
+	ReadStateBroken  ReadState = "broken"
+	ReadStateUnknown ReadState = "unknown"
+)
+
+// ReadSnapshotOnly reads board.json under stateDir without creating
+// directories, acquiring lockfiles, replaying board.jsonl, or writing to disk.
+// It is safe for read-only observers such as `fleet serve` (ADR-0026 §4).
+func ReadSnapshotOnly(stateDir string) (*Snapshot, ReadState, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil, ReadStateUnknown, &ValidationError{
+			Field:   "state_dir",
+			Value:   stateDir,
+			Message: "must not be empty",
+		}
+	}
+	path := filepath.Join(stateDir, SnapshotFilename)
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ReadStateAbsent, nil
+		}
+		return nil, ReadStateBroken, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ReadStateUnknown, fmt.Errorf("board: snapshot %s is not a regular file", path)
+	}
+	snap, err := readSnapshot(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ReadStateAbsent, nil
+		}
+		return nil, ReadStateBroken, err
+	}
+	return snap, ReadStateOK, nil
+}
+
 // Open opens or initializes a Board backed by stateDir. If board.json is
 // missing, truncated, corrupt, or has an unexpected schema_version, it is
 // rebuilt deterministically from board.jsonl under an exclusive flock.

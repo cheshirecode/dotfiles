@@ -745,6 +745,162 @@ func TestCompactRetentionAndRebuild(t *testing.T) {
 	}
 }
 
+func TestReadSnapshotOnly_ZeroMutation(t *testing.T) {
+	t.Run("missing stateDir is absent and never created", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "does-not-exist")
+		snap, state, err := ReadSnapshotOnly(missing)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if state != ReadStateAbsent {
+			t.Fatalf("state = %q, want %q", state, ReadStateAbsent)
+		}
+		if snap != nil {
+			t.Fatalf("expected nil snap, got %+v", snap)
+		}
+		if _, statErr := os.Stat(missing); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("missing stateDir should not be created, stat err = %v", statErr)
+		}
+	})
+
+	t.Run("empty stateDir is unknown", func(t *testing.T) {
+		snap, state, err := ReadSnapshotOnly("   ")
+		if err == nil {
+			t.Fatal("expected error for empty stateDir")
+		}
+		if state != ReadStateUnknown {
+			t.Fatalf("state = %q, want %q", state, ReadStateUnknown)
+		}
+		if snap != nil {
+			t.Fatalf("expected nil snap, got %+v", snap)
+		}
+	})
+
+	t.Run("non-regular board.json is unknown", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, SnapshotFilename), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		snap, state, err := ReadSnapshotOnly(dir)
+		if err == nil {
+			t.Fatal("expected error for directory board.json")
+		}
+		if state != ReadStateUnknown {
+			t.Fatalf("state = %q, want %q", state, ReadStateUnknown)
+		}
+		if snap != nil {
+			t.Fatalf("expected nil snap, got %+v", snap)
+		}
+	})
+
+	t.Run("corrupt board.json with valid board.jsonl is broken and untouched", func(t *testing.T) {
+		b, dir := mustOpen(t)
+		if _, err := b.Add(Card{
+			Title:    "Keep intact",
+			Swimlane: SwimlaneDashboard,
+			Impact:   3,
+		}); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		snapPath := filepath.Join(dir, SnapshotFilename)
+		lockPath := snapPath + ".lock"
+		_ = os.Remove(lockPath)
+
+		corrupt := []byte("{corrupt json")
+		if err := os.WriteFile(snapPath, corrupt, 0o600); err != nil {
+			t.Fatalf("write corrupt board.json: %v", err)
+		}
+		beforeInfo, err := os.Stat(snapPath)
+		if err != nil {
+			t.Fatalf("stat before: %v", err)
+		}
+
+		snap, state, err := ReadSnapshotOnly(dir)
+		if err == nil {
+			t.Fatal("expected error for corrupt board.json")
+		}
+		if state != ReadStateBroken {
+			t.Fatalf("state = %q, want %q", state, ReadStateBroken)
+		}
+		if snap != nil {
+			t.Fatalf("expected nil snap, got %+v", snap)
+		}
+		afterBytes, err := os.ReadFile(snapPath)
+		if err != nil {
+			t.Fatalf("read after: %v", err)
+		}
+		if string(afterBytes) != string(corrupt) {
+			t.Fatalf("board.json mutated: got %q, want %q", string(afterBytes), string(corrupt))
+		}
+		afterInfo, err := os.Stat(snapPath)
+		if err != nil {
+			t.Fatalf("stat after: %v", err)
+		}
+		if !os.SameFile(beforeInfo, afterInfo) || !beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
+			t.Fatalf("board.json metadata changed: before=%v after=%v", beforeInfo.ModTime(), afterInfo.ModTime())
+		}
+		if _, lockErr := os.Stat(lockPath); !errors.Is(lockErr, os.ErrNotExist) {
+			t.Fatalf("board.json.lock must not be created, stat err = %v", lockErr)
+		}
+	})
+
+	t.Run("wrong schema_version is broken and untouched", func(t *testing.T) {
+		dir := t.TempDir()
+		snapPath := filepath.Join(dir, SnapshotFilename)
+		raw := []byte(`{"schema_version":99,"cards":{}}`)
+		if err := os.WriteFile(snapPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, state, err := ReadSnapshotOnly(dir)
+		if err == nil {
+			t.Fatal("expected error for wrong schema_version")
+		}
+		if state != ReadStateBroken {
+			t.Fatalf("state = %q, want %q", state, ReadStateBroken)
+		}
+		if snap != nil {
+			t.Fatalf("expected nil snap, got %+v", snap)
+		}
+		gotRaw, _ := os.ReadFile(snapPath)
+		if string(gotRaw) != string(raw) {
+			t.Fatalf("board.json mutated")
+		}
+	})
+
+	t.Run("valid board.json in 0555 read-only dir returns ok without lockfile", func(t *testing.T) {
+		b, dir := mustOpen(t)
+		card, err := b.Add(Card{
+			Title:    "Read-only check",
+			Swimlane: SwimlaneDashboard,
+			Impact:   4,
+		})
+		if err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+		lockPath := filepath.Join(dir, SnapshotFilename+".lock")
+		_ = os.Remove(lockPath)
+
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatalf("chmod 0555: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+		snap, state, err := ReadSnapshotOnly(dir)
+		if err != nil {
+			t.Fatalf("ReadSnapshotOnly in 0555 dir: %v", err)
+		}
+		if state != ReadStateOK {
+			t.Fatalf("state = %q, want %q", state, ReadStateOK)
+		}
+		if snap == nil || len(snap.Cards) != 1 || snap.Cards[card.ID].Title != "Read-only check" {
+			t.Fatalf("unexpected snap: %+v", snap)
+		}
+		if _, lockErr := os.Stat(lockPath); !errors.Is(lockErr, os.ErrNotExist) {
+			t.Fatalf("lockfile must not exist in 0555 dir: %v", lockErr)
+		}
+	})
+}
+
 func isValidationField(err error, wantField string) bool {
 	var verr *ValidationError
 	return errors.As(err, &verr) && verr.Field == wantField

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fleet serve</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header class="health-strip">
+  <h1>fleet serve</h1>
+  <div class="health-items">
+    <span class="health-item"><span class="label">build</span><span id="build-id" class="value">—</span></span>
+    <span class="health-item"><span class="label">station</span><span id="station-state" class="state-badge">unknown</span><span id="station-detail" class="value"></span></span>
+    <span class="health-item"><span class="label">events</span><span id="event-state" class="state-badge">unknown</span></span>
+    <span class="health-item"><span class="label">quota</span><span id="quota-state" class="state-badge">unknown</span><span id="quota-detail" class="value"></span></span>
+  </div>
+  <div id="quota-buckets" class="quota-buckets"></div>
+</header>
+<div id="conn-banner" class="conn-banner hidden">connection lost — reconnecting…</div>
+<main>
+  <section id="sessions-section" aria-labelledby="sessions-heading">
+    <h2 id="sessions-heading">Sessions</h2>
+    <div id="session-tree" class="session-tree"></div>
+  </section>
+  <section id="board-section" aria-labelledby="board-heading">
+    <h2 id="board-heading">Board</h2>
+    <div id="board-status" class="state-badge"></div>
+    <div id="swimlane-filter" class="swimlane-filter" role="group" aria-label="Swimlane filter"></div>
+    <div id="kanban" class="kanban"></div>
+  </section>
+</main>
+<footer id="snapshot-meta" class="snapshot-meta">waiting for snapshot…</footer>
+<noscript><p class="noscript">JavaScript is required for live dashboard updates.</p></noscript>
+</body>
+</html>

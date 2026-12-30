@@ -225,6 +225,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdSweep(ctx, args[1:], deps)
 	case "board":
 		return cmdBoard(ctx, args[1:], deps)
+	case "serve":
+		return cmdServe(ctx, args[1:], deps)
 	default:
 		if args[0] == "status" {
 			_, _ = fmt.Fprintln(deps.Stderr, helpHintStatus)
@@ -309,6 +311,8 @@ func printUsage(w io.Writer) {
                                  Create a new Herdr space in the herdr-app layout doc
   board add|move|update|ls|next|seed-hint [opts] [--json]
                                  Fast internal kanban board (ADR-0026)
+  serve [--addr 127.0.0.1:8787] [--port N] [--quota-interval 60s] [--json-startup]
+                                 Read-only live dashboard on loopback (ADR-0020)
 
 new options:
   --role, --lane NAME   Template role (default fleet-coder; short names coder,
