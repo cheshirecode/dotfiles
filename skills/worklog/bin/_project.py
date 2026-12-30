@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
 """Helpers for bin/project.sh.
 
+STATUS: FROZEN for new mutex/DAG/execution features.
+Prefer `fleet board` for short-lived execution status, dependencies, ownership,
+and priority. Read-only (`list`, `next`, `verify`) and all existing tested
+commands remain supported for backwards compatibility.
+
 Subcommands invoked from the shell driver:
 
-  plan-new     Read SLUG, GOAL, OBJECTIVE, STALE_AFTER, LDAP, TODAY, TASKS_JSON
-               from env. Emit a JSON plan describing the project file + each
-               child task stub (path + body). Does not touch disk.
-
-  materialize-new
-               Read the same plan JSON from stdin and write every file to disk.
-               Refuses if any target file already exists, except children
-               marked adopt:true — those are wired in place (project: /
-               parent_slug: only; body preserved).
-
-  next         Read PROJECT_SLUG from env. Walk the project's tasks: list and
-               print the first declaration-order claim-eligible task slug
-               (every dep has status: archived; phase-1 ignores claims).
-               Exit 0 with slug on stdout; exit 1 with reason on stderr if
-               nothing eligible.
+  plan-new              Emit JSON plan for a new project + child stubs.
+  materialize-new       Write plan-new output to disk (supports adopt:true).
+  print-dry-plan        Render plan-new output without writing.
+  print-create-meta     Emit commit metadata JSON for plan-new output.
+  plan-add-child        Emit JSON plan to add one child to an existing project.
+  materialize-add-child Write plan-add-child output to disk.
+  print-add-child-plan  Render plan-add-child output without writing.
+  next                  Print first declaration-order claim-eligible child.
+  eligible-list         Print all claim-eligible children (one per line).
+  verify                Check dep cycles, parent_slug consistency, stale claims.
+  list                  Print projects and child task status rollup.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -131,11 +133,10 @@ def render_project_body(slug: str, goal: str, objective: str, stale_after: str,
 
 
 def render_child_body(child_slug: str, parent_slug: str, ldap: str, today: str,
-                      title: str | None, depends_on: list[str],
-                      kind: str = "impl", repos: list[str] | None = None) -> str:
+                      title: str | None, kind: str = "impl",
+                      repos: list[str] | None = None) -> str:
   # depends_on lives in the parent's tasks: block per spec — do NOT emit it on
   # the child stub's frontmatter. parent_slug is sufficient back-reference.
-  _ = depends_on
   repos = repos or []
   repos_str = "[" + ", ".join(repos) + "]" if repos else "[]"
   lines = [
@@ -193,6 +194,7 @@ def cmd_plan_new() -> None:
     die(f"plan-new: unknown kind(s) {bad}; valid kinds: {sorted(KINDS)}")
 
   # Validate each task.
+  all_slugs = {t["slug"] for t in tasks if isinstance(t, dict) and "slug" in t}
   seen: set[str] = set()
   for t in tasks:
     if not isinstance(t, dict) or "slug" not in t:
@@ -209,7 +211,7 @@ def cmd_plan_new() -> None:
     if not isinstance(deps, list):
       die(f"plan-new: depends_on for '{cs}' must be a list")
     for d in deps:
-      if d not in seen and d not in {x["slug"] for x in tasks}:
+      if d not in all_slugs:
         die(f"plan-new: '{cs}' depends_on '{d}' which is not in tasks")
 
   # Refuse if any target file already exists, unless adopting.
@@ -244,8 +246,7 @@ def cmd_plan_new() -> None:
     # Per-task repos override; else children inherit the project's repos.
     child_repos = t.get("repos") if isinstance(t.get("repos"), list) else repos
     body = render_child_body(cs, slug, ldap, today, t.get("title"),
-                             t.get("depends_on") or [], t.get("kind", "impl"),
-                             child_repos)
+                             t.get("kind", "impl"), child_repos)
     children.append({
       "slug": cs,
       "path": str(active_dir / f"{cs}.md"),
@@ -531,7 +532,7 @@ def cmd_plan_add_child() -> None:
   }
   if not adopt:
     plan["child_body"] = render_child_body(child_slug, proj_slug, ldap, today,
-                                           title, deps, kind, child_repos)
+                                           title, kind, child_repos)
   print(json.dumps(plan))
 
 
@@ -750,7 +751,6 @@ def _verify_one(project_path: pathlib.Path) -> tuple[list[str], list[str]]:
         errors.append(f"{proj_slug}: undeclared child '{cs}' points to this project")
 
   # Orphan claims with stale heartbeats (active tasks under this project).
-  import datetime as _dt
   mutex = fm.get("mutex") or {}
   stale_after = mutex.get("stale_after") or "30m"
   m = re.match(r"^\s*(\d+)\s*([smhd])\s*$", stale_after)
@@ -772,8 +772,8 @@ def _verify_one(project_path: pathlib.Path) -> tuple[list[str], list[str]]:
       warnings.append(f"{proj_slug}: child '{cs}' has claim but no heartbeat_at/lock_at")
       continue
     try:
-      hb_dt = _dt.datetime.fromisoformat(str(hb).replace("Z", "+00:00"))
-      age = (_dt.datetime.now(_dt.timezone.utc) - hb_dt).total_seconds()
+      hb_dt = datetime.datetime.fromisoformat(str(hb).replace("Z", "+00:00"))
+      age = (datetime.datetime.now(datetime.timezone.utc) - hb_dt).total_seconds()
     except Exception:
       warnings.append(f"{proj_slug}: child '{cs}' has unparseable heartbeat_at: {hb}")
       continue
@@ -850,7 +850,12 @@ def cmd_list(_argv: list[str]) -> int:
 
 def main() -> None:
   if len(sys.argv) < 2:
-    die("usage: _project.py {plan-new|materialize-new|next}", code=2)
+    die(
+      "usage: _project.py {plan-new|materialize-new|print-dry-plan|print-create-meta|"
+      "plan-add-child|materialize-add-child|print-add-child-plan|"
+      "next|eligible-list|verify|list}",
+      code=2,
+    )
   cmd = sys.argv[1]
   if cmd == "plan-new":
     cmd_plan_new()
