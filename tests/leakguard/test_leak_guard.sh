@@ -337,5 +337,41 @@ printf 'PATH=/home/someuser/bin\n' > untracked-leak.md   # pragma: allowlist own
 bin/leak-guard.sh --tree >/dev/null 2>&1 || note "--tree flagged or could not run when only an untracked leak exists"
 printf 'PATH=/home/someuser/bin\n' | bin/leak-guard.sh --stdin >/dev/null 2>&1 && note "--stdin passed the same leak --tree must skip"   # pragma: allowlist owner
 
+# 18. Environment-keyed username drift: leak-guard resolves LOCAL_USER from
+#     the CURRENT machine (getpass.getuser()), so a check green on a
+#     developer's box (login appears in no Go code) is red on a GitHub Actions
+#     runner whose login is the generic "runner" -- and the fleet Go test files
+#     use `runner` as a variable (runner.mu.Lock, c.runner.Run). The
+#     filename-shaped LOCAL_USER pattern matches those identifier chains and
+#     flooded CI; locally it never fired because the developer login appears
+#     in no Go code. The guard must apply NONE of the username-keyed
+#     patterns when LOCAL_USER is a common login; the generic HOME_RE family
+#     still catches a real /home/<common-login>/ path leak for any user,
+#     because a hardcoded home path is a leak regardless of whose name is on
+#     it. Simulate the CI runner by overriding the env getpass.getuser()
+#     reads; the fixture is hermetic regardless of the real login.
+RUNNER=runner
+run_as() { local u="$1"; shift; env USER="$u" LOGNAME="$u" USERNAME="$u" HOME="/home/$u" "$@"; }
+# (a) Go identifier chains under a common login must NOT be flagged.
+for shape in $'\trunner.mu.Lock()' $'\tdefer runner.mu.Unlock()' \
+            $'\tc.runner.Run()' $'\trunner.getCalls.Load()'; do
+  printf '%s\n' "$shape" | run_as "$RUNNER" bash bin/leak-guard.sh --stdin >/dev/null 2>&1 \
+    || note "common-login: flagged Go identifier '$shape' as a username leak"
+done
+# (b) ...but a real /home/<common-login>/ path IS still a leak (HOME_RE).
+for shape in "cd /home/$RUNNER/work/x" "PATH=/home/$RUNNER/bin"; do
+  printf '%s\n' "$shape" | run_as "$RUNNER" bash bin/leak-guard.sh --stdin >/dev/null 2>&1 \
+    && note "common-login: HOME_RE missed path-shaped leak '$shape'"
+done
+# (c) A distinctive login (not common, not placeholder) keeps ALL shapes -- the
+#     tightening must not weaken real detection.
+DIST="mycroft"
+for shape in "ping $DIST about the key" "cd /home/$DIST" \
+            "source ~/$DIST/.rc" "${DIST}'s box" \
+            "attach resume-$DIST-full.pdf"; do
+  printf '%s\n' "$shape" | run_as "$DIST" bash bin/leak-guard.sh --stdin >/dev/null 2>&1 \
+    && note "distinctive-login: missed leak shape '$shape'"
+done
+
 [ "$fails" -eq 0 ] || exit 1
 echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass"

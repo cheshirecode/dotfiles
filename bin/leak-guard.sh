@@ -102,10 +102,22 @@ OWNER_RE = re.compile("|".join(OWNERS), re.I)
 # runtime, never hardcoded, so the guard carries no account literal and a
 # fixture composes it from `id -un`. A free-standing word match floods when
 # the login is a common word or a ubiquitous service account ("root" hits
-# chroot and git root, "runner" is every CI checkout), so the anchored shapes
-# below always apply and the bare word is added only for distinctive names.
-# That is classification, not filtering: the common login is not exempt, it
-# is matched in the shapes that identify a person.
+# chroot and git root, "runner" is every CI checkout), so the bare word is
+# added only for distinctive names.
+#
+# A GENERIC CI/build username is not personal identity at all: "runner" is
+# also every Go test's variable for the thing under test (runner.mu.Lock,
+# c.runner.Run), "buildbot" is a project name, "ubuntu" is an OS. The
+# filename-shaped pattern below (built for resume-<user>-full.pdf) matches
+# those identifier chains, and on a GitHub Actions runner it does so dozens
+# of times across the fleet packages -- a check green locally (where the
+# developer's login appears in no Go code) and red in CI, the classic
+# environment-keyed drift. So when LOCAL_USER is a common login NONE of the
+# username-keyed patterns apply: the generic HOME_RE family still catches a
+# real /home/<common-login>/... path leak for any user, because a hardcoded
+# home path is a leak regardless of whose name is on it. Classification,
+# not filtering: the common login is not exempt from the path rule, only from
+# the rules that key off the login word itself.
 try:
     import getpass
     LOCAL_USER = (getpass.getuser() or "").strip().lower()
@@ -116,11 +128,10 @@ COMMON_LOGINS = {"root", "admin", "administrator", "daemon", "bin", "sys",
                  "runner", "buildbot", "jenkins", "vagrant", "docker",
                  "ubuntu", "ec2-user", "circleci", "gitlab-runner", "coder"}
 LOCAL_USER_RES = []
-if LOCAL_USER and LOCAL_USER not in PLACEHOLDERS:
+if LOCAL_USER and LOCAL_USER not in PLACEHOLDERS and LOCAL_USER not in COMMON_LOGINS:
     _esc = re.escape(LOCAL_USER)
-    if LOCAL_USER not in COMMON_LOGINS:
-        LOCAL_USER_RES.append(re.compile(rf"\b{_esc}\b", re.I))  # bare word
-    LOCAL_USER_RES += [
+    LOCAL_USER_RES = [
+        re.compile(rf"\b{_esc}\b", re.I),  # bare word, distinctive names only
         # /home/<user> without the trailing slash the generic HOME_RE wants:
         # a bare `cd /home/<user>` was invisible before.
         re.compile(rf"/(?:Users|home)/{_esc}(?![\w/-])", re.I),
