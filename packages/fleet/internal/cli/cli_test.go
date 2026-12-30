@@ -4382,9 +4382,9 @@ func TestWave4_CutoverDriftStoreBodyAndSweepPrune(t *testing.T) {
 			"XDG_RUNTIME_DIR": rtDir,
 		}, map[string]bool{"hc": true})
 
-		// Multi-byte UTF-8 body exceeding InlineBodyLimit (1000B).
+		// Multi-byte UTF-8 body exceeding InlineBodyLimit (1000B); pass --allow-long per ADR-0017.
 		longUTF8 := strings.Repeat("é", 600) // 1200 bytes, valid UTF-8
-		if rc := Run(context.Background(), []string{"mail", "send", "lin-dst", longUTF8}, deps); rc != 0 {
+		if rc := Run(context.Background(), []string{"mail", "send", "lin-dst", "--allow-long", longUTF8}, deps); rc != 0 {
 			t.Fatalf("mail send long rc=%d, want 0 (stderr=%q)", rc, stderr.String())
 		}
 		stateDir := config.StateDir(deps.Getenv)
