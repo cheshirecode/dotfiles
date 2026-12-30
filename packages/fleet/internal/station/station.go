@@ -26,6 +26,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/quota"
+	"github.com/cheshirecode/fleet/internal/router"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 )
 
@@ -259,6 +260,20 @@ type PeersResponse struct {
 type BudgetsResponse struct {
 	SchemaVersion int              `json:"schema_version"`
 	Budgets       []BudgetSnapshot `json:"budgets"`
+}
+
+// QuotaResponse is returned by GET /quota (ADR-0028): the station's most
+// recent cached provider-quota snapshot plus the failover latch. The snapshot
+// is whatever the quota loop last cached — never a live probe inside the
+// handler. Four-state honesty carries through: an unconfigured quota loop
+// (ServerOptions.QuotaFunc nil — the explicit opt-in default) reports an
+// `absent` gemini snapshot; a configured loop that has not probed yet reports
+// `unknown`. station.BudgetSnapshot / GET /budgets remain the per-terminal
+// context-budget telemetry; this endpoint is the provider account-quota view.
+type QuotaResponse struct {
+	SchemaVersion int                  `json:"schema_version"`
+	Gemini        *quota.QuotaSnapshot `json:"gemini"`
+	FailedOver    bool                 `json:"failed_over,omitempty"`
 }
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
@@ -733,8 +748,9 @@ type ServerOptions struct {
 	WakeDebounceWindow time.Duration
 	// QuotaInterval is how often the station probes account-level Gemini
 	// quota and evaluates a coordinator failover/handback edge. Non-positive
-	// disables the quota loop (the doctor `quota:` row still probes on
-	// demand). DefaultQuotaInterval when set and QuotaFunc is non-nil.
+	// selects DefaultQuotaInterval. The quota loop only spawns when QuotaFunc
+	// is also non-nil — an explicit opt-in (T8/D5: nil=off); `fleet station
+	// serve` wires it only under HERDR_QUOTA_LOOP=1.
 	QuotaInterval time.Duration
 	// QuotaFunc probes account-level Gemini quota (internal/quota). When set
 	// and QuotaInterval > 0, Serve spawns a third background loop that may
@@ -744,9 +760,9 @@ type ServerOptions struct {
 	// failover from inside a test.
 	QuotaFunc func(ctx context.Context) quota.QuotaSnapshot
 	// QuotaCycleFunc cycles the orchestrator terminal at addr to (harness,
-	// model). Defaults to `fleet cycle <addr> --harness <h> --model <m>
-	// --json`. Injectable for tests so the loop records the call instead of
-	// spawning a real cycle.
+	// model). Defaults to `fleet cycle <addr> --harness <h> [--model <m>]
+	// --allow-below-threshold --json`. Injectable for tests so the loop
+	// records the call instead of spawning a real cycle.
 	QuotaCycleFunc func(ctx context.Context, addr, harness, model string) error
 	// HandbackPreflight gates the agy handback: it must exit nil before the
 	// station hands the coordinator back to agy. Defaults to running
@@ -807,6 +823,9 @@ type Server struct {
 	handbackPreflight func(ctx context.Context) error
 	quotaMu          sync.Mutex
 	quotaFailedOver  bool // latch: we already failed the coordinator to opencode
+	// quotaSnapshot caches the quota loop's most recent probe (any four-state
+	// verdict, not just ok) for GET /quota; nil until the first probe.
+	quotaSnapshot *quota.QuotaSnapshot
 	// serverCtx is the lifetime context of Serve(ctx), used for background
 	// cycle goroutines spawned by async HTTP handlers.
 	serverCtx context.Context
@@ -977,9 +996,14 @@ func defaultCloseFunc(ctx context.Context, addr string) error {
 // the existing opencode fallback ladder level-6 rung (router.go); the
 // harness is opencode. The router re-resolves the model for the orchestrator
 // lane on the next spawn.
+//
+// QuotaFailoverModel is DERIVED from the router's own orchestrator-lane rung
+// (router.OpenCodeModelForLane) instead of duplicating a second hardcoded
+// model constant here, so a router-side retier or retirement can never drift
+// from the station's failover target (TestQuotaFailoverModelMatchesRouter
+// proves the wiring and guards the retired ids).
 const (
 	QuotaFailoverHarness = "opencode"
-	QuotaFailoverModel   = "openrouter/deepseek/deepseek-v4.1-flash#low"
 	// QuotaHandbackHarness is the harness the station hands the coordinator
 	// back to after Gemini refills and the preflight passes. The model is left
 	// empty so routeSpawn re-resolves it to the router default for the
@@ -987,9 +1011,19 @@ const (
 	QuotaHandbackHarness = "agy"
 )
 
+// QuotaFailoverModel mirrors router.OpenCodeModelForLane("orchestrator", "")
+// (openrouter/deepseek/deepseek-v4.1-flash#low today). A var, not a const:
+// it is computed from the router package at init so the two packages share
+// one source of truth.
+var QuotaFailoverModel = router.OpenCodeModelForLane("orchestrator", "")
+
 // defaultQuotaCycleFunc cycles the orchestrator terminal at addr to
-// (harness, model) via `fleet cycle <addr> --harness <h> --model <m> --json`.
-// An empty model is omitted so routeSpawn re-resolves it for the lane.
+// (harness, model) via
+// `fleet cycle <addr> --harness <h> [--model <m>] --allow-below-threshold --json`.
+// The quota probe is the failover trigger, so the cycle must not be refused
+// for being below the token threshold; --allow-below-threshold bypasses only
+// that check and never the ADR-0010 fail-closed idle-only gate. An empty
+// model is omitted so routeSpawn re-resolves it for the lane.
 func defaultQuotaCycleFunc(ctx context.Context, addr, harness, model string) error {
 	exe, err := resolveFleetBinary()
 	if err != nil {
@@ -999,7 +1033,7 @@ func defaultQuotaCycleFunc(ctx context.Context, addr, harness, model string) err
 	if strings.TrimSpace(model) != "" {
 		args = append(args, "--model", model)
 	}
-	args = append(args, "--json")
+	args = append(args, "--allow-below-threshold", "--json")
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("station: quota cycle %s -> %s/%s: %w (%s)", addr, harness, model, err, strings.TrimSpace(string(out)))
@@ -1011,24 +1045,94 @@ func defaultQuotaCycleFunc(ctx context.Context, addr, harness, model string) err
 // that already guards orchestrator bridge clobber, board staleness, stand-in
 // outage, and tz drift (incidents 1-6 in its header). The quota probe is the
 // trigger; the preflight is the gate — never hand back without it
-// (diagnostic-from-wrong-vantage for handover staleness). HERDR_FLEET_BIN
-// overrides the fleet binary path; otherwise the station resolves it like
-// defaultCycleFunc.
+// (diagnostic-from-wrong-vantage for handover staleness).
+//
+// The script path is resolved by handbackPreflightScript: HERDR_HANDBACK_PREFLIGHT
+// wins, then LookPath, then ~/.local/bin, then a repo-relative walk from the
+// fleet executable. A missing script returns an explicit `absent` error that
+// names every path searched — a diagnostic must separate absent from broken
+// (a found-but-failing script is broken and carries its output).
 func defaultHandbackPreflight(ctx context.Context) error {
-	script := strings.TrimSpace(os.Getenv("HERDR_HANDBACK_PREFLIGHT"))
-	if script == "" {
-		// Resolve bin/handback-preflight.sh relative to the fleet executable.
-		exe, err := resolveFleetBinary()
-		if err != nil {
-			return fmt.Errorf("station: locate executable for handback preflight: %w", err)
-		}
-		script = filepath.Join(filepath.Dir(exe), "..", "bin", "handback-preflight.sh")
+	script, err := handbackPreflightScript(exec.LookPath, os.Getenv, os.UserHomeDir, defaultPreflightExeDir)
+	if err != nil {
+		return err
 	}
 	cmd := exec.CommandContext(ctx, "bash", script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("station: handback preflight %s: %w (%s)", script, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// defaultPreflightExeDir returns the directory of the running fleet binary
+// (via resolveFleetBinary, so HERDR_FLEET_BIN-style PATH resolution and the
+// deleted-executable guard apply).
+func defaultPreflightExeDir() (string, error) {
+	exe, err := resolveFleetBinary()
+	if err != nil {
+		return "", fmt.Errorf("station: locate executable for handback preflight: %w", err)
+	}
+	return filepath.Dir(exe), nil
+}
+
+// handbackPreflightScript resolves the handback-preflight script path.
+// Resolution order (first existing candidate wins):
+//
+//  1. HERDR_HANDBACK_PREFLIGHT — explicit override, honored as-is (even when
+//     missing, so the operator's explicit choice fails loudly as `broken`).
+//  2. `handback-preflight.sh` on PATH (lookPath).
+//  3. <home>/bin/handback-preflight.sh (the ~/.local/bin user-install
+//     location when fleet itself is installed there).
+//  4. Repo-relative: walk up from exeDir looking for bin/handback-preflight.sh
+//     (covers `go build` output inside a repo checkout).
+//
+// The returned error is an explicit `absent` verdict listing every path
+// searched; it is never silently swallowed into a wrong-path exec failure.
+func handbackPreflightScript(
+	lookPath func(string) (string, error),
+	getenv func(string) string,
+	home func() (string, error),
+	exeDir func() (string, error),
+) (string, error) {
+	const scriptRel = "bin/handback-preflight.sh"
+	if override := strings.TrimSpace(getenv("HERDR_HANDBACK_PREFLIGHT")); override != "" {
+		return override, nil
+	}
+	var searched []string
+	if p, err := lookPath("handback-preflight.sh"); err == nil && p != "" {
+		return p, nil
+	}
+	searched = append(searched, "PATH:handback-preflight.sh")
+	if homeDir, err := home(); err == nil && strings.TrimSpace(homeDir) != "" {
+		p := filepath.Join(homeDir, scriptRel)
+		if fileExists(p) {
+			return p, nil
+		}
+		searched = append(searched, p)
+	}
+	if exeDir != nil {
+		if dir, err := exeDir(); err == nil && strings.TrimSpace(dir) != "" {
+			dir = filepath.Clean(dir)
+			for {
+				p := filepath.Join(dir, scriptRel)
+				if fileExists(p) {
+					return p, nil
+				}
+				searched = append(searched, p)
+				parent := filepath.Dir(dir)
+				if parent == dir {
+					break
+				}
+				dir = parent
+			}
+		}
+	}
+	return "", fmt.Errorf("station: handback preflight absent: handback-preflight.sh not found (searched %s); set HERDR_HANDBACK_PREFLIGHT to the script path", strings.Join(searched, ", "))
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
 }
 
 // findOrchestratorPeer returns the live fleet-orchestrator peer's address and
@@ -1078,6 +1182,10 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		return nil
 	}
 	snap := s.quotaFunc(ctx)
+	s.quotaMu.Lock()
+	cached := snap
+	s.quotaSnapshot = &cached
+	s.quotaMu.Unlock()
 	if snap.State != quota.StateOK {
 		return nil
 	}
@@ -1145,6 +1253,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /peers", s.handlePeers)
 	s.mux.HandleFunc("GET /budgets", s.handleBudgets)
+	s.mux.HandleFunc("GET /quota", s.handleQuota)
 	s.mux.HandleFunc("POST /respawn/ready", s.handleRespawnReady)
 	s.mux.HandleFunc("POST /respawn/busy", s.handleRespawnBusy)
 	s.mux.HandleFunc("POST /respawn/ready-close", s.handleRespawnReadyClose)
@@ -2619,6 +2728,33 @@ func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleQuota serves the cached quota snapshot (GET /quota, ADR-0028). It
+// never probes inside the handler: an unconfigured loop reports `absent`, a
+// configured loop that has not probed yet reports `unknown`.
+func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.quotaResponse())
+}
+
+func (s *Server) quotaResponse() QuotaResponse {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	resp := QuotaResponse{
+		SchemaVersion: SchemaVersion,
+		Gemini:        s.quotaSnapshot,
+		FailedOver:    s.quotaFailedOver,
+	}
+	if resp.Gemini == nil {
+		state := quota.StateUnknown
+		detail := "quota loop configured; first probe has not completed yet"
+		if s.quotaFunc == nil {
+			state = quota.StateAbsent
+			detail = "quota loop not configured (opt in with HERDR_QUOTA_LOOP=1 on `fleet station serve`)"
+		}
+		resp.Gemini = &quota.QuotaSnapshot{State: state, Source: "station", Detail: detail}
+	}
+	return resp
+}
+
 func (s *Server) handleRespawnReady(w http.ResponseWriter, r *http.Request) {
 	var req ReadyRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -3050,6 +3186,19 @@ func (c *Client) Budgets(ctx context.Context) ([]BudgetSnapshot, error) {
 		return []BudgetSnapshot{}, nil
 	}
 	return resp.Budgets, nil
+}
+
+// Quota queries GET /quota (ADR-0028): the station's cached provider-quota
+// snapshot plus the failover latch.
+func (c *Client) Quota(ctx context.Context) (QuotaResponse, error) {
+	var resp QuotaResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/quota", nil, &resp); err != nil {
+		return QuotaResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return QuotaResponse{}, err
+	}
+	return resp, nil
 }
 
 // ReadyToCycle posts to POST /respawn/ready.

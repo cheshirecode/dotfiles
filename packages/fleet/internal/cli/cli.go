@@ -2537,16 +2537,19 @@ func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 }
 
 type cycleOptions struct {
-	target         string
-	self           bool
-	keepOld        bool
-	force          bool
-	cascade        bool
-	dryRun         bool
-	briefPath      string
-	worklogCtxPath string
-	jsonOut        bool
-	help           bool
+	target              string
+	self                bool
+	keepOld             bool
+	force               bool
+	allowBelowThreshold bool
+	cascade             bool
+	dryRun              bool
+	harness             string
+	model               string
+	briefPath           string
+	worklogCtxPath      string
+	jsonOut             bool
+	help                bool
 }
 
 func parseCycleArgs(args []string) (cycleOptions, error) {
@@ -2563,12 +2566,32 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 			opts.keepOld = true
 		case "--force":
 			opts.force = true
+		case "--allow-below-threshold":
+			opts.allowBelowThreshold = true
 		case "--cascade":
 			opts.cascade = true
 		case "--dry-run":
 			opts.dryRun = true
 		case "--json":
 			opts.jsonOut = true
+		case "--harness":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return opts, fmt.Errorf("--harness requires a non-empty harness name")
+			}
+			opts.harness, i = strings.TrimSpace(v), next
+		case "--model":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return opts, fmt.Errorf("--model requires a non-empty model id")
+			}
+			opts.model, i = strings.TrimSpace(v), next
 		case "--brief":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -2592,7 +2615,7 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 		}
 	}
 	if opts.target == "" && !opts.self {
-		return opts, fmt.Errorf("usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--cascade] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+		return opts, fmt.Errorf("usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--allow-below-threshold] [--harness H] [--model M] [--cascade] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
 	}
 	if opts.target != "" && opts.self {
 		return opts, fmt.Errorf("pass either NAME or --self, not both")
@@ -2835,7 +2858,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 2
 	}
 	if opts.help {
-		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
+		_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--allow-below-threshold] [--harness H] [--model M] [--dry-run] [--brief FILE | --worklog-context FILE] [--json]")
 		return 0
 	}
 
@@ -2909,6 +2932,16 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 	harness := telemetry.InferHarness(term)
 	model := term.Labels["fleet.model"]
+	// ADR-0025 §1: explicit `--harness`/`--model` flags are Level 1 and win
+	// over the old terminal's labels; an empty flag value falls through so
+	// routeSpawn re-resolves the missing half for the lane (e.g. the quota
+	// handback passes an empty model on purpose).
+	if opts.harness != "" {
+		harness = opts.harness
+	}
+	if opts.model != "" {
+		model = opts.model
+	}
 	wtPath := term.Labels["fleet.worktree"]
 	space := term.Labels["herdr.space"]
 	cwd := term.Cwd
@@ -2942,7 +2975,11 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	probeRes := telemetry.ProbeTerminal(ctx, deps.Client, term, respawnCaps(cfg), deps.Getenv)
-	if !opts.force && !probeRes.NeedsCycle {
+	// --allow-below-threshold (ADR-0028 / review-plan D4): the quota failover
+	// loop is its own trigger, so it may cycle a below-threshold terminal —
+	// while the ADR-0010 fail-closed idle-only gate above stays in force.
+	// Plain `fleet cycle` (and --force) semantics are unchanged.
+	if !opts.force && !opts.allowBelowThreshold && !probeRes.NeedsCycle {
 		tok := "unknown"
 		if probeRes.HasTokens {
 			tok = strconv.Itoa(probeRes.Tokens)
@@ -2963,6 +3000,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	reason := "threshold"
 	if !probeRes.NeedsCycle {
 		reason = "forced"
+		if opts.allowBelowThreshold && !opts.force {
+			reason = "below-threshold"
+		}
 	}
 
 	stateDir := config.StateDir(deps.Getenv)
@@ -4298,6 +4338,14 @@ func stationStartDaemon(ctx context.Context, sub, exe, sockPath, pidPath string,
 	return station.HealthResponse{}, pid, fmt.Errorf("daemon pid %d did not become healthy within 3s (%s)", pid, sockPath)
 }
 
+// quotaLoopEnabled reports whether the station quota failover loop is opted
+// in via HERDR_QUOTA_LOOP=1 (T8/D5: ServerOptions.QuotaFunc stays nil — loop
+// off — by default; a stock `fleet station serve` never probes or cycles on
+// quota).
+func quotaLoopEnabled(getenv func(string) string) bool {
+	return strings.TrimSpace(getenv("HERDR_QUOTA_LOOP")) == "1"
+}
+
 func cmdStation(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|reload|status [--json]")
@@ -4329,25 +4377,37 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		}
 		srvCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		serveOpts := station.ServerOptions{
+			AutoRespawn:     cfg.AutoRespawn(),
+			RespawnTokens:   cfg.RespawnTokens(),
+			RespawnTurns:    cfg.RespawnTurns(),
+			RespawnSteps:    cfg.RespawnSteps(),
+			BudgetInterval:  cfg.RespawnCheckInterval(),
+			IdleCloseGrace:  cfg.IdleCloseGrace(),
+			Getenv:          deps.Getenv,
+			StateDir:        stateDir,
+			ActiveWorkProbe: station.NewProcWorkProbe(),
+			WorktreeDirty:   station.GitWorktreeDirty,
+			StormGuard: station.NewStormGuard(station.StormGuardOptions{
+				StatePath: filepath.Join(stateDir, "storm.json"),
+			}),
+		}
+		// ADR-0028 (T8/D5): the quota failover loop is explicit opt-in.
+		// ServerOptions.QuotaFunc stays nil — loop off — unless
+		// HERDR_QUOTA_LOOP=1, so a stock `fleet station serve` never probes
+		// agy usage in the background and never cycles terminals on quota
+		// edges. When opted in, the interval is station.DefaultQuotaInterval.
+		if quotaLoopEnabled(deps.Getenv) {
+			serveOpts.QuotaFunc = func(ctx context.Context) quota.QuotaSnapshot {
+				return quota.ProbeGeminiQuota(ctx, deps.Getenv, quota.DefaultRunner(deps.LookPath, deps.Getenv))
+			}
+			serveOpts.QuotaInterval = station.DefaultQuotaInterval
+		}
 		srv := station.NewServer(station.ServerConfig{
 			HC:         deps.Client,
 			StateDir:   stateDir,
 			SocketPath: sockPath,
-			Options: station.ServerOptions{
-				AutoRespawn:     cfg.AutoRespawn(),
-				RespawnTokens:   cfg.RespawnTokens(),
-				RespawnTurns:    cfg.RespawnTurns(),
-				RespawnSteps:    cfg.RespawnSteps(),
-				BudgetInterval:  cfg.RespawnCheckInterval(),
-				IdleCloseGrace:  cfg.IdleCloseGrace(),
-				Getenv:          deps.Getenv,
-				StateDir:        stateDir,
-				ActiveWorkProbe: station.NewProcWorkProbe(),
-				WorktreeDirty:   station.GitWorktreeDirty,
-				StormGuard: station.NewStormGuard(station.StormGuardOptions{
-					StatePath: filepath.Join(stateDir, "storm.json"),
-				}),
-			},
+			Options:    serveOpts,
 		})
 		if err := srv.Serve(srvCtx); err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station serve: %v\n", err)
