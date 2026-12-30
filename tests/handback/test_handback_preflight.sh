@@ -3,7 +3,9 @@
 # inputs only. Every guard branch provable red: dead automation target,
 # over-budget bridge, missing section marker (t7k clobber), board/bridge
 # mismatch (named-not-live), surprise live session, procedure referencing a
-# missing address. Absent-state cases are their own passes: a machine without
+# missing address, and stale-default-lineage drift (live note under a
+# different lineage id — t106 cycle-2 report §5). Absent-state cases are
+# their own passes: a machine without
 # fleet = absent, not broken; a missing bridge note = absent; an unset
 # automations JSON = absent. The live station is never touched — FLEET_LS_JSON
 # and the bridge/procedure/automation paths point at fixtures under TMP, and
@@ -248,6 +250,24 @@ out=$(run_guard); rc=$?
 [ "$rc" -ne 0 ] || note "bad-automations: guard exited 0"
 printf '%s\n' "$out" | grep -q '^broken: automations JSON unreadable' \
   || note "bad-automations: no broken line for unreadable automations JSON"
+
+# --- 12. drift: configured lineage note missing while the live note exists --
+# (t106 cycle-2 report §5: the deployed default fl0-orchestrator-1.md was
+# absent while the real note sat at bridge/orchestrator.md; the deployed guard
+# read all-absent and exited 0, verifying nothing.) State exists under a
+# different lineage id -> broken, not absent.
+write_sessions "$LIVE_SESSIONS"
+rm -f "$BRIDGE"
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+printf '# Bridge: orchestrator\n\n## COMMITS\n- live note\n' > "$TMP/state/bridge/orchestrator.md"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "drift: guard exited 0 while a live orchestrator note exists"
+printf '%s\n' "$out" | grep -q '^broken: bridge note .*fl0-orchestrator-1\.md missing but .*bridge/orchestrator\.md exists' \
+  || note "drift: no broken line naming the stale lineage id and the live sibling note"
+# The board-vs-bridge check still reports its own absent honestly (no bridge
+# at the configured path to cross-check); the drift line is what fails the run.
+rm -f "$TMP/state/bridge/orchestrator.md"
 
 if [ "$fails" -ne 0 ]; then
   echo "FAIL: $fails assertion(s) failed in handback-preflight fixtures"

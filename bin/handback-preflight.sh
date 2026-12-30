@@ -166,6 +166,17 @@ PY
 # --- check 2: bridge note ---------------------------------------------------
 check_bridge() {
   if [ ! -e "$BRIDGE_PATH" ]; then
+    # Drift detection (t106 cycle-2 report §5, 09:58Z live run): the deployed
+    # default lineage fl0-orchestrator-1 had no bridge file while the live
+    # orchestrator note sat at bridge/orchestrator.md — every check read
+    # absent and the guard exited 0, verifying nothing. State EXISTS here
+    # (a live note under a different lineage id), so this is broken, not
+    # absent. The literal file name is load-bearing: it is the observed
+    # sibling note, not a glob.
+    if [ -f "$STATE_DIR/bridge/orchestrator.md" ]; then
+      emit_broken "bridge note $BRIDGE_PATH missing but $STATE_DIR/bridge/orchestrator.md exists — the guard is pointed at a stale lineage id and verified nothing; repoint HANDBACK_BRIDGE_LINEAGE (or HANDBACK_BRIDGE_PATH) at the live note, de-tokenizing closed sessions from it first (report §5 step order: repoint without de-tokenize flips the handback to broken/STOP)"
+      return 0
+    fi
     emit_absent "no orchestrator bridge note at $BRIDGE_PATH — handover state cannot be read"
     return 0
   fi

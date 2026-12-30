@@ -52,7 +52,14 @@ const (
 	DefaultMailInFlightWindow = 30 * time.Second
 
 	// MaxBusyTTL is the maximum allowed lease duration for POST /respawn/busy.
-	MaxBusyTTL = 60 * time.Minute
+	// 2026-12-30 amendment (ADR-0024; t106 cycle-2 report §6/§8): 60m -> 4h.
+	// Handback fire windows observed up to 4h (busy hold set ~16:40Z, retry
+	// automations expiring ~20:40Z) exceeded the 1h cap and forced repeated
+	// one-shot re-arm automations mid-window — the same dead-session
+	// silent-no-delivery class the lease exists to avoid. A single lease now
+	// covers one handback window; 24h was rejected because it unbounds the
+	// stuck-lineage deferral the maximum exists to bound.
+	MaxBusyTTL = 4 * time.Hour
 
 	// DefaultIdleCloseGrace is the default continuous-idle duration before the
 	// ADR-0024 idle-close gate may send its one-shot advisory, and again before

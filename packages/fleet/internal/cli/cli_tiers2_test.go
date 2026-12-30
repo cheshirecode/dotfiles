@@ -112,7 +112,11 @@ func TestCycle_CarriesRouterModelForOc(t *testing.T) {
 	mock.getByID["t4"] = `{"address":"t4","name":"fl1-coder-1","state":"idle","labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-coder","fleet.lineage":"lin-w","fleet.harness":"opencode"}}`
 	mock.lsJSON = `{"terminals":[{"address":"t4","name":"fl1-coder-1","state":"live"}]}`
 	mock.runJSON = `{"address":"t5","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
-	deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfgPath(t)}, map[string]bool{"hc": true, "opencode": true})
+	// XDG_STATE_HOME pins the fleet state tree: without it (and HOME) in this
+	// env map, config.StateDir(getenv) resolves RELATIVE (.local/state/herdr-fleet)
+	// and the forced cycle wrote lineage lin-w state into the repo tree
+	// (packages/fleet/internal/cli/.local — t106 cycle-2 report §6).
+	deps, _, stderr := testDeps(mock, map[string]string{"HERDR_FLEET_CONFIG": emptyCfgPath(t), "XDG_STATE_HOME": t.TempDir()}, map[string]bool{"hc": true, "opencode": true})
 	rc := Run(context.Background(), []string{"cycle", "t4", "--force"}, deps)
 	if rc != 0 {
 		t.Fatalf("got rc %d, stderr=%s", rc, stderr.String())

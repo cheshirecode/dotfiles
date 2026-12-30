@@ -977,9 +977,10 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// TTL over MaxBusyTTL is rejected.
-	if _, err := client.SetBusy(ctx, BusyRequest{Lineage: "lin-rb", TTL: "90m"}); err == nil {
-		t.Fatal("expected error for ttl > 60m")
+	// TTL over MaxBusyTTL is rejected (2026-12-30: MaxBusyTTL is 4h, ADR-0024
+	// amendment for the t106 cycle-2 handback-window incident).
+	if _, err := client.SetBusy(ctx, BusyRequest{Lineage: "lin-rb", TTL: "5h"}); err == nil {
+		t.Fatal("expected error for ttl > 4h")
 	}
 
 	// Set busy lease; lineage wins over address.
@@ -1029,6 +1030,59 @@ func TestReadyAndBusyEndpoints_AndLineagePrecedence(t *testing.T) {
 	mu.Unlock()
 	if !reflect.DeepEqual(got, []string{"t1"}) {
 		t.Fatalf("cycled = %v, want [t1]", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve() error: %v", err)
+	}
+}
+
+// TestBusyTTLCoversHandbackWindow (ADR-0024 amendment, t106 cycle-2 §6/§8):
+// a single busy lease must cover a whole handback fire window — observed up
+// to ~4h (busy hold set ~16:40Z, retry automations expiring ~20:40Z). The
+// former 60m maximum forced the coordinator to re-arm fragile one-shot
+// re-arm automations mid-window; a forgotten re-arm let auto-respawn cycle a
+// terminal while the handback was still coordinating. The cap and this test
+// move together: lowering the cap below the window re-opens the incident.
+func TestBusyTTLCoversHandbackWindow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "station.sock")
+	stateDir := filepath.Join(dir, "state")
+	now := time.Date(2026, 12, 30, 16, 40, 0, 0, time.UTC)
+
+	srv := NewServer(ServerConfig{
+		HC:         hc.New(&fakeRunner{}),
+		StateDir:   stateDir,
+		SocketPath: sockPath,
+		Options: ServerOptions{
+			AutoRespawn:   true,
+			RespawnTokens: 150000,
+			Now:           func() time.Time { return now },
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	client := NewClient(sockPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// One lease spans the whole observed handback window.
+	resp, err := client.SetBusy(ctx, BusyRequest{Lineage: "lin-hb", TTL: "4h", Reason: "handback window"})
+	if err != nil {
+		t.Fatalf("busy lease must cover a 4h handback window (t106 cycle-2 §6/§8), got error: %v", err)
+	}
+	if !resp.OK || resp.BusyUntil == nil || !resp.BusyUntil.Equal(now.Add(4*time.Hour)) {
+		t.Fatalf("SetBusy resp = %+v, want busy_until = now+4h", resp)
 	}
 
 	cancel()

@@ -1551,10 +1551,11 @@ func TestReadyToCycleAndBusyCLI_UnavailableAndOverCap(t *testing.T) {
 		t.Fatalf("busy unavailable rc=%d, want 1 (err=%q)", rc, stderr.String())
 	}
 
-	// Invalid TTL over 60m rejected with exit 2.
+	// Invalid TTL over the cap (4h since the 2026-12-30 ADR-0024 amendment)
+	// rejected with exit 2 before calling station.
 	deps, _, stderr = testDeps(mock, envMap, map[string]bool{})
-	if rc := Run(context.Background(), []string{"busy", "--ttl", "90m"}, deps); rc != 2 {
-		t.Fatalf("busy ttl>60m rc=%d, want 2 (err=%q)", rc, stderr.String())
+	if rc := Run(context.Background(), []string{"busy", "--ttl", "5h"}, deps); rc != 2 {
+		t.Fatalf("busy ttl>4h rc=%d, want 2 (err=%q)", rc, stderr.String())
 	}
 }
 
