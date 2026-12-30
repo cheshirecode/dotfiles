@@ -10,7 +10,9 @@ if [[ -z "$DIR" ]]; then
   done
 fi
 [[ -n "$DIR" && -f "$DIR/.envrc" ]] || { echo "worklog-mcp: no dotfiles checkout with .envrc found" >&2; exit 1; }
-eval "$(direnv export bash 2>/dev/null | grep -E '^export (WORKLOG_MCP_SERVER|WORKLOG_REPO)=' || true)"
+if [[ -z "${WORKLOG_REPO:-}" ]]; then
+  eval "$(direnv export bash 2>/dev/null | grep -E '^export (WORKLOG_MCP_SERVER|WORKLOG_REPO)=' || true)"
+fi
 SERVER="${WORKLOG_MCP_SERVER:-$DIR/packages/worklog-memory-mcp/server.js}"
 [[ -f "$SERVER" ]] || { echo "worklog-mcp: server.js not found at $SERVER" >&2; exit 1; }
 # The opencode service spawns MCP servers without login-shell PATH, so bare

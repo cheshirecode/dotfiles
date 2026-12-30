@@ -104,12 +104,12 @@ if (!Array.isArray(rec) || rec.length === 0) {
   const createTool = byName["memory_task_create"];
   const desc = createTool?.description || "";
   const kindDesc = createTool?.inputSchema?.properties?.kind?.description || "";
-  const missingInDesc = rec.filter((k) => !desc.includes(k));
   const missingInKindDesc = rec.filter((k) => !kindDesc.includes(k));
-  if (missingInDesc.length === 0 && missingInKindDesc.length === 0) {
-    ok("memory_task_create surfaces recommended_kinds in tool description and kind schema hint");
+  const dupInDesc = rec.every((k) => desc.includes(k));
+  if (missingInKindDesc.length === 0 && !dupInDesc) {
+    ok("memory_task_create surfaces recommended_kinds once in kind schema hint");
   } else {
-    bad(`memory_task_create does not surface recommended_kinds — missing from description: [${missingInDesc.join(", ")}]; missing from kind description: [${missingInKindDesc.join(", ")}]`);
+    bad(`memory_task_create recommended_kinds check failed — missing from kind description: [${missingInKindDesc.join(", ")}]; duplicated in tool description: ${dupInDesc}`);
   }
 }
 
