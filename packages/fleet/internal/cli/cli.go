@@ -4974,6 +4974,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 	}
 	lineageID := ""
 	unreadOnly := true
+	includeScheduled := false
 	textOut := false
 	jsonOut := false
 	limit := mail.DefaultInboxLimit
@@ -4993,6 +4994,8 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			unreadOnly = true
 		case arg == "--all":
 			unreadOnly = false
+		case arg == "--include-scheduled":
+			includeScheduled = true
 		case arg == "--limit":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -5050,6 +5053,20 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	hiddenScheduled := 0
+	if unreadOnly && !includeScheduled {
+		now := time.Now().UTC()
+		due := make([]mail.Message, 0, len(resp.Messages))
+		for _, m := range resp.Messages {
+			if mail.IsDue(m, now) {
+				due = append(due, m)
+			} else {
+				hiddenScheduled++
+			}
+		}
+		resp.Messages = due
+	}
+
 	// ADR-0029 P0-2: bound the mailbox view. The station slices server-side
 	// when it understands `limit`; older daemons and the offline JSONL
 	// fallback return everything, so slice here too. readAll is chronological
@@ -5068,6 +5085,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 	}
 	if textOut {
 		if len(resp.Messages) == 0 {
+			printInboxScheduledFooter(deps.Stdout, hiddenScheduled)
 			return 0
 		}
 		alreadyAcked := make(map[string]bool, len(resp.Messages))
@@ -5095,10 +5113,12 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 			}
 		}
 		printInboxTruncationFooter(deps.Stdout, truncated)
+		printInboxScheduledFooter(deps.Stdout, hiddenScheduled)
 		return 0
 	}
 	if len(resp.Messages) == 0 {
 		_, _ = fmt.Fprintln(deps.Stdout, "(empty)")
+		printInboxScheduledFooter(deps.Stdout, hiddenScheduled)
 		return 0
 	}
 	tw := tabwriter.NewWriter(deps.Stdout, 0, 0, 2, ' ', 0)
@@ -5113,6 +5133,7 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 	}
 	_ = tw.Flush()
 	printInboxTruncationFooter(deps.Stdout, truncated)
+	printInboxScheduledFooter(deps.Stdout, hiddenScheduled)
 	return 0
 }
 
@@ -5122,6 +5143,12 @@ func cmdMailInbox(ctx context.Context, args []string, deps Deps) int {
 func printInboxTruncationFooter(w io.Writer, truncated int) {
 	if truncated > 0 {
 		_, _ = fmt.Fprintf(w, "... (%d more messages hidden; pass --limit 0 to show all)\n", truncated)
+	}
+}
+
+func printInboxScheduledFooter(w io.Writer, hidden int) {
+	if hidden > 0 {
+		_, _ = fmt.Fprintf(w, "... (%d scheduled future message(s) hidden; pass --include-scheduled or --all to view)\n", hidden)
 	}
 }
 
