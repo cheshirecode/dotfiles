@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # project.sh — multi-task workstream coordination.
 #
+# STATUS: FROZEN for new mutex/DAG/execution features.
+# Prefer `fleet board` for short-lived execution status, dependencies,
+# ownership, and priority. Read-only (`list`, `next`, `verify`) and all
+# existing tested commands remain supported for backwards compatibility.
+#
 # Subcommands:
 #   new <slug>                Create a project task file + child task stubs.
 #                             Reads optional tasks-JSON from stdin or --tasks-json=.
@@ -30,7 +35,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
-  sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -58,17 +63,6 @@ find_task() {
     [[ -f "$p" ]] && { echo "$p"; return 0; }
   done
   return 1
-}
-
-# project_file <slug> → path to a project task; must be kind: project.
-project_file() {
-  local slug="$1" p
-  p="$(find_task "$slug" || true)"
-  [[ -z "$p" ]] && { echo "project: no task file for '$slug'" >&2; return 1; }
-  local k
-  k="$(awk -F': *' '/^kind:/ {print $2; exit}' "$p" || true)"
-  [[ "$k" == "project" ]] || { echo "project: '$slug' is kind:$k not kind:project" >&2; return 1; }
-  echo "$p"
 }
 
 # ---------- sub: new ----------
@@ -118,9 +112,6 @@ EOF
   LDAP="$(resolve_ldap)"
   TODAY="$(date +%Y-%m-%d)"
 
-  # Validate JSON + emit plan: project YAML on stdout fd 3, then for each child
-  # a "STUB<TAB>slug<TAB>kind<TAB>YAML-as-base64" line on fd 4. Easier: do
-  # everything in Python and emit a single JSON plan we then materialize in shell.
   # Pull before editing, never --autostash (see pull_before_edit in _lib.sh).
   if (( ! DRY )); then pull_before_edit "project new" || return 1; fi
   local PLAN
@@ -135,15 +126,7 @@ EOF
     return 0
   fi
 
-  # Materialize the project file directly. Then dispatch all child stubs via
-  # checkpoint-batch.sh? No — checkpoint-batch updates existing tasks. Children
-  # are new files. Easier: write each file to disk then call bin/checkpoint.sh
-  # per child (atomic create commits, each with proper trailers).
-  #
-  # But the spec says "creates child task stubs via bin/checkpoint-batch.sh".
-  # checkpoint-batch.sh requires the files to already exist (find_task only
-  # globs existing). So: write files, then bulk-add via a single git commit
-  # crafted here (not via checkpoint.sh per child, which would push 1+N times).
+  # Materialize files, then commit parent + children atomically in one shot.
   python3 "$SCRIPT_DIR/_project.py" materialize-new <<< "$PLAN"
 
   # Stage everything + commit + push in one shot (parent + children atomic).
@@ -306,19 +289,6 @@ cmd_next() {
 _claim_lockfile() {
   mkdir -p .cache/claims
   echo ".cache/claims/lock"
-}
-
-# Run a project.sh subcommand under an exclusive flock. Used for claim/release
-# to give same-machine atomicity across concurrent Claude+Codex sessions.
-# Re-execs project.sh through bin/_flock.py with WORKLOG_CLAIM_LOCKED=1 set so
-# we don't recurse.
-_run_under_flock() {
-  if [[ "${WORKLOG_CLAIM_LOCKED:-}" == "1" ]]; then
-    "$@"
-    return $?
-  fi
-  WORKLOG_CLAIM_LOCKED=1 python3 "$SCRIPT_DIR/_flock.py" \
-    "$(_claim_lockfile)" -- "$@"
 }
 
 # Resolve a project's stale_after duration via _claim.py; default 30m.
@@ -496,7 +466,7 @@ cmd_reap() {
   pull_before_edit reap || return 1
 
   # Walk every active task; for each claim block, decide whether to clear.
-  local CLEARED=()
+  local CLEARED=() CLEARED_PATHS=()
   local f
   for f in people/*/active/*.md; do
     [[ -f "$f" ]] || continue
@@ -529,6 +499,7 @@ cmd_reap() {
     # Clear (no session filter — reap operates above ownership).
     python3 "$SCRIPT_DIR/_claim.py" clear "$f" || continue
     CLEARED+=("$(basename "$f" .md):$SID")
+    CLEARED_PATHS+=("$f")
   done
 
   if (( ${#CLEARED[@]} == 0 )); then
@@ -538,11 +509,8 @@ cmd_reap() {
 
   verify_provenance || return 1
   local COMMIT_PATHS=()
-  for entry in "${CLEARED[@]}"; do
-    local slug="${entry%%:*}"
-    local sf
-    sf="$(find_task "$slug" || true)"
-    if [[ -n "$sf" ]]; then
+  for sf in "${CLEARED_PATHS[@]}"; do
+    if [[ -f "$sf" ]]; then
       git add "$sf"
       COMMIT_PATHS+=("$sf")
     fi
