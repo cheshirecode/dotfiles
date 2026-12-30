@@ -120,7 +120,43 @@ def _collect(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
   return out
 
 
-def _task_slug(path: pathlib.Path) -> str:
+_ParsedEntry = tuple[
+  str,
+  re.Match[str] | None,
+  dict[str, Any] | None,
+  str | None,
+]
+
+
+def _read_and_parse(
+  path: pathlib.Path,
+  cache: dict[pathlib.Path, _ParsedEntry],
+) -> _ParsedEntry:
+  """Read and strictly YAML-parse a task file's frontmatter once per run."""
+  cached = cache.get(path)
+  if cached is not None:
+    return cached
+  text = path.read_text()
+  m = FRONTMATTER_RE.match(text)
+  if not m:
+    entry: _ParsedEntry = (text, None, None, None)
+    cache[path] = entry
+    return entry
+  fm, err = _strict_yaml(m.group(1))
+  entry = (text, m, fm, err)
+  cache[path] = entry
+  return entry
+
+
+def _task_slug(
+  path: pathlib.Path,
+  parsed_cache: dict[pathlib.Path, _ParsedEntry] | None = None,
+) -> str:
+  if parsed_cache is not None:
+    _text, _match, fm, _err = _read_and_parse(path, parsed_cache)
+    if fm and fm.get("slug"):
+      return str(fm["slug"])
+    return path.stem
   text = path.read_text()
   match = FRONTMATTER_RE.match(text)
   if match:
@@ -133,7 +169,10 @@ def _task_slug(path: pathlib.Path) -> str:
   return path.stem
 
 
-def _layout_issues(root: pathlib.Path) -> list[dict[str, Any]]:
+def _layout_issues(
+  root: pathlib.Path,
+  parsed_cache: dict[pathlib.Path, _ParsedEntry] | None = None,
+) -> list[dict[str, Any]]:
   people = root / "people"
   issues: list[dict[str, Any]] = []
   task_paths: list[pathlib.Path] = []
@@ -171,7 +210,7 @@ def _layout_issues(root: pathlib.Path) -> list[dict[str, Any]]:
 
   paths_by_slug: dict[str, list[pathlib.Path]] = {}
   for path in task_paths:
-    paths_by_slug.setdefault(_task_slug(path), []).append(path)
+    paths_by_slug.setdefault(_task_slug(path, parsed_cache), []).append(path)
   for slug, paths in sorted(paths_by_slug.items()):
     if len(paths) < 2:
       continue
@@ -211,68 +250,48 @@ def _date_from_timestamp(value: Any) -> str | None:
   return value[:10]
 
 
-def _slugs_with_pr_trailers() -> set[str]:
-  """Return slugs that have at least one Worklog-PR: trailer in git log."""
-  try:
-    out = subprocess.check_output(
-      ["git", "log", "--all", "--format=%(trailers:key=Worklog-Slug,valueonly=true,separator=%x09)%x1f%(trailers:key=Worklog-PR,valueonly=true,separator=%x09)"],
-      text=True, stderr=subprocess.DEVNULL,
-    )
-  except (subprocess.CalledProcessError, FileNotFoundError):
-    return set()
-  hits: set[str] = set()
-  for line in out.splitlines():
-    if "\x1f" not in line:
-      continue
-    slug_part, pr_part = line.split("\x1f", 1)
-    if not pr_part.strip():
-      continue
-    for s in slug_part.split("\t"):
-      s = s.strip()
-      if s:
-        hits.add(s)
-  return hits
+def _scan_git_trailers() -> tuple[set[str], dict[str, str]]:
+  """Single git log pass returning (slugs_with_pr, latest_status_trailers).
 
+  `slugs_with_pr`: slugs with at least one Worklog-PR: trailer (explicit
+  Worklog-Slug: trailer only).
 
-def _latest_status_trailers() -> dict[str, str]:
-  """Map slug → most recent Worklog-Status: trailer value from git log.
-
-  Slug detection: explicit Worklog-Slug: trailer first; else subject prefix
-  matching `<slug>:` (covers checkpoint/archive/status-flip commits). Walks
-  newest-first; first hit per slug wins.
+  `latest_status_trailers`: slug -> most recent Worklog-Status: trailer value.
+  Explicit Worklog-Slug: trailer first; else subject prefix matching `<slug>:`.
+  Walks newest-first; first hit per slug wins.
   """
   try:
     out = subprocess.check_output(
       ["git", "log", "--all",
-       "--format=%s%x1f%(trailers:key=Worklog-Slug,valueonly=true,separator=%x09)%x1f%(trailers:key=Worklog-Status,valueonly=true,separator=%x09)%x1e"],
+       "--format=%s%x1f%(trailers:key=Worklog-Slug,valueonly=true,separator=%x09)%x1f%(trailers:key=Worklog-PR,valueonly=true,separator=%x09)%x1f%(trailers:key=Worklog-Status,valueonly=true,separator=%x09)%x1e"],
       text=True, stderr=subprocess.DEVNULL,
     )
   except (subprocess.CalledProcessError, FileNotFoundError):
-    return {}
+    return set(), {}
+  pr_hits: set[str] = set()
   out_map: dict[str, str] = {}
   for record in out.split("\x1e"):
     record = record.strip("\n ")
     if not record:
       continue
-    parts = record.split("\x1f", 2)
-    if len(parts) < 3:
+    parts = record.split("\x1f", 3)
+    if len(parts) < 4:
       continue
-    subject, slug_trailer, status_trailer = parts
+    subject, slug_trailer, pr_trailer, status_trailer = parts
+    trailer_slugs = [s.strip() for s in slug_trailer.split("\t") if s.strip()]
+    if pr_trailer.strip():
+      pr_hits.update(trailer_slugs)
     status = status_trailer.split("\t")[0].strip() if status_trailer.strip() else ""
     if not status:
       continue
-    slugs: set[str] = set()
-    for s in slug_trailer.split("\t"):
-      s = s.strip()
-      if s:
-        slugs.add(s)
+    slugs = set(trailer_slugs)
     if not slugs:
       m = re.match(r"^([a-z][a-z0-9-]+):\s", subject)
       if m:
         slugs.add(m.group(1))
     for s in slugs:
       out_map.setdefault(s, status)
-  return out_map
+  return pr_hits, out_map
 
 
 def _missing_related_slugs(fm: dict[str, Any], body: str, slug: str, known_slugs: set[str],
@@ -533,10 +552,16 @@ def _lint_file(
   today: datetime.date | None = None,
   latest_status_trailers: dict[str, str] | None = None,
   repo_named: list[str] | None = None,
+  parsed_cache: dict[pathlib.Path, _ParsedEntry] | None = None,
 ) -> tuple[list[str], list[str]]:
   errors: list[str] = []
   warnings: list[str] = []
-  text = path.read_text()
+  if parsed_cache is not None:
+    text, m, fm, err = _read_and_parse(path, parsed_cache)
+  else:
+    text = path.read_text()
+    m = FRONTMATTER_RE.match(text)
+    fm, err = _strict_yaml(m.group(1)) if m else (None, None)
   # Merge damage first: a conflict marker makes the YAML error below name the
   # parser, not the line, and a duplicate key parses cleanly with one value
   # silently dropped. Either way the file must not pass.
@@ -545,12 +570,10 @@ def _lint_file(
     errors.append(f"line {line_no}: {what}")
   if damage:
     return errors, warnings
-  m = FRONTMATTER_RE.match(text)
   if not m:
     errors.append("missing frontmatter block")
     return errors, warnings
 
-  fm, err = _strict_yaml(m.group(1))
   if err:
     errors.append(err)
     return errors, warnings
@@ -836,7 +859,8 @@ def main() -> None:
       sys.exit(2)
   else:
     files = all_files
-  layout_report = [] if single_file else _layout_issues(root)
+  parsed_cache: dict[pathlib.Path, _ParsedEntry] = {}
+  layout_report = [] if single_file else _layout_issues(root, parsed_cache)
   known_slugs: set[str] = set()
   # Every repo name declared anywhere in the corpus. Keyed corpus-wide, not
   # per-file, because a task that names a repo it ruled OUT will never declare
@@ -847,25 +871,22 @@ def main() -> None:
   # a repo, so the union changes behaviour for that name and no other.
   declared_repos: set[str] = set()
   for path, _ in all_files:
-    text = path.read_text()
-    m = FRONTMATTER_RE.match(text)
+    _text, m, fm, _err = _read_and_parse(path, parsed_cache)
     if not m:
       known_slugs.add(path.stem)
       continue
-    try:
-      fm = yaml.safe_load(m.group(1)) or {}
-    except yaml.YAMLError:
-      fm = {}
-    if isinstance(fm, dict):
+    if fm is not None:
       for r in fm.get("repos") or []:
         declared_repos.add(str(r))
-    if isinstance(fm, dict) and fm.get("slug"):
+    if fm is not None and fm.get("slug"):
       known_slugs.add(str(fm["slug"]))
     else:
       known_slugs.add(path.stem)
 
-  slugs_with_pr = _slugs_with_pr_trailers() if cross_task else set()
-  latest_status_trailers = _latest_status_trailers() if cross_task else {}
+  if cross_task:
+    slugs_with_pr, latest_status_trailers = _scan_git_trailers()
+  else:
+    slugs_with_pr, latest_status_trailers = set(), {}
   # Body mentions resolved as repo names rather than task references. Counted,
   # not warned — see _cross_task_checks. Reported so the resolution is never
   # silent: a wrong resolution is visible as a number that will not go down.
@@ -877,17 +898,14 @@ def main() -> None:
     for path, state in files:
       if state != "active":
         continue
-      text = path.read_text()
-      m = FRONTMATTER_RE.match(text)
-      if not m:
-        continue
-      fm, _ = _strict_yaml(m.group(1))
-      if fm is None:
+      text, m, fm, _err = _read_and_parse(path, parsed_cache)
+      if not m or fm is None:
         continue
       slug = fm.get("slug") or path.stem
       body = text[m.end():]
       missing = _missing_related_slugs(fm, body, str(slug), known_slugs, declared_repos)
       if missing and _apply_fix_related(path, missing):
+        parsed_cache.pop(path, None)
         fixed_files.append((str(path.relative_to(root)), missing))
 
   report: list[dict[str, Any]] = list(layout_report)
@@ -903,6 +921,7 @@ def main() -> None:
       today=today,
       latest_status_trailers=latest_status_trailers,
       repo_named=repo_named,
+      parsed_cache=parsed_cache,
     )
     total_errors += len(errors)
     total_warnings += len(warnings)
