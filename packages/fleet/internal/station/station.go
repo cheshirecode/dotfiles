@@ -393,6 +393,18 @@ type AckRequest struct {
 	ID      string `json:"id"`
 }
 
+// NotifyMailRequest is the optional JSON body accepted by POST /mail/notify (ADR-0029).
+type NotifyMailRequest struct {
+	Lineage string `json:"lineage,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+}
+
+// NotifyMailResponse is returned by POST /mail/notify (ADR-0029).
+type NotifyMailResponse struct {
+	SchemaVersion int  `json:"schema_version"`
+	OK            bool `json:"ok"`
+}
+
 // PeersOptions configures directory filtering for Client.Peers and FilterPeers.
 type PeersOptions struct {
 	Caller    string
@@ -829,6 +841,9 @@ type Server struct {
 	// serverCtx is the lifetime context of Serve(ctx), used for background
 	// cycle goroutines spawned by async HTTP handlers.
 	serverCtx context.Context
+	// notifyCh is a 1-slot non-blocking wake signal triggered by POST /mail/notify
+	// so newly appended mail flushes immediately without waiting for flushInterval.
+	notifyCh chan struct{}
 }
 
 // tickSnapshot holds one tick's fetched hc terminal details so respawn,
@@ -943,6 +958,7 @@ func NewServer(cfg ServerConfig) *Server {
 		quotaFunc:          quotaFunc,
 		quotaCycleFunc:     quotaCycleFunc,
 		handbackPreflight:  handbackPreflight,
+		notifyCh:           make(chan struct{}, 1),
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -1322,6 +1338,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /respawn/busy", s.handleRespawnBusy)
 	s.mux.HandleFunc("POST /respawn/ready-close", s.handleRespawnReadyClose)
 	s.mux.HandleFunc("POST /mail/send", s.handleMailSend)
+	s.mux.HandleFunc("POST /mail/notify", s.handleMailNotify)
 	s.mux.HandleFunc("GET /mail/inbox", s.handleMailInbox)
 	s.mux.HandleFunc("POST /mail/ack", s.handleMailAck)
 }
@@ -1513,6 +1530,8 @@ func (s *Server) Serve(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.notifyCh:
+				_ = s.FlushPending(ctx)
 			case <-ticker.C:
 				_ = s.FlushPending(ctx)
 			}
@@ -3149,6 +3168,27 @@ func (s *Server) handleMailAck(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleMailNotify(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+	}
+	s.triggerMailNotify()
+	writeJSON(w, http.StatusOK, NotifyMailResponse{
+		SchemaVersion: SchemaVersion,
+		OK:            true,
+	})
+}
+
+func (s *Server) triggerMailNotify() {
+	if s.notifyCh == nil {
+		return
+	}
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -3378,6 +3418,16 @@ func (c *Client) Ack(ctx context.Context, lineageID, id string) error {
 		Lineage: lineageID,
 		ID:      id,
 	}, nil)
+}
+
+// NotifyMail posts to POST /mail/notify to wake the station mail flush loop
+// immediately (ADR-0029). Returns ErrUnavailable if the station is down.
+func (c *Client) NotifyMail(ctx context.Context) error {
+	var resp NotifyMailResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/mail/notify", nil, &resp); err != nil {
+		return err
+	}
+	return CheckSchemaVersion(resp.SchemaVersion)
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
