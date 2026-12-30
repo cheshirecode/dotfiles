@@ -2,6 +2,7 @@
 package telemetry
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -42,17 +43,53 @@ func (s State) String() string {
 	}
 }
 
+// Reason label values recorded on Result.Reason when a respawn cap trips.
+const (
+	ReasonTokens = "tokens"
+	ReasonTurns  = "turns"
+	ReasonSteps  = "steps"
+)
+
+// Caps holds the OR-combined respawn ceilings passed to a telemetry probe. A
+// zero field disables that cap while leaving the others active: Tokens is the
+// ADR-0008 context ceiling, Turns the opencode `hc get` turn ceiling, and Steps
+// the agy PLANNER_RESPONSE step ceiling. Whichever ceiling trips first sets
+// Result.NeedsCycle.
+type Caps struct {
+	Tokens int
+	Turns  int
+	Steps  int
+}
+
 // Result holds normalized context-budget and idle telemetry for one session.
 type Result struct {
-	Harness    string `json:"harness"`
-	State      string `json:"state"`
-	Tokens     int    `json:"tokens,omitempty"`
-	HasTokens  bool   `json:"has_tokens"`
-	Idle       *bool  `json:"idle,omitempty"`
-	Source     string `json:"source"`
-	Threshold  int    `json:"threshold"`
-	NeedsCycle bool   `json:"needs_cycle"`
-	Detail     string `json:"detail,omitempty"`
+	Harness        string `json:"harness"`
+	State          string `json:"state"`
+	Tokens         int    `json:"tokens,omitempty"`
+	HasTokens      bool   `json:"has_tokens"`
+	Turns          int    `json:"turns,omitempty"`
+	HasTurns       bool   `json:"has_turns"`
+	TurnsThreshold int    `json:"turns_threshold,omitempty"`
+	Steps          int    `json:"steps,omitempty"`
+	HasSteps       bool   `json:"has_steps"`
+	StepsThreshold int    `json:"steps_threshold,omitempty"`
+	Idle           *bool  `json:"idle,omitempty"`
+	Source         string `json:"source"`
+	Threshold      int    `json:"threshold"`
+	NeedsCycle     bool   `json:"needs_cycle"`
+	// Reason names the highest-priority cap that tripped ("tokens", "turns", or
+	// "steps"), so a cycle notice distinguishes a turn/step cap from tokens.
+	Reason string `json:"reason,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// markCycle records that a cap tripped, keeping the first (highest-priority)
+// reason so the diagnostic names the primary ceiling that fired.
+func markCycle(res *Result, reason string) {
+	if !res.NeedsCycle {
+		res.Reason = reason
+	}
+	res.NeedsCycle = true
 }
 
 // opencode footer examples:
@@ -63,12 +100,16 @@ type Result struct {
 var openCodeTokenRe = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?)([KM])?\s*\(\d+%\)`)
 
 // ParseOpenCodeFooter extracts the token count from an opencode TUI footer.
-func ParseOpenCodeFooter(screen string, threshold int) Result {
+// The token ceiling (caps.Tokens) trips NeedsCycle; the opencode turn cap is
+// applied later by ProbeTerminal, which is the only probe with the terminal's
+// `hc get` turn count.
+func ParseOpenCodeFooter(screen string, caps Caps) Result {
 	res := Result{
-		Harness:   "opencode",
-		State:     StateUnknown.String(),
-		Source:    "opencode-footer",
-		Threshold: threshold,
+		Harness:        "opencode",
+		State:          StateUnknown.String(),
+		Source:         "opencode-footer",
+		Threshold:      caps.Tokens,
+		TurnsThreshold: caps.Turns,
 	}
 
 	lines := strings.Split(screen, "\n")
@@ -97,8 +138,8 @@ func ParseOpenCodeFooter(screen string, threshold int) Result {
 		res.State = StateOK.String()
 		res.Tokens = tokens
 		res.HasTokens = true
-		if threshold > 0 && tokens >= threshold {
-			res.NeedsCycle = true
+		if caps.Tokens > 0 && tokens >= caps.Tokens {
+			markCycle(&res, ReasonTokens)
 		}
 		res.Detail = match[0]
 		return res
@@ -195,20 +236,24 @@ func agyTranscriptPath(convID string, getenv func(string) string) string {
 }
 
 type agyTranscriptLine struct {
+	Type            string `json:"type"`
 	InputTokens     int    `json:"input_tokens"`
 	CacheReadTokens int    `json:"cache_read_tokens"`
 	CreatedAt       string `json:"created_at"`
 }
 
-// ParseAgyTranscript scans an agy transcript.jsonl file from the end for the
-// latest JSON line containing input_tokens > 0 or cache_read_tokens > 0.
-// Missing, unreadable, or metric-free files return StateUnknown (never 0/ok).
-func ParseAgyTranscript(jsonlPath, convID string, threshold int) Result {
+// ParseAgyTranscript scans an agy transcript.jsonl file for the latest JSON
+// line carrying context tokens and counts PLANNER_RESPONSE steps. Missing,
+// unreadable, or metric-free files return StateUnknown (never 0/ok). The token
+// ceiling (caps.Tokens) and step ceiling (caps.Steps) are OR-combined: whichever
+// trips first sets NeedsCycle, so RESPAWN_TOKENS keeps working on its own.
+func ParseAgyTranscript(jsonlPath, convID string, caps Caps) Result {
 	res := Result{
-		Harness:   "agy",
-		State:     StateUnknown.String(),
-		Source:    "agy-transcript",
-		Threshold: threshold,
+		Harness:        "agy",
+		State:          StateUnknown.String(),
+		Source:         "agy-transcript",
+		Threshold:      caps.Tokens,
+		StepsThreshold: caps.Steps,
 	}
 	if strings.TrimSpace(jsonlPath) == "" {
 		res.Detail = "empty agy transcript path"
@@ -231,73 +276,60 @@ func ParseAgyTranscript(jsonlPath, convID string, threshold int) Result {
 		return res
 	}
 
-	const chunkSize int64 = 64 * 1024
-	var carry []byte
-	pos := stat.Size()
-
-	checkLine := func(raw []byte) bool {
-		line := bytes.TrimSpace(raw)
-		if len(line) == 0 || line[0] != '{' {
-			return false
-		}
-		var entry agyTranscriptLine
-		if err := json.Unmarshal(line, &entry); err != nil {
-			return false
-		}
-		if entry.InputTokens <= 0 && entry.CacheReadTokens <= 0 {
-			return false
-		}
-		tokens := entry.InputTokens + entry.CacheReadTokens
-		res.State = StateOK.String()
-		res.Tokens = tokens
-		res.HasTokens = true
-		res.NeedsCycle = threshold > 0 && tokens >= threshold
-		if convID != "" {
-			res.Detail = fmt.Sprintf("conv=%s tokens=%d", convID, tokens)
-		} else {
-			res.Detail = fmt.Sprintf("tokens=%d", tokens)
-		}
-		return true
-	}
-
-	for pos > 0 {
-		readSize := chunkSize
-		if pos < readSize {
-			readSize = pos
-		}
-		pos -= readSize
-		buf := make([]byte, readSize)
-		n, err := f.ReadAt(buf, pos)
-		if err != nil && err != io.EOF {
-			res.Detail = fmt.Sprintf("read transcript: %v", err)
-			return res
-		}
-		data := buf[:n]
-		if len(carry) > 0 {
-			data = append(data, carry...)
-			carry = nil
-		}
-		lines := bytes.Split(data, []byte("\n"))
-		startIdx := 0
-		if pos > 0 {
-			// Preserve partial first line for the previous chunk.
-			carry = append([]byte(nil), lines[0]...)
-			startIdx = 1
-		}
-		for i := len(lines) - 1; i >= startIdx; i-- {
-			if checkLine(lines[i]) {
-				return res
+	// ReadBytes grows as needed, so an over-long or truncated line never
+	// panics (unlike bufio.Scanner) and malformed lines are simply skipped.
+	steps := 0
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var readErr error
+	for {
+		raw, err := reader.ReadBytes('\n')
+		if len(raw) > 0 {
+			line := bytes.TrimSpace(raw)
+			if len(line) > 0 && line[0] == '{' {
+				var entry agyTranscriptLine
+				if json.Unmarshal(line, &entry) == nil {
+					if strings.EqualFold(strings.TrimSpace(entry.Type), "PLANNER_RESPONSE") {
+						steps++
+					}
+					if entry.InputTokens > 0 || entry.CacheReadTokens > 0 {
+						res.State = StateOK.String()
+						res.Tokens = entry.InputTokens + entry.CacheReadTokens
+						res.HasTokens = true
+					}
+				}
 			}
 		}
+		if err != nil {
+			readErr = err
+			break
+		}
 	}
-	if len(carry) > 0 && checkLine(carry) {
+	if readErr != nil && readErr != io.EOF && !res.HasTokens {
+		res.Detail = fmt.Sprintf("read transcript: %v", readErr)
 		return res
 	}
 
-	if convID != "" {
+	res.Steps = steps
+	res.HasSteps = steps > 0
+
+	if res.HasTokens {
+		if convID != "" {
+			res.Detail = fmt.Sprintf("conv=%s tokens=%d steps=%d", convID, res.Tokens, res.Steps)
+		} else {
+			res.Detail = fmt.Sprintf("tokens=%d steps=%d", res.Tokens, res.Steps)
+		}
+	} else if convID != "" {
 		res.Detail = fmt.Sprintf("no token metrics found in transcript for conv=%s", convID)
 	} else {
 		res.Detail = "no token metrics found in transcript"
+	}
+
+	// OR-combined caps: tokens first (ADR-0008), then PLANNER_RESPONSE steps.
+	if res.HasTokens && caps.Tokens > 0 && res.Tokens >= caps.Tokens {
+		markCycle(&res, ReasonTokens)
+	}
+	if caps.Steps > 0 && steps >= caps.Steps {
+		markCycle(&res, ReasonSteps)
 	}
 	return res
 }
@@ -505,59 +537,90 @@ func readFirstLineCreatedAt(path string) (time.Time, bool) {
 }
 
 // ProbeTerminal infers the terminal harness and dispatches to the best probe.
-// For agy, it resolves the conversation ID and parses transcript.jsonl.
-func ProbeTerminal(ctx context.Context, client *hc.Client, term hc.Terminal, threshold int, getenv func(string) string) Result {
+// For agy, it resolves the conversation ID and parses transcript.jsonl; for
+// opencode, it additionally applies the `hc get` turn cap (caps.Turns) because
+// only the terminal record carries the turn count.
+func ProbeTerminal(ctx context.Context, client *hc.Client, term hc.Terminal, caps Caps, getenv func(string) string) Result {
 	harness := InferHarness(term)
 	if harness == "agy" {
 		convID := ResolveAgyConversationID(term, getenv)
 		if convID == "" {
 			return Result{
-				Harness:   "agy",
-				State:     StateUnknown.String(),
-				Source:    "agy-transcript",
-				Threshold: threshold,
-				Detail:    "no unambiguous agy conversation id found",
+				Harness:        "agy",
+				State:          StateUnknown.String(),
+				Source:         "agy-transcript",
+				Threshold:      caps.Tokens,
+				StepsThreshold: caps.Steps,
+				Detail:         "no unambiguous agy conversation id found",
 			}
 		}
-		return ParseAgyTranscript(agyTranscriptPath(convID, getenv), convID, threshold)
+		return ParseAgyTranscript(agyTranscriptPath(convID, getenv), convID, caps)
 	}
-	return Probe(ctx, client, term.Address, harness, threshold)
+	res := Probe(ctx, client, term.Address, harness, caps)
+	if agent.NormalizeHarness(harness) == "opencode" {
+		res = applyTurnCap(res, term.Turn, caps.Turns)
+	}
+	return res
+}
+
+// applyTurnCap folds the opencode `hc get` turn ceiling into an existing probe
+// result as a secondary OR-cap: it never clears a token/step cycle, and a
+// zero cap disables the turn check entirely.
+func applyTurnCap(res Result, turns, cap int) Result {
+	res.Turns = turns
+	res.HasTurns = turns > 0
+	res.TurnsThreshold = cap
+	if cap <= 0 || turns < cap {
+		return res
+	}
+	markCycle(&res, ReasonTurns)
+	if res.Detail == "" {
+		res.Detail = fmt.Sprintf("turns=%d", turns)
+	} else {
+		res.Detail = fmt.Sprintf("%s turns=%d", res.Detail, turns)
+	}
+	return res
 }
 
 // Probe reads target's recent screen output and dispatches to the harness parser.
-func Probe(ctx context.Context, client *hc.Client, target, harness string, threshold int) Result {
+func Probe(ctx context.Context, client *hc.Client, target, harness string, caps Caps) Result {
 	norm := agent.NormalizeHarness(harness)
 	switch norm {
 	case "opencode":
 		screen, err := client.Read(ctx, target, 40)
 		if err != nil {
 			return Result{
-				Harness:   norm,
-				State:     StateBroken.String(),
-				Source:    "opencode-footer",
-				Threshold: threshold,
-				Detail:    err.Error(),
+				Harness:        norm,
+				State:          StateBroken.String(),
+				Source:         "opencode-footer",
+				Threshold:      caps.Tokens,
+				TurnsThreshold: caps.Turns,
+				Detail:         err.Error(),
 			}
 		}
-		return ParseOpenCodeFooter(screen, threshold)
+		return ParseOpenCodeFooter(screen, caps)
 	case "agy":
 		return Result{
-			Harness:   norm,
-			State:     StateUnknown.String(),
-			Source:    "agy-none",
-			Threshold: threshold,
-			Detail:    "agy exposes no interactive token count",
+			Harness:        norm,
+			State:          StateUnknown.String(),
+			Source:         "agy-none",
+			Threshold:      caps.Tokens,
+			TurnsThreshold: caps.Turns,
+			StepsThreshold: caps.Steps,
+			Detail:         "agy exposes no interactive token count",
 		}
 	default:
 		if norm == "" {
 			norm = "unknown"
 		}
 		return Result{
-			Harness:   norm,
-			State:     StateUnknown.String(),
-			Source:    "unsupported",
-			Threshold: threshold,
-			Detail:    fmt.Sprintf("no telemetry probe configured for harness %q", norm),
+			Harness:        norm,
+			State:          StateUnknown.String(),
+			Source:         "unsupported",
+			Threshold:      caps.Tokens,
+			TurnsThreshold: caps.Turns,
+			StepsThreshold: caps.Steps,
+			Detail:         fmt.Sprintf("no telemetry probe configured for harness %q", norm),
 		}
 	}
 }

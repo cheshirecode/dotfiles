@@ -651,8 +651,16 @@ func FormatNotice(msg mail.Message) string {
 
 // ServerOptions configures optional background budget monitoring and auto-respawn.
 type ServerOptions struct {
-	AutoRespawn    bool
-	RespawnTokens  int
+	AutoRespawn   bool
+	RespawnTokens int
+	// RespawnTurns is the opencode `hc get` turn ceiling, a secondary OR-cap
+	// alongside RespawnTokens. Zero disables the turn cap (config supplies
+	// config.DefaultRespawnTurns).
+	RespawnTurns int
+	// RespawnSteps is the agy PLANNER_RESPONSE step ceiling, a secondary OR-cap
+	// alongside RespawnTokens. Zero disables the step cap (config supplies
+	// config.DefaultRespawnSteps).
+	RespawnSteps   int
 	BudgetInterval time.Duration
 	DigestInterval time.Duration
 	Getenv         func(string) string
@@ -722,7 +730,7 @@ type Server struct {
 	socketPath     string
 	flushInterval  time.Duration
 	autoRespawn    bool
-	respawnTokens  int
+	respawnCaps    telemetry.Caps
 	budgetInterval time.Duration
 	getenv         func(string) string
 	cycleFunc      func(ctx context.Context, addr string) error
@@ -836,13 +844,20 @@ func NewServer(cfg ServerConfig) *Server {
 	if handbackPreflight == nil {
 		handbackPreflight = defaultHandbackPreflight
 	}
+	// OR-combined respawn ceilings: RESPAWN_TOKENS (ADR-0008) plus the opencode
+	// turn and agy step secondary caps, all evaluated in telemetry.ProbeTerminal.
+	respawnCaps := telemetry.Caps{
+		Tokens: cfg.Options.RespawnTokens,
+		Turns:  cfg.Options.RespawnTurns,
+		Steps:  cfg.Options.RespawnSteps,
+	}
 	s := &Server{
 		hc:                 cfg.HC,
 		stateDir:           stateDir,
 		socketPath:         cfg.SocketPath,
 		flushInterval:      interval,
 		autoRespawn:        cfg.Options.AutoRespawn,
-		respawnTokens:      cfg.Options.RespawnTokens,
+		respawnCaps:        respawnCaps,
 		budgetInterval:     budgetInterval,
 		getenv:             getenv,
 		cycleFunc:          cycleFunc,
@@ -1448,7 +1463,7 @@ func (s *Server) collectBudgetsFromSnapshot(ctx context.Context, ts *tickSnapsho
 			continue
 		}
 		status := peerStatus(detail)
-		res := telemetry.ProbeTerminal(ctx, s.hc, detail, s.respawnTokens, s.getenv)
+		res := telemetry.ProbeTerminal(ctx, s.hc, detail, s.respawnCaps, s.getenv)
 		key := respawnKey(detail.Labels["fleet.lineage"], detail.Address, detail.Name)
 		s.budgetMu.Lock()
 		st := s.respawnStates[key]
@@ -1994,10 +2009,18 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 	if s.hasRecentBudgetMail(key, now, DefaultBudgetMailCooldown) {
 		return
 	}
+	cur, lim, metric := snap.Telemetry.Tokens, snap.Telemetry.Threshold, telemetry.ReasonTokens
+	switch snap.Telemetry.Reason {
+	case telemetry.ReasonTurns:
+		cur, lim, metric = snap.Telemetry.Turns, snap.Telemetry.TurnsThreshold, telemetry.ReasonTurns
+	case telemetry.ReasonSteps:
+		cur, lim, metric = snap.Telemetry.Steps, snap.Telemetry.StepsThreshold, telemetry.ReasonSteps
+	}
 	body := fmt.Sprintf(
-		"context budget exceeded (%d/%d tokens); run 'fleet ready-to-cycle' when at a safe boundary or 'fleet busy --ttl 10m --reason \"...\"' to defer respawn",
-		snap.Telemetry.Tokens,
-		snap.Telemetry.Threshold,
+		"context budget exceeded (%d/%d %s); run 'fleet ready-to-cycle' when at a safe boundary or 'fleet busy --ttl 10m --reason \"...\"' to defer respawn",
+		cur,
+		lim,
+		metric,
 	)
 	_, _ = mail.Append(s.stateDir, key, mail.Message{
 		From: "station",

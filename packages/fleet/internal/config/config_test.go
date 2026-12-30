@@ -320,3 +320,60 @@ func TestIdleCloseGrace(t *testing.T) {
 		})
 	}
 }
+
+// TestRespawnSecondaryCaps pins RESPAWN_TURNS and RESPAWN_STEPS as secondary
+// OR-caps: unset uses the documented defaults, explicit values win, a literal 0
+// disables one cap without disturbing RESPAWN_TOKENS, and invalid values fall
+// back to the defaults instead of silently turning a cap off.
+func TestRespawnSecondaryCaps(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, body string) *Config {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "cfg")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg
+	}
+
+	if got := NewEmpty().RespawnTurns(); got != DefaultRespawnTurns {
+		t.Errorf("empty RespawnTurns() = %d, want %d", got, DefaultRespawnTurns)
+	}
+	if got := NewEmpty().RespawnSteps(); got != DefaultRespawnSteps {
+		t.Errorf("empty RespawnSteps() = %d, want %d", got, DefaultRespawnSteps)
+	}
+
+	tests := []struct {
+		name      string
+		body      string
+		wantTurns int
+		wantSteps int
+	}{
+		{"unset-defaults", "RESPAWN_TOKENS=150000\n", DefaultRespawnTurns, DefaultRespawnSteps},
+		{"explicit", "RESPAWN_TURNS=30\nRESPAWN_STEPS=55\n", 30, 55},
+		{"zero-disables", "RESPAWN_TURNS=0\nRESPAWN_STEPS=0\n", 0, 0},
+		{"invalid-falls-back", "RESPAWN_TURNS=bogus\nRESPAWN_STEPS=-3\n", DefaultRespawnTurns, DefaultRespawnSteps},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := write(t, tc.body)
+			if got := cfg.RespawnTurns(); got != tc.wantTurns {
+				t.Errorf("RespawnTurns() = %d, want %d", got, tc.wantTurns)
+			}
+			if got := cfg.RespawnSteps(); got != tc.wantSteps {
+				t.Errorf("RespawnSteps() = %d, want %d", got, tc.wantSteps)
+			}
+		})
+	}
+
+	// The new keys must never disturb the token ceiling.
+	cfg := write(t, "RESPAWN_TOKENS=120000\nRESPAWN_TURNS=30\nRESPAWN_STEPS=0\n")
+	if got := cfg.RespawnTokens(); got != 120000 {
+		t.Errorf("RespawnTokens() = %d, want 120000 with secondary caps set", got)
+	}
+}

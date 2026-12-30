@@ -8,6 +8,14 @@ HARNESS_ORDER=opencode agy claude codex gemini
 # Context-token ceiling before cycling a session (ADR-0008).
 RESPAWN_TOKENS=150000
 
+# Secondary OR-caps: a session also recommends a cycle when either ceiling
+# trips first, so RESPAWN_TOKENS keeps working on its own (whichever fires
+# first wins). Both are per-harness; the other cap is inert for that harness.
+# opencode turn ceiling from the `hc get` turn count. Set 0 to disable.
+RESPAWN_TURNS=25
+# agy PLANNER_RESPONSE step ceiling parsed from transcript.jsonl. Set 0 to disable.
+RESPAWN_STEPS=40
+
 # Automatic background respawn in fleet station ("0", "false", or "off" disables).
 AUTO_RESPAWN=true
 

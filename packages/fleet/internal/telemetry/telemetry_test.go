@@ -81,7 +81,7 @@ func TestParseOpenCodeFooter(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := ParseOpenCodeFooter(tc.screen, tc.threshold)
+			got := ParseOpenCodeFooter(tc.screen, Caps{Tokens: tc.threshold})
 			if got.State != tc.wantState || got.Tokens != tc.wantTok || got.HasTokens != tc.wantHas || got.NeedsCycle != tc.wantCycle {
 				t.Fatalf("got %+v, want state=%s tok=%d has=%v cycle=%v", got, tc.wantState, tc.wantTok, tc.wantHas, tc.wantCycle)
 			}
@@ -104,12 +104,12 @@ func TestParseAgyStatus(t *testing.T) {
 func TestProbe_DispatchesByHarness(t *testing.T) {
 	t.Parallel()
 	ocClient := hc.New(stubRunner{stdout: "18.0K (2%) · $0.00"})
-	gotOC := Probe(context.Background(), ocClient, "t1", "oc", 150000)
+	gotOC := Probe(context.Background(), ocClient, "t1", "oc", Caps{Tokens: 150000})
 	if gotOC.State != "ok" || gotOC.Tokens != 18000 || gotOC.Harness != "opencode" {
 		t.Fatalf("unexpected oc probe: %+v", gotOC)
 	}
 
-	gotAgy := Probe(context.Background(), ocClient, "t2", "agy", 150000)
+	gotAgy := Probe(context.Background(), ocClient, "t2", "agy", Caps{Tokens: 150000})
 	if gotAgy.State != "unknown" || gotAgy.HasTokens || gotAgy.NeedsCycle {
 		t.Fatalf("unexpected agy probe: %+v", gotAgy)
 	}
@@ -260,7 +260,7 @@ func TestParseAgyTranscript(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := ParseAgyTranscript(tc.path, tc.convID, tc.threshold)
+			got := ParseAgyTranscript(tc.path, tc.convID, Caps{Tokens: tc.threshold})
 			if got.State != tc.wantState || got.Tokens != tc.wantTok || got.HasTokens != tc.wantHas || got.NeedsCycle != tc.wantCycle {
 				t.Fatalf("got %+v, want state=%s tok=%d has=%v cycle=%v", got, tc.wantState, tc.wantTok, tc.wantHas, tc.wantCycle)
 			}
@@ -391,7 +391,7 @@ func TestResolveAgyConversationID(t *testing.T) {
 		Address:   "t-match",
 		CreatedMS: baseTime.UnixMilli(),
 		Status:    &hc.Status{App: "antigravity"},
-	}, 150000, getenv)
+	}, Caps{Tokens: 150000}, getenv)
 	if res.Harness != "agy" || res.State != "ok" || res.Tokens != 165000 || !res.NeedsCycle {
 		t.Fatalf("ProbeTerminal(agy) = %+v, want ok/165000/needs_cycle=true", res)
 	}
@@ -472,5 +472,198 @@ func TestAgyConversationBinding_RecordReadAndResolve(t *testing.T) {
 	}, getenv)
 	if got != "conv-abc-123" {
 		t.Fatalf("ResolveAgyConversationID(remote) = %q, want conv-abc-123", got)
+	}
+}
+
+// TestParseAgyTranscriptStepsAndStepCap proves PLANNER_RESPONSE steps are
+// counted across the whole transcript (not just the latest token line) and act
+// as a secondary OR-cap: the step ceiling fires while tokens stay below the
+// token ceiling, and the token ceiling still fires when steps are below.
+func TestParseAgyTranscriptStepsAndStepCap(t *testing.T) {
+	t.Parallel()
+
+	// Three complete PLANNER_RESPONSE lines, interleaved with a non-JSON line,
+	// an empty line, and a trailing truncated JSON line. The last complete
+	// PLANNER_RESPONSE (2000+1000) carries the latest token total.
+	content := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":3000,"cache_read_tokens":1000}`,
+		`garbage line that is not json`,
+		``,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"input_tokens":2500,"cache_read_tokens":2500}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"input_tokens":2000,"cache_read_tokens":1000}`,
+		`{"type":"PLANNER_RESPONSE"`,
+	}, "\n") + "\n"
+
+	path := filepath.Join(t.TempDir(), "steps.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		caps       Caps
+		wantSteps  int
+		wantTok    int
+		wantCycle  bool
+		wantReason string
+	}{
+		{
+			name:       "counts steps and stays healthy below both caps",
+			caps:       Caps{Tokens: 150000, Steps: 10},
+			wantSteps:  3,
+			wantTok:    3000,
+			wantCycle:  false,
+			wantReason: "",
+		},
+		{
+			name:       "step cap fires while tokens below token cap",
+			caps:       Caps{Tokens: 150000, Steps: 3},
+			wantSteps:  3,
+			wantTok:    3000,
+			wantCycle:  true,
+			wantReason: "steps",
+		},
+		{
+			name:       "token cap fires while steps below step cap",
+			caps:       Caps{Tokens: 2500, Steps: 10},
+			wantSteps:  3,
+			wantTok:    3000,
+			wantCycle:  true,
+			wantReason: "tokens",
+		},
+		{
+			name:       "neither fires below both caps",
+			caps:       Caps{Tokens: 5000, Steps: 10},
+			wantSteps:  3,
+			wantTok:    3000,
+			wantCycle:  false,
+			wantReason: "",
+		},
+		{
+			name:       "zero step cap disables the step check",
+			caps:       Caps{Tokens: 150000, Steps: 0},
+			wantSteps:  3,
+			wantTok:    3000,
+			wantCycle:  false,
+			wantReason: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ParseAgyTranscript(path, "conv-steps", tc.caps)
+			if got.Steps != tc.wantSteps || !got.HasSteps {
+				t.Fatalf("Steps = %d HasSteps = %v, want %d/true", got.Steps, got.HasSteps, tc.wantSteps)
+			}
+			if got.Tokens != tc.wantTok || !got.HasTokens {
+				t.Fatalf("Tokens = %d HasTokens = %v, want %d/true", got.Tokens, got.HasTokens, tc.wantTok)
+			}
+			if got.StepsThreshold != tc.caps.Steps {
+				t.Fatalf("StepsThreshold = %d, want %d", got.StepsThreshold, tc.caps.Steps)
+			}
+			if got.NeedsCycle != tc.wantCycle || got.Reason != tc.wantReason {
+				t.Fatalf("NeedsCycle = %v Reason = %q, want %v/%q", got.NeedsCycle, got.Reason, tc.wantCycle, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestParseAgyTranscriptMalformedLinesDoNotPanic feeds only malformed,
+// empty, and truncated lines (no trailing newline) and requires a clean
+// unknown result with no steps, tokens, or cycle.
+func TestParseAgyTranscriptMalformedLinesDoNotPanic(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "malformed.jsonl")
+	content := "not json at all\n\n[1,2,3]\n" + `{"type":"PLANNER_RESPONSE"`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got := ParseAgyTranscript(path, "conv-bad", Caps{Tokens: 100, Steps: 1})
+	if got.State != "unknown" || got.HasTokens || got.HasSteps || got.NeedsCycle {
+		t.Fatalf("malformed transcript = %+v, want unknown/no tokens/no steps/no cycle", got)
+	}
+}
+
+// TestProbeTerminalOpenCodeTurnCap proves the opencode `hc get` turn count is a
+// secondary OR-cap: the turn ceiling fires while tokens stay below RESPAWN_TOKENS,
+// the token ceiling still fires when turns are below, and zero disables turns.
+func TestProbeTerminalOpenCodeTurnCap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		footer     string
+		turn       int
+		caps       Caps
+		wantCycle  bool
+		wantReason string
+	}{
+		{
+			name:       "turn cap fires while tokens below",
+			footer:     "18.0K (2%) · $0.00 · 98% cache\n",
+			turn:       25,
+			caps:       Caps{Tokens: 150000, Turns: 25},
+			wantCycle:  true,
+			wantReason: "turns",
+		},
+		{
+			name:       "token cap fires while turns below",
+			footer:     "160.0K (16%) · $0.10\n",
+			turn:       3,
+			caps:       Caps{Tokens: 150000, Turns: 25},
+			wantCycle:  true,
+			wantReason: "tokens",
+		},
+		{
+			name:       "neither fires below both caps",
+			footer:     "18.0K (2%) · $0.00 · 98% cache\n",
+			turn:       3,
+			caps:       Caps{Tokens: 150000, Turns: 25},
+			wantCycle:  false,
+			wantReason: "",
+		},
+		{
+			name:       "tokens keep reason priority when both fire",
+			footer:     "160.0K (16%) · $0.10\n",
+			turn:       40,
+			caps:       Caps{Tokens: 150000, Turns: 25},
+			wantCycle:  true,
+			wantReason: "tokens",
+		},
+		{
+			name:       "zero turn cap disables the turn check",
+			footer:     "18.0K (2%) · $0.00 · 98% cache\n",
+			turn:       999,
+			caps:       Caps{Tokens: 150000, Turns: 0},
+			wantCycle:  false,
+			wantReason: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := hc.New(stubRunner{stdout: tc.footer})
+			term := hc.Terminal{
+				Address: "t1",
+				Turn:    tc.turn,
+				Labels:  map[string]string{"fleet.harness": "opencode"},
+			}
+			got := ProbeTerminal(context.Background(), client, term, tc.caps, func(string) string { return "" })
+			if got.NeedsCycle != tc.wantCycle || got.Reason != tc.wantReason {
+				t.Fatalf("ProbeTerminal() = %+v, want cycle=%v reason=%q", got, tc.wantCycle, tc.wantReason)
+			}
+			if got.Turns != tc.turn {
+				t.Fatalf("Turns = %d, want %d", got.Turns, tc.turn)
+			}
+			if tc.caps.Turns > 0 && !got.HasTurns {
+				t.Fatalf("HasTurns = false, want true when a turn cap is configured")
+			}
+			if got.TurnsThreshold != tc.caps.Turns {
+				t.Fatalf("TurnsThreshold = %d, want %d", got.TurnsThreshold, tc.caps.Turns)
+			}
+		})
 	}
 }

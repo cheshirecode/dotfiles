@@ -19,6 +19,17 @@ var DefaultHarnessOrder = []string{"claude", "opencode", "codex", "gemini", "agy
 // DefaultRespawnTokens is the default context-token ceiling before cycling a session.
 const DefaultRespawnTokens = 150000
 
+// DefaultRespawnTurns is the default opencode turn ceiling reported by `hc get`.
+// It is a secondary OR-cap alongside RESPAWN_TOKENS: whichever trips first
+// recommends a cycle. A literal RESPAWN_TURNS=0 disables the turn cap.
+const DefaultRespawnTurns = 25
+
+// DefaultRespawnSteps is the default agy PLANNER_RESPONSE step ceiling parsed
+// from transcript.jsonl. It is a secondary OR-cap alongside RESPAWN_TOKENS:
+// whichever trips first recommends a cycle. A literal RESPAWN_STEPS=0 disables
+// the step cap.
+const DefaultRespawnSteps = 40
+
 // DefaultRespawnCheckInterval is how often the station checks peer context budgets.
 const DefaultRespawnCheckInterval = 15 * time.Second
 
@@ -274,6 +285,34 @@ func (c *Config) RespawnTokens() int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return DefaultRespawnTokens
+	}
+	return n
+}
+
+// RespawnTurns returns RESPAWN_TURNS (the opencode `hc get` turn ceiling) or
+// DefaultRespawnTurns when unset. A literal 0 disables the turn cap; any other
+// invalid value falls back to the default so RESPAWN_TOKENS alone keeps working.
+func (c *Config) RespawnTurns() int {
+	return nonNegativeOr(c.Get("RESPAWN_TURNS"), DefaultRespawnTurns)
+}
+
+// RespawnSteps returns RESPAWN_STEPS (the agy PLANNER_RESPONSE step ceiling) or
+// DefaultRespawnSteps when unset. A literal 0 disables the step cap; any other
+// invalid value falls back to the default so RESPAWN_TOKENS alone keeps working.
+func (c *Config) RespawnSteps() int {
+	return nonNegativeOr(c.Get("RESPAWN_STEPS"), DefaultRespawnSteps)
+}
+
+// nonNegativeOr parses raw as a non-negative integer: empty or invalid input
+// returns def, while a literal 0 is preserved as the cap's off switch.
+func nonNegativeOr(raw string, def int) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return def
 	}
 	return n
 }

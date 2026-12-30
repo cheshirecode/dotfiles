@@ -2429,6 +2429,17 @@ func cmdTree(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
+// respawnCaps assembles the OR-combined telemetry ceilings from config so the
+// CLI, `fleet cycle`, and the station all evaluate RESPAWN_TOKENS, RESPAWN_TURNS,
+// and RESPAWN_STEPS identically.
+func respawnCaps(cfg *config.Config) telemetry.Caps {
+	return telemetry.Caps{
+		Tokens: cfg.RespawnTokens(),
+		Turns:  cfg.RespawnTurns(),
+		Steps:  cfg.RespawnSteps(),
+	}
+}
+
 func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 	if len(args) < 1 {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: telemetry: usage: fleet telemetry NAME [--json]")
@@ -2455,7 +2466,7 @@ func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: telemetry: %v\n", err)
 		return 1
 	}
-	res := telemetry.ProbeTerminal(ctx, deps.Client, term, cfg.RespawnTokens(), deps.Getenv)
+	res := telemetry.ProbeTerminal(ctx, deps.Client, term, respawnCaps(cfg), deps.Getenv)
 	if jsonOut {
 		enc := json.NewEncoder(deps.Stdout)
 		_ = enc.Encode(res)
@@ -2884,7 +2895,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 3
 	}
 
-	probeRes := telemetry.ProbeTerminal(ctx, deps.Client, term, cfg.RespawnTokens(), deps.Getenv)
+	probeRes := telemetry.ProbeTerminal(ctx, deps.Client, term, respawnCaps(cfg), deps.Getenv)
 	if !opts.force && !probeRes.NeedsCycle {
 		tok := "unknown"
 		if probeRes.HasTokens {
@@ -2892,11 +2903,13 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 		_, _ = fmt.Fprintf(
 			deps.Stderr,
-			"cycle: refused: %s does not need cycle (state=%s, tokens=%s, threshold=%d; pass --force to override)\n",
+			"cycle: refused: %s does not need cycle (state=%s, tokens=%s, threshold=%d, turns=%d, steps=%d; pass --force to override)\n",
 			opts.target,
 			probeRes.State,
 			tok,
 			probeRes.Threshold,
+			probeRes.Turns,
+			probeRes.Steps,
 		)
 		return 3
 	}
@@ -4277,6 +4290,8 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			Options: station.ServerOptions{
 				AutoRespawn:     cfg.AutoRespawn(),
 				RespawnTokens:   cfg.RespawnTokens(),
+				RespawnTurns:    cfg.RespawnTurns(),
+				RespawnSteps:    cfg.RespawnSteps(),
 				BudgetInterval:  cfg.RespawnCheckInterval(),
 				IdleCloseGrace:  cfg.IdleCloseGrace(),
 				Getenv:          deps.Getenv,
