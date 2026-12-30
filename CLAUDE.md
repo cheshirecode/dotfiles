@@ -182,3 +182,8 @@ above: the check measures something adjacent to what was meant.
   re-deliver notifications; a peer-error mail for a terminal already closed is
   not a new incident. `fleet get NAME` first — absent is a state, not a
   failure (diagnostic must separate absent from ok).
+- **Verify the push target's reachability, not the final tree.** `git ls-files`
+  and `git ls-tree main` inspect only the tip tree and miss blobs reachable
+  from intermediate commits (added then deleted, or arriving on a merge side).
+  Check `git rev-list --objects <base>..main` (see the rationale doc for the
+  worked example).
