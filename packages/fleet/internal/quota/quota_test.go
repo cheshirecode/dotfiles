@@ -16,7 +16,7 @@ func fakeRunner(stdout string, code int, err error) Runner {
 
 type tbucket struct {
 	ID, Name, Window, Reset string
-	Frac                     float64
+	Frac                    float64
 }
 
 type tgroup struct {

@@ -422,11 +422,11 @@ func TestServerAddrInUse(t *testing.T) {
 	port := blocker.Addr().(*net.TCPAddr).Port
 
 	_, bindErr := NewServer(ServerOptions{
-		Addr:    "127.0.0.1:" + strconv.Itoa(port),
+		Addr:     "127.0.0.1:" + strconv.Itoa(port),
 		StateDir: t.TempDir(),
-		BuildID: "x",
-		Getenv:  func(string) string { return "" },
-		Station: &fakeStation{},
+		BuildID:  "x",
+		Getenv:   func(string) string { return "" },
+		Station:  &fakeStation{},
 	})
 	if bindErr == nil {
 		t.Fatal("NewServer on occupied port must fail")

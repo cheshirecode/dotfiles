@@ -31,9 +31,9 @@ import (
 
 // State values reported by ProbeGeminiQuota and the doctor `quota:` row.
 const (
-	StateOK     = "ok"
-	StateBroken = "broken"
-	StateAbsent = "absent"
+	StateOK      = "ok"
+	StateBroken  = "broken"
+	StateAbsent  = "absent"
 	StateUnknown = "unknown"
 )
 
@@ -69,7 +69,7 @@ type QuotaSnapshot struct {
 	GeminiMinFraction float64   `json:"gemini_min_fraction"`
 	GeminiBuckets     []Bucket  `json:"gemini_buckets"`
 	Source            string    `json:"source"` // "agy-usage-json" | "absent" | "unknown"
-	State             string    `json:"state"` // ok | broken | absent | unknown
+	State             string    `json:"state"`  // ok | broken | absent | unknown
 	Detail            string    `json:"detail,omitempty"`
 }
 

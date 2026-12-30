@@ -116,17 +116,17 @@ const (
 )
 
 var editTools = map[string]bool{
-	"write_file":                true,
-	"edit_file":                 true,
-	"replace_file_content":      true,
+	"write_file":                 true,
+	"edit_file":                  true,
+	"replace_file_content":       true,
 	"multi_replace_file_content": true,
-	"write_to_file":             true,
-	"write":                     true,
-	"edit":                      true,
-	"multiedit":                 true,
-	"notebookedit":              true,
-	"replace":                   true,
-	"patch":                     true,
+	"write_to_file":              true,
+	"write":                      true,
+	"edit":                       true,
+	"multiedit":                  true,
+	"notebookedit":               true,
+	"replace":                    true,
+	"patch":                      true,
 }
 
 var shellTools = map[string]bool{
@@ -140,15 +140,15 @@ var shellTools = map[string]bool{
 // scratch allowlist as edits) so reads are symmetric with edits: only /tmp,
 // fleet state, and Antigravity brain are directly readable.
 var readTools = map[string]bool{
-	"read_file":  true,
-	"read":       true,
-	"readfile":   true,
-	"view_file":  true,
-	"view":       true,
-	"cat_file":   true,
-	"grep":       true,
-	"glob":       true,
-	"search":     true,
+	"read_file": true,
+	"read":      true,
+	"readfile":  true,
+	"view_file": true,
+	"view":      true,
+	"cat_file":  true,
+	"grep":      true,
+	"glob":      true,
+	"search":    true,
 }
 
 var webTools = map[string]bool{
@@ -200,7 +200,7 @@ func evaluateEdit(args map[string]any) Decision {
 	}
 	return Decision{
 		Decision: DecisionDeny,
-		Reason: fmt.Sprintf("fleet-orchestrator guard: direct edit of %q is blocked. %s", path, delegationHint()),
+		Reason:   fmt.Sprintf("fleet-orchestrator guard: direct edit of %q is blocked. %s", path, delegationHint()),
 	}
 }
 
@@ -223,7 +223,7 @@ func evaluateRead(args map[string]any) Decision {
 	}
 	return Decision{
 		Decision: DecisionDeny,
-		Reason: fmt.Sprintf("fleet-orchestrator guard: direct read of %q is blocked; delegate codebase reads to a worker lane. %s", path, delegationHint()),
+		Reason:   fmt.Sprintf("fleet-orchestrator guard: direct read of %q is blocked; delegate codebase reads to a worker lane. %s", path, delegationHint()),
 	}
 }
 
@@ -376,34 +376,34 @@ var shellReadTools = map[string]bool{
 }
 
 var knownDenials = map[string]string{
-	"hc":     "raw hc commands are not allowed here — orchestrate with fleet (new/send/read/stop/close/report) instead",
-	"sleep":  "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
-	"watch":  "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
-	"rm":     "file deletion is hands-on work",
-	"mv":     "file moves are hands-on work",
-	"cp":     "file copies are hands-on work",
-	"mkdir":  "file creation is hands-on work",
-	"touch":  "file creation is hands-on work",
-	"sed":    "in-place text editing (e.g. sed -i) is hands-on work",
-	"tee":    "writing files from the shell is hands-on work",
-	"chmod":  "permission changes are hands-on work",
-	"chown":  "ownership changes are hands-on work",
-	"ln":     "link creation is hands-on work",
-	"tar":    "archive mutation is hands-on work",
-	"curl":   "network fetches from the shell are hands-on work",
-	"wget":   "network fetches from the shell are hands-on work",
-	"gh":     "forge commands are hands-on work",
-	"go":     "build/test commands are hands-on work",
-	"npm":    "build/test commands are hands-on work",
-	"pnpm":   "build/test commands are hands-on work",
-	"yarn":   "build/test commands are hands-on work",
-	"pytest": "test commands are hands-on work",
-	"cargo":  "build/test commands are hands-on work",
-	"make":   "build commands are hands-on work",
-	"python": "script execution is hands-on work",
-	"python3": "script execution is hands-on work",
-	"pip":    "package mutation is hands-on work",
-	"ruff":   "lint/fix commands are hands-on work",
+	"hc":         "raw hc commands are not allowed here — orchestrate with fleet (new/send/read/stop/close/report) instead",
+	"sleep":      "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
+	"watch":      "foreground waits block the coordinator turn — dispatch async via fleet new/send and yield the turn",
+	"rm":         "file deletion is hands-on work",
+	"mv":         "file moves are hands-on work",
+	"cp":         "file copies are hands-on work",
+	"mkdir":      "file creation is hands-on work",
+	"touch":      "file creation is hands-on work",
+	"sed":        "in-place text editing (e.g. sed -i) is hands-on work",
+	"tee":        "writing files from the shell is hands-on work",
+	"chmod":      "permission changes are hands-on work",
+	"chown":      "ownership changes are hands-on work",
+	"ln":         "link creation is hands-on work",
+	"tar":        "archive mutation is hands-on work",
+	"curl":       "network fetches from the shell are hands-on work",
+	"wget":       "network fetches from the shell are hands-on work",
+	"gh":         "forge commands are hands-on work",
+	"go":         "build/test commands are hands-on work",
+	"npm":        "build/test commands are hands-on work",
+	"pnpm":       "build/test commands are hands-on work",
+	"yarn":       "build/test commands are hands-on work",
+	"pytest":     "test commands are hands-on work",
+	"cargo":      "build/test commands are hands-on work",
+	"make":       "build commands are hands-on work",
+	"python":     "script execution is hands-on work",
+	"python3":    "script execution is hands-on work",
+	"pip":        "package mutation is hands-on work",
+	"ruff":       "lint/fix commands are hands-on work",
 	"shellcheck": "lint commands are hands-on work",
 }
 

@@ -18,7 +18,7 @@ type assetEntry struct {
 }
 
 var assetRegistry = map[string]assetEntry{
-	"/assets/app.js":   {embedded: "web/app.js", typeName: "text/javascript; charset=utf-8"},
+	"/assets/app.js":    {embedded: "web/app.js", typeName: "text/javascript; charset=utf-8"},
 	"/assets/style.css": {embedded: "web/style.css", typeName: "text/css; charset=utf-8"},
 }
 

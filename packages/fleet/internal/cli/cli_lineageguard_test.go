@@ -129,7 +129,7 @@ func TestBridgeWrite_OrchestratorClobberGuard(t *testing.T) {
 		stateDir := t.TempDir()
 		mock := newMockHC()
 		mock.lsJSON = `{"terminals":[{"address":"tOrch","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch","fleet.harness":"agy"}}]}`
-		mock.getByID["tOrch"] = mock.lsJSON[strings.Index(mock.lsJSON, `{`):strings.LastIndex(mock.lsJSON, `}`)+1]
+		mock.getByID["tOrch"] = mock.lsJSON[strings.Index(mock.lsJSON, `{`) : strings.LastIndex(mock.lsJSON, `}`)+1]
 		env := map[string]string{
 			"HERDR_FLEET_CONFIG": filepath.Join(t.TempDir(), "empty.cfg"),
 			"XDG_STATE_HOME":     stateDir,
