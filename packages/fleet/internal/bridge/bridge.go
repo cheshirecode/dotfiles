@@ -19,6 +19,10 @@ import (
 // MaxBytes is the hard ceiling (exact 3 KiB) on bridge notes and startup memory files.
 const MaxBytes = 3072
 
+// SoftWarnBytes is the 80% soft-warning threshold (ADR-0011 §3-4): notes at or
+// above this size warn non-fatally while the hard cap stays unchanged.
+const SoftWarnBytes = (MaxBytes * 80) / 100
+
 // Four-state diagnostic values reported by CheckFile and CheckAll.
 const (
 	StateOK      = "ok"
@@ -37,7 +41,27 @@ type CheckResult struct {
 	State     string `json:"state"`
 	ByteCount int    `json:"bytes"`
 	MaxBytes  int    `json:"max_bytes"`
+	NearCap   bool   `json:"near_cap,omitempty"`
 	Detail    string `json:"detail,omitempty"`
+}
+
+// SoftWarnLimit returns the 80% soft-warning threshold for maxBytes
+// (SoftWarnBytes when maxBytes <= 0).
+func SoftWarnLimit(maxBytes int) int {
+	if maxBytes <= 0 {
+		maxBytes = MaxBytes
+	}
+	return (maxBytes * 80) / 100
+}
+
+// IsNearCap reports whether byteCount sits at or above the 80% soft-warning
+// threshold without exceeding maxBytes; an over-cap file stays over-cap
+// rather than double-flagged as near-cap.
+func IsNearCap(byteCount, maxBytes int) bool {
+	if maxBytes <= 0 {
+		maxBytes = MaxBytes
+	}
+	return byteCount >= SoftWarnLimit(maxBytes) && byteCount <= maxBytes
 }
 
 // Dir returns <stateDir>/bridge.
@@ -236,6 +260,7 @@ func CheckFile(path string, maxBytes int) CheckResult {
 		return res
 	}
 	res.State = StateOK
+	res.NearCap = IsNearCap(res.ByteCount, maxBytes)
 	return res
 }
 

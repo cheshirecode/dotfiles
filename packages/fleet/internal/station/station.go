@@ -3033,10 +3033,22 @@ func (s *Server) handleMailInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unreadOnly := parseBoolQuery(q.Get("unread"))
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid 'limit'"})
+			return
+		}
+		limit = n
+	}
 	msgs, err := mail.Inbox(s.stateDir, lineageID, unreadOnly)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if limit > 0 && len(msgs) > limit {
+		msgs = msgs[:limit]
 	}
 	writeJSON(w, http.StatusOK, InboxResponse{
 		SchemaVersion: SchemaVersion,
@@ -3255,6 +3267,33 @@ func (c *Client) Inbox(ctx context.Context, lineageID string, unreadOnly bool) (
 	q.Set("lineage", lineageID)
 	if unreadOnly {
 		q.Set("unread", "1")
+	}
+	var resp InboxResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/mail/inbox?"+q.Encode(), nil, &resp); err != nil {
+		return InboxResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return InboxResponse{}, err
+	}
+	if resp.Messages == nil {
+		resp.Messages = []mail.Message{}
+	}
+	return resp, nil
+}
+
+// InboxWithLimit queries GET /mail/inbox with an optional server-side limit.
+// limit <= 0 means unbounded. It is an additive sibling of Inbox (ADR-0029
+// P0-2); Inbox keeps its exact signature and body for existing callers and
+// concurrent b-0005 work, so this method intentionally repeats the decode and
+// schema check instead of delegating.
+func (c *Client) InboxWithLimit(ctx context.Context, lineageID string, unreadOnly bool, limit int) (InboxResponse, error) {
+	q := url.Values{}
+	q.Set("lineage", lineageID)
+	if unreadOnly {
+		q.Set("unread", "1")
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
 	}
 	var resp InboxResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/mail/inbox?"+q.Encode(), nil, &resp); err != nil {

@@ -76,6 +76,12 @@ type Options struct {
 	MailReadAge time.Duration
 	// MailBodyAge overrides DefaultMailBodyAge for pruning stored body files.
 	MailBodyAge time.Duration
+	// MailCompactAge overrides mail.DefaultCompactAge for rotating acked mail
+	// out of active mailboxes (ADR-0029 P0-2).
+	MailCompactAge time.Duration
+	// MailCompactBytes overrides mail.DefaultCompactBytes for the compaction
+	// size trigger and target.
+	MailCompactBytes int64
 	// Now overrides time.Now for deterministic stale detection.
 	Now func() time.Time
 }
@@ -128,6 +134,7 @@ type Report struct {
 	Store           []StoreEntry     `json:"store,omitempty"`
 	StoreTruncated  bool             `json:"store_truncated,omitempty"`
 	PrunedMail      int              `json:"pruned_mail"`
+	CompactedMail   int              `json:"compacted_mail"`
 }
 
 // Run performs the audits configured in opts and returns a Report.
@@ -155,6 +162,19 @@ func Run(opts Options) (Report, error) {
 			return rep, err
 		}
 		if !opts.DryRun {
+			compactAge := opts.MailCompactAge
+			if compactAge <= 0 {
+				compactAge = mail.DefaultCompactAge
+			}
+			compactBytes := opts.MailCompactBytes
+			if compactBytes <= 0 {
+				compactBytes = mail.DefaultCompactBytes
+			}
+			compacted, err := mail.CompactAll(dir, compactAge, compactBytes, opts.Now())
+			if err != nil {
+				return rep, fmt.Errorf("sweep: compact mail: %w", err)
+			}
+			rep.CompactedMail = compacted
 			readAge := opts.MailReadAge
 			if readAge <= 0 {
 				readAge = DefaultMailReadAge

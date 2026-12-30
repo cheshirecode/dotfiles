@@ -842,3 +842,152 @@ func TestCatalogConcurrentRefresh(t *testing.T) {
 		}
 	}
 }
+
+// TestResolve_TargetLaneIsolatesCallerLabels (ADR-0029 P0-3): a request that
+// explicitly targets a lane different from the caller terminal's own
+// fleet.lane label must not let the caller's fleet.harness/fleet.model labels
+// over-provision the target lane. Unlabeled callers and same-lane requests
+// keep the pre-existing Level-2 behavior.
+func TestResolve_TargetLaneIsolatesCallerLabels(t *testing.T) {
+	orchLabels := map[string]string{
+		"fleet.lane":    "fleet-orchestrator",
+		"fleet.harness": "agy",
+		"fleet.model":   "Orchestrator (Neon)",
+	}
+
+	t.Run("cross-lane ignores caller labels", func(t *testing.T) {
+		env := testEnv(envGet(nil), lookPathFor("agy", "opencode"))
+		env.Labels = orchLabels
+		res, err := Resolve(context.Background(), Request{Lane: "mechanic"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceRouter {
+			t.Fatalf("source = %q, want %q (caller labels must not apply cross-lane)", res.Source, SourceRouter)
+		}
+		if res.Model != "Gemini Hydrogen (Medium)" {
+			t.Fatalf("model = %q, want the mechanic default %q (NOT the orchestrator label model)", res.Model, "Gemini Hydrogen (Medium)")
+		}
+		if res.Harness != "agy" {
+			t.Fatalf("harness = %q, want agy (mechanic primary)", res.Harness)
+		}
+	})
+
+	t.Run("same-lane keeps caller labels", func(t *testing.T) {
+		env := testEnv(envGet(nil), lookPathFor("agy", "opencode"))
+		env.Labels = orchLabels
+		res, err := Resolve(context.Background(), Request{Lane: "orchestrator"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceLabel {
+			t.Fatalf("source = %q, want %q (same-lane labels still apply)", res.Source, SourceLabel)
+		}
+		if res.Model != "Orchestrator (Neon)" {
+			t.Fatalf("model = %q, want %q (same-lane Level-2 preserved)", res.Model, "Orchestrator (Neon)")
+		}
+	})
+
+	t.Run("unlabeled fleet.lane keeps label precedence", func(t *testing.T) {
+		// Pins the existing contract at router_test.go "level 2 label beats
+		// config and env": a caller WITHOUT fleet.lane keeps Level-2 labels.
+		env := testEnv(envGet(nil), lookPathFor("claude", "agy"))
+		env.Labels = map[string]string{"fleet.harness": "claude", "fleet.model": "Label Model"}
+		env.ConfigPath = writeConfig(t, "LANE_CODER_HARNESS=codex", "DEFAULT_HARNESS=gemini")
+		res, err := Resolve(context.Background(), Request{Lane: "coder"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceLabel || res.Harness != "claude" || res.Model != "Label Model" {
+			t.Fatalf("source=%q harness=%q model=%q, want label/claude/Label Model", res.Source, res.Harness, res.Model)
+		}
+	})
+
+	t.Run("level-1 flags beat the isolation", func(t *testing.T) {
+		env := testEnv(envGet(nil), lookPathFor("agy", "opencode"))
+		env.Labels = orchLabels
+		res, err := Resolve(context.Background(), Request{Lane: "mechanic", Harness: "oc", Model: "custom"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceFlag || res.Harness != "opencode" || res.Model != "custom" {
+			t.Fatalf("source=%q harness=%q model=%q, want flag/opencode/custom", res.Source, res.Harness, res.Model)
+		}
+	})
+}
+
+// TestResolve_BudgetAwareEnvKeepsConfigSourceAndSettledHarness (council gate
+// D-1, runtime recipe): with a LANE_*_HARNESS config and BUDGET_AWARE=1 set
+// (and a station-side exhausted snapshot wired), today's runtime behavior is
+// that Levels 1-4 stay authoritative: the settled harness is returned
+// untouched with source=config and Fallback=false — no swap. The
+// SourceConfig vs SourceEnv tags are provably distinct at runtime, which is
+// the invariant the future source-tag gate must preserve.
+func TestResolve_BudgetAwareEnvKeepsConfigSourceAndSettledHarness(t *testing.T) {
+	t.Run("LANE harness with BUDGET_AWARE=1 stays source=config, fallback=false", func(t *testing.T) {
+		env := testEnv(envGet(map[string]string{"BUDGET_AWARE": "1"}), lookPathFor("agy"))
+		env.ConfigPath = writeConfig(t,
+			"LANE_CODER_HARNESS=agy",
+			"LANE_CODER_MODEL=Gemini Helium (Medium)",
+		)
+		res, err := Resolve(context.Background(), Request{Lane: "coder"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceConfig {
+			t.Fatalf("source = %q, want %q (LANE_*_HARNESS is level-3 config, not label or env)", res.Source, SourceConfig)
+		}
+		if res.Fallback {
+			t.Fatalf("fallback = true, want false (no budget swap exists today; BUDGET_AWARE=1 alone must not flip semantics)")
+		}
+		if res.Harness != "agy" || res.Model != "Gemini Helium (Medium)" {
+			t.Fatalf("harness/model = %q/%q, want the settled lane config returned untouched", res.Harness, res.Model)
+		}
+	})
+
+	t.Run("HERDR_HARNESS tags source=env", func(t *testing.T) {
+		env := testEnv(envGet(map[string]string{"HERDR_HARNESS": "codex"}), lookPathFor("codex"))
+		res, err := Resolve(context.Background(), Request{Lane: "coder"}, env)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Source != SourceEnv || res.Harness != "codex" {
+			t.Fatalf("source=%q harness=%q, want env/codex (SourceConfig and SourceEnv must be distinguishable at runtime)", res.Source, res.Harness)
+		}
+	})
+}
+
+// TestResolve_DualTrigger_LocalURLUnhealthyAndPrimaryUnavailable (council
+// gate D-3): with FLEET_ROUTER_LOCAL_URL set to an unhealthy loopback port
+// AND the rules-decided primary harness unavailable on PATH, the resolve
+// falls back through the rules backend to the HARNESS_ORDER rung, reporting
+// fallback=true with fallback_reason attributing the LOCAL URL failure — the
+// dedicated attribution channel budget failover must never overload.
+func TestResolve_DualTrigger_LocalURLUnhealthyAndPrimaryUnavailable(t *testing.T) {
+	env := testEnv(
+		envGet(map[string]string{"FLEET_ROUTER_LOCAL_URL": "http://127.0.0.1:1/classify"}),
+		lookPathFor("opencode"), // agy (the rules-decided primary) is unavailable
+	)
+	res, err := Resolve(context.Background(), Request{Lane: "coder"}, env)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if res.Backend != BackendRules {
+		t.Fatalf("backend = %q, want %q (unhealthy local classifier falls back to rules)", res.Backend, BackendRules)
+	}
+	if !res.Fallback {
+		t.Fatalf("fallback = false, want true (local URL unhealthy + primary unavailable)")
+	}
+	if !strings.Contains(res.FallbackReason, "local router") {
+		t.Fatalf("fallback_reason = %q, want the local-URL failure attribution (budget failover must never reuse this channel)", res.FallbackReason)
+	}
+	if res.Source != SourceFallback {
+		t.Fatalf("source = %q, want %q (routed primary unavailable -> HARNESS_ORDER rung)", res.Source, SourceFallback)
+	}
+	if res.Harness != "opencode" {
+		t.Fatalf("harness = %q, want opencode (first available HARNESS_ORDER rung)", res.Harness)
+	}
+	if res.Model == "" {
+		t.Fatalf("model = empty, want the oc effort ladder model for coder")
+	}
+}

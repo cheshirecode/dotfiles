@@ -3,6 +3,7 @@ package sweep
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -609,4 +610,104 @@ func TestSweep_PrunesOldMailAndBodies(t *testing.T) {
 	if _, err := mail.LoadBody(stateDir, freshRef); err != nil {
 		t.Fatalf("fresh body should remain: %v", err)
 	}
+}
+
+// TestRun_CompactsAckedMailAndReportsCount (ADR-0029 P0-2): a real run
+// compacts aged acked mail into the archive, reports the count in
+// CompactedMail, keeps unread mail active, and --dry-run neither compacts
+// nor touches the mailbox.
+func TestRun_CompactsAckedMailAndReportsCount(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		for i := 0; i < 5; i++ {
+			if _, err := mail.Append(stateDir, "lin-w2", mail.Message{
+				ID:        fmt.Sprintf("m-old-%d", i),
+				From:      "orch",
+				To:        "lin-w2",
+				Body:      "done work",
+				CreatedAt: now.Add(-30 * time.Hour).UTC().Format(time.RFC3339),
+				Acked:     true,
+				Delivered: true,
+			}); err != nil {
+				t.Fatalf("seed acked: %v", err)
+			}
+		}
+		if _, err := mail.Append(stateDir, "lin-w2", mail.Message{
+			ID:        "m-unread",
+			From:      "orch",
+			To:        "lin-w2",
+			Body:      "fresh ask",
+			CreatedAt: now.Add(-time.Hour).UTC().Format(time.RFC3339),
+		}); err != nil {
+			t.Fatalf("seed unread: %v", err)
+		}
+		return stateDir
+	}
+
+	t.Run("real run compacts and reports", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		rep, err := Run(Options{StateDir: stateDir, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.CompactedMail != 5 {
+			t.Fatalf("CompactedMail = %d, want 5", rep.CompactedMail)
+		}
+		msgs, err := mail.Inbox(stateDir, "lin-w2", false)
+		if err != nil {
+			t.Fatalf("Inbox: %v", err)
+		}
+		if len(msgs) != 1 || msgs[0].ID != "m-unread" {
+			t.Fatalf("active mailbox = %+v, want only the unread message", msgs)
+		}
+		if got := len(archiveFilesForTest(stateDir)); got != 1 {
+			t.Fatalf("archive files = %d, want 1", got)
+		}
+	})
+
+	t.Run("dry run reports zero and leaves the mailbox untouched", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		before, err := os.ReadFile(filepath.Join(stateDir, "mail", "lin-w2.jsonl"))
+		if err != nil {
+			t.Fatalf("read mailbox: %v", err)
+		}
+		rep, err := Run(Options{StateDir: stateDir, DryRun: true, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.CompactedMail != 0 {
+			t.Fatalf("dry-run CompactedMail = %d, want 0", rep.CompactedMail)
+		}
+		after, err := os.ReadFile(filepath.Join(stateDir, "mail", "lin-w2.jsonl"))
+		if err != nil {
+			t.Fatalf("reread mailbox: %v", err)
+		}
+		if string(before) != string(after) {
+			t.Fatalf("dry-run mutated the mailbox")
+		}
+		if got := len(archiveFilesForTest(stateDir)); got != 0 {
+			t.Fatalf("dry-run created %d archive files, want 0", got)
+		}
+	})
+}
+
+func archiveFilesForTest(stateDir string) []string {
+	dir := filepath.Join(stateDir, "mail", "archive")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
 }

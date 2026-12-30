@@ -604,6 +604,19 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 	lblModel := strings.TrimSpace(labels["fleet.model"])
 	lblLane := strings.TrimSpace(labels["fleet.lane"])
 
+	reqLaneNorm := NormalizeLane(req.Lane)
+	lblLaneNorm := NormalizeLane(lblLane)
+	// ADR-0029 P0-3: when the request explicitly targets a different lane
+	// than the caller terminal's own fleet.lane label (e.g., an orchestrator
+	// probing `fleet route --lane mechanic`), ignore the caller's
+	// fleet.harness and fleet.model labels so Level 2 never over-provisions
+	// the target lane. An unlabeled caller (no fleet.lane) keeps Level-2
+	// behavior, and same-lane requests keep their own labels.
+	if reqLaneNorm != "" && lblLaneNorm != "" && reqLaneNorm != lblLaneNorm {
+		lblHarness = ""
+		lblModel = ""
+	}
+
 	lane := NormalizeLane(firstNonEmpty(req.Lane, lblLane))
 	if _, ok := LookupLane(lane); !ok {
 		return Result{}, fmt.Errorf("%w: %q", ErrUnknownLane, lane)

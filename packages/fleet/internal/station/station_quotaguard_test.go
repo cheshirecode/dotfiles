@@ -402,3 +402,129 @@ func TestQuotaFailoverModel_NotRetiredFlashLatest(t *testing.T) {
 		t.Fatalf("QuotaFailoverModel = %q uses retired alias glm-flash-latest", QuotaFailoverModel)
 	}
 }
+
+// ---- D-2 council gate: hysteresis table ------------------------------------
+
+// TestCheckQuota_HysteresisTable_014_0155_014 executes the council D-2
+// falsifier recipe on one server: the refill sequence 0.14 -> 0.155 -> 0.14
+// must produce at most ONE transition (the handback at 0.155 when latched),
+// never a flap. Unlatched, the same sequence produces zero cycles: 0.14 sits
+// inside the (0.10, 0.15] hysteresis gap and 0.155 without the latch is not a
+// failover edge.
+func TestCheckQuota_HysteresisTable_014_0155_014(t *testing.T) {
+	t.Parallel()
+	fractions := []float64{0.14, 0.155, 0.14}
+
+	runSequence := func(t *testing.T, armLatch bool) (cycles int, latchedEnd bool) {
+		t.Helper()
+		runner := quotaRunner()
+		var mu sync.Mutex
+		var got []quotaCycleCall
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(runner),
+			StateDir: t.TempDir(),
+			Options: ServerOptions{
+				QuotaFunc: func() func(ctx context.Context) quota.QuotaSnapshot {
+					idx := -1
+					return func(context.Context) quota.QuotaSnapshot {
+						idx++
+						frac := 0.14
+						if idx < len(fractions) {
+							frac = fractions[idx]
+						}
+						return quota.QuotaSnapshot{State: quota.StateOK, GeminiMinFraction: frac}
+					}
+				}(),
+				QuotaCycleFunc: func(_ context.Context, addr, harness, model string) error {
+					mu.Lock()
+					got = append(got, quotaCycleCall{addr, harness, model})
+					mu.Unlock()
+					return nil
+				},
+				HandbackPreflight: func(ctx context.Context) error { return nil },
+			},
+		})
+		if armLatch {
+			srv.quotaFailedOver = true
+		}
+		for range fractions {
+			if err := srv.CheckQuota(context.Background()); err != nil {
+				t.Fatalf("CheckQuota: %v", err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got), srv.quotaFailedOver
+	}
+
+	t.Run("latched: exactly one handback, no flap", func(t *testing.T) {
+		t.Parallel()
+		cycles, latchedEnd := runSequence(t, true)
+		if cycles != 1 {
+			t.Fatalf("cycles = %d, want exactly 1 (the 0.155 handback); more means the hysteresis flaps", cycles)
+		}
+		if latchedEnd {
+			t.Fatalf("latch still set after the 0.155 handback")
+		}
+	})
+
+	t.Run("unlatched: zero cycles across the table", func(t *testing.T) {
+		t.Parallel()
+		cycles, latchedEnd := runSequence(t, false)
+		if cycles != 0 {
+			t.Fatalf("cycles = %d, want 0 (0.14 is inside the gap; 0.155 without the latch is not an edge)", cycles)
+		}
+		if latchedEnd {
+			t.Fatalf("latch must never set from the 0.14/0.155/0.14 sequence")
+		}
+	})
+}
+
+// TestCheckQuota_BudgetAwareEnvPreservesNilOffAndOptIn (council gate D-1,
+// station half): BUDGET_AWARE=1 neither enables the unwired default (nil
+// QuotaFunc = off, T8/D5) nor disables an operator-wired failover.
+func TestCheckQuota_BudgetAwareEnvPreservesNilOffAndOptIn(t *testing.T) {
+	t.Run("QuotaFunc nil with BUDGET_AWARE=1 stays off", func(t *testing.T) {
+		t.Parallel()
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(quotaRunner()),
+			StateDir: t.TempDir(),
+		})
+		if err := srv.CheckQuota(context.Background()); err != nil {
+			t.Fatalf("CheckQuota with nil QuotaFunc: %v", err)
+		}
+		if srv.quotaFailedOver {
+			t.Fatalf("latch set with nil QuotaFunc (nil must stay off)")
+		}
+	})
+
+	t.Run("operator-wired exhausted snapshot still fails over with BUDGET_AWARE=1", func(t *testing.T) {
+		t.Setenv("BUDGET_AWARE", "1")
+		var mu sync.Mutex
+		cycles := 0
+		srv := NewServer(ServerConfig{
+			HC:       hc.New(quotaRunner()),
+			StateDir: t.TempDir(),
+			Options: ServerOptions{
+				QuotaFunc: func(ctx context.Context) quota.QuotaSnapshot {
+					return quota.QuotaSnapshot{State: quota.StateOK, GeminiMinFraction: 0.05}
+				},
+				QuotaCycleFunc: func(_ context.Context, addr, harness, model string) error {
+					mu.Lock()
+					cycles++
+					mu.Unlock()
+					return nil
+				},
+			},
+		})
+		if err := srv.CheckQuota(context.Background()); err != nil {
+			t.Fatalf("CheckQuota: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if cycles != 1 {
+			t.Fatalf("cycles = %d, want 1 (BUDGET_AWARE=1 must not silently disable an operator-wired failover)", cycles)
+		}
+	})
+}
+>>>>>>> theirs

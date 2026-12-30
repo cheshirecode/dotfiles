@@ -6,6 +6,7 @@ package mail
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/cheshirecode/fleet/internal/lineage"
 )
 
 // ErrInvalidMessage is returned (wrapped) for messages that violate the kind
@@ -43,7 +47,24 @@ const (
 	// DefaultMessagesPerMinute is the per-sender rate limit used when
 	// NewRateLimiter is given a non-positive limit.
 	DefaultMessagesPerMinute = 20
+	// DefaultInboxLimit bounds `fleet mail inbox` output (ADR-0029 P0-2);
+	// --limit 0 on the CLI means unbounded.
+	DefaultInboxLimit = 20
 )
+
+const (
+	// DefaultCompactAge is the age past which an acknowledged message rotates
+	// out of the active mailbox into the monthly archive (ADR-0029 P0-2).
+	DefaultCompactAge = 24 * time.Hour
+	// DefaultCompactBytes is the active-mailbox size above which Ack
+	// compacts opportunistically, and the target the compaction drives the
+	// active mailbox back under. Overridable via FLEET_MAIL_COMPACT_BYTES.
+	DefaultCompactBytes int64 = 4096
+)
+
+// CompactionThresholdEnv is the environment variable overriding
+// DefaultCompactBytes for the Ack-time opportunistic compaction.
+const CompactionThresholdEnv = "FLEET_MAIL_COMPACT_BYTES"
 
 // Validate checks the ADR-0017 message contract: Kind, when non-empty, must
 // be one of ValidKinds, and Options must hold 1..MaxOptions items of at most
@@ -373,13 +394,191 @@ func (r *RateLimiter) Allow(sender string) bool {
 	return true
 }
 
+// ---- Compaction (ADR-0029 P0-2) ----
+
+// ArchiveDirName is the subdirectory of <stateDir>/mail holding rotated
+// acknowledged messages, grouped one file per lineage and UTC month.
+const ArchiveDirName = "archive"
+
+// CompactAll compacts every active mailbox under stateDir and returns the
+// total number of archived messages. A missing mail dir compacts nothing.
+func CompactAll(stateDir string, maxAge time.Duration, minBytes int64, now time.Time) (int, error) {
+	mailDir := filepath.Join(stateDir, "mail")
+	entries, err := os.ReadDir(mailDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("mail: read mail dir: %w", err)
+	}
+	total := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		// The file stem is the already-sanitized lineage id.
+		n, err := CompactMailbox(stateDir, strings.TrimSuffix(entry.Name(), ".jsonl"), maxAge, minBytes, now)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// CompactMailbox rotates acknowledged messages out of the lineage's active
+// mailbox into <stateDir>/mail/archive/<lineage>-<YYYY-MM>.jsonl and returns
+// the number archived. A message is eligible when it is acknowledged and
+// either older than maxAge, or the mailbox exceeds minBytes with acked rows
+// holding more than half the file. Unread messages always stay in the active
+// mailbox. Archive appends are fsynced and locked before the active mailbox
+// is rewritten, so a crash duplicates (never loses) an archived record. A
+// clean mailbox performs zero writes.
+func CompactMailbox(stateDir, lineageID string, maxAge time.Duration, minBytes int64, now time.Time) (int, error) {
+	mboxPath, err := Path(stateDir, lineageID)
+	if err != nil {
+		return 0, err
+	}
+	id, sanErr := lineage.SanitizeID(lineageID)
+	if sanErr != nil {
+		return 0, fmt.Errorf("mail: %w", sanErr)
+	}
+
+	// Stat before locking: a missing mailbox (or missing mail dir) has
+	// nothing to compact, and stat avoids creating the mail dir as a
+	// side effect of lock-file creation.
+	info, err := os.Stat(mboxPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("mail: stat mailbox %s: %w", mboxPath, err)
+	}
+
+	unlock, err := lockMailbox(mboxPath, true)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	msgs, err := readAll(mboxPath)
+	if err != nil {
+		return 0, err
+	}
+	if len(msgs) == 0 {
+		return 0, nil
+	}
+
+	acked := 0
+	for _, m := range msgs {
+		if m.Acked {
+			acked++
+		}
+	}
+	ratioTrigger := info.Size() > minBytes && acked*2 > len(msgs)
+	ageCutoff := now.Add(-maxAge)
+
+	archive := make([]Message, 0, acked)
+	keep := make([]Message, 0, len(msgs))
+	for _, m := range msgs {
+		if !m.Acked {
+			keep = append(keep, m)
+			continue
+		}
+		if messageTime(m).Before(ageCutoff) || ratioTrigger {
+			archive = append(archive, m)
+			continue
+		}
+		keep = append(keep, m)
+	}
+	if len(archive) == 0 {
+		return 0, nil
+	}
+
+	if err := appendArchive(stateDir, id, archive, now); err != nil {
+		return 0, err
+	}
+	if err := writeAllAtomic(mboxPath, keep); err != nil {
+		return 0, err
+	}
+	return len(archive), nil
+}
+
+// appendArchive groups rows by UTC month and appends each group to
+// <stateDir>/mail/archive/<id>-<YYYY-MM>.jsonl under that file's lock, before
+// the active mailbox is rewritten (crash-safe order: archive first).
+func appendArchive(stateDir, id string, msgs []Message, now time.Time) error {
+	dir := filepath.Join(stateDir, "mail", ArchiveDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("mail: create archive dir: %w", err)
+	}
+	groups := map[string][]Message{}
+	for _, m := range msgs {
+		key := now.UTC().Format("2006-01")
+		if ts, ok := parsedTime(m); ok {
+			key = ts.UTC().Format("2006-01")
+		}
+		groups[key] = append(groups[key], m)
+	}
+	months := make([]string, 0, len(groups))
+	for k := range groups {
+		months = append(months, k)
+	}
+	sort.Strings(months)
+	for _, month := range months {
+		path := filepath.Join(dir, id+"-"+month+".jsonl")
+		if err := appendArchiveFile(path, groups[month]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendArchiveFile(path string, msgs []Message) error {
+	unlock, err := lockMailbox(path, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("mail: open archive %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	for _, m := range msgs {
+		line, err := json.Marshal(m)
+		if err != nil {
+			return fmt.Errorf("mail: marshal archived message: %w", err)
+		}
+		if _, err := f.Write(append(line, '\n')); err != nil {
+			return fmt.Errorf("mail: write archive %s: %w", path, err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("mail: sync archive %s: %w", path, err)
+	}
+	return nil
+}
+
+// parsedTime reports the message's CreatedAt when it parses as RFC3339.
+func parsedTime(m Message) (time.Time, bool) {
+	ts, err := time.Parse(time.RFC3339, m.CreatedAt)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts, true
+}
+
 // ---- Pruning ----
 
 // PruneOlderThan removes, under each mailbox's flock, messages that are
 // acknowledged and older than readAge, and unreferenced body files whose mtime
-// is older than bodyAge. Unread messages and any body file still referenced by
-// a surviving message are never pruned. It returns the total number of removed
-// messages and body files. A missing mail dir prunes nothing.
+// is older than bodyAge. Rotated rows under <stateDir>/mail/archive/ prune by
+// the same age rule. Unread messages and any body file still referenced by a
+// surviving message in either the active mailbox or the archive are never
+// pruned. It returns the total number of removed messages and body files. A
+// missing mail dir prunes nothing.
 func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Time) (int, error) {
 	mailDir := filepath.Join(stateDir, "mail")
 	entries, err := os.ReadDir(mailDir)
@@ -399,6 +598,22 @@ func PruneOlderThan(stateDir string, readAge, bodyAge time.Duration, now time.Ti
 		}
 		mboxPath := filepath.Join(mailDir, entry.Name())
 		count, err := pruneMailbox(mboxPath, readCutoff, referenced)
+		if err != nil {
+			return removed, err
+		}
+		removed += count
+	}
+
+	archiveDir := filepath.Join(mailDir, ArchiveDirName)
+	archiveEntries, err := os.ReadDir(archiveDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return removed, fmt.Errorf("mail: read archive dir: %w", err)
+	}
+	for _, entry := range archiveEntries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		count, err := pruneArchiveFile(filepath.Join(archiveDir, entry.Name()), readCutoff, referenced)
 		if err != nil {
 			return removed, err
 		}
@@ -465,6 +680,49 @@ func pruneMailbox(mboxPath string, readCutoff time.Time, referenced map[string]b
 	}
 	if err := writeAllAtomic(mboxPath, kept); err != nil {
 		return 0, err
+	}
+	return removed, nil
+}
+
+// pruneArchiveFile drops archived rows older than readCutoff under the
+// archive file's own lock, records surviving body references, and removes the
+// file entirely when nothing survives. Rows with unparseable timestamps sort
+// to the far future and are never pruned.
+func pruneArchiveFile(path string, readCutoff time.Time, referenced map[string]bool) (int, error) {
+	unlock, err := lockMailbox(path, true)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	msgs, err := readAll(path)
+	if err != nil {
+		return 0, err
+	}
+	kept := make([]Message, 0, len(msgs))
+	removed := 0
+	for _, m := range msgs {
+		if m.Acked && messageTime(m).Before(readCutoff) {
+			removed++
+			continue
+		}
+		if ref := strings.TrimSpace(m.BodyRef); ref != "" {
+			referenced[ref] = true
+		}
+		kept = append(kept, m)
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if len(kept) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, fmt.Errorf("mail: remove empty archive %s: %w", path, err)
+		}
+		_ = os.Remove(path + ".lock")
+		return removed, nil
+	}
+	if err := writeAllAtomic(path, kept); err != nil {
+		return removed, err
 	}
 	return removed, nil
 }

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -232,5 +233,68 @@ func TestReadRedacted_AbsentNote(t *testing.T) {
 	t.Parallel()
 	if _, _, err := ReadRedacted(t.TempDir(), "lin-absent"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+}
+
+// TestCheckFile_SoftWarnNearCapBoundary (ADR-0011 §3-4): the 80% soft
+// warning boundary sits at exactly 2,457 B for the 3,072 B cap. ok-state
+// files at or above the threshold carry NearCap; over-cap files do not
+// double-flag; absent/unknown stay false.
+func TestCheckFile_SoftWarnNearCapBoundary(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if SoftWarnBytes != 2457 {
+		t.Fatalf("SoftWarnBytes = %d, want 2457 (80%% of %d)", SoftWarnBytes, MaxBytes)
+	}
+	if got := SoftWarnLimit(0); got != SoftWarnBytes {
+		t.Fatalf("SoftWarnLimit(0) = %d, want SoftWarnBytes", got)
+	}
+	if got := SoftWarnLimit(1000); got != 800 {
+		t.Fatalf("SoftWarnLimit(1000) = %d, want 800", got)
+	}
+	if !IsNearCap(2457, MaxBytes) || IsNearCap(2456, MaxBytes) {
+		t.Fatalf("IsNearCap boundary wrong at 2456/2457")
+	}
+	if IsNearCap(3073, MaxBytes) {
+		t.Fatalf("over-cap file must not report near-cap")
+	}
+
+	write := func(name string, size int) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, bytes.Repeat([]byte("a"), size), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return p
+	}
+
+	tests := []struct {
+		name     string
+		path     string
+		size     int
+		wantNear bool
+		want     string
+	}{
+		{name: "2456B just below threshold", size: 2456, wantNear: false, want: StateOK},
+		{name: "2457B at threshold", size: 2457, wantNear: true, want: StateOK},
+		{name: "3072B at cap", size: 3072, wantNear: true, want: StateOK},
+		{name: "3073B over cap", size: 3073, wantNear: false, want: StateOverCap},
+		{name: "missing file", path: filepath.Join(dir, "absent.md"), wantNear: false, want: StateAbsent},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := tc.path
+			if path == "" {
+				path = write(fmt.Sprintf("n%d.md", tc.size), tc.size)
+			}
+			res := CheckFile(path, MaxBytes)
+			if res.State != tc.want {
+				t.Fatalf("state = %q, want %q", res.State, tc.want)
+			}
+			if res.NearCap != tc.wantNear {
+				t.Fatalf("NearCap = %t, want %t (bytes=%d)", res.NearCap, tc.wantNear, res.ByteCount)
+			}
+		})
 	}
 }

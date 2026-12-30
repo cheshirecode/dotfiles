@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -162,12 +163,46 @@ func MarkDelivered(stateDir, lineageID, id string) error {
 }
 
 // Ack marks the message with id as acknowledged (and delivered) atomically
-// under the per-mailbox flock.
+// under the per-mailbox flock. After the ack lands durably, a mailbox over
+// the compaction threshold (DefaultCompactBytes, overridable via
+// FLEET_MAIL_COMPACT_BYTES) is compacted opportunistically (ADR-0029 P0-2);
+// compaction problems never fail the ack itself.
 func Ack(stateDir, lineageID, id string) error {
-	return updateMessage(stateDir, lineageID, id, func(m *Message) {
+	if err := updateMessage(stateDir, lineageID, id, func(m *Message) {
 		m.Delivered = true
 		m.Acked = true
-	})
+	}); err != nil {
+		return err
+	}
+	compactIfLarge(stateDir, lineageID, os.Getenv)
+	return nil
+}
+
+// compactThresholdBytes returns the active-mailbox size above which Ack
+// compacts opportunistically. A malformed or non-positive override is ignored
+// (the default stands) rather than disabling compaction silently.
+func compactThresholdBytes(getenv func(string) string) int64 {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if raw := strings.TrimSpace(getenv(CompactionThresholdEnv)); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return DefaultCompactBytes
+}
+
+func compactIfLarge(stateDir, lineageID string, getenv func(string) string) {
+	mboxPath, err := Path(stateDir, lineageID)
+	if err != nil {
+		return
+	}
+	info, err := os.Stat(mboxPath)
+	if err != nil || info.Size() <= compactThresholdBytes(getenv) {
+		return
+	}
+	_, _ = CompactMailbox(stateDir, lineageID, DefaultCompactAge, compactThresholdBytes(getenv), time.Now().UTC())
 }
 
 func updateMessage(stateDir, lineageID, id string, mutate func(*Message)) error {
