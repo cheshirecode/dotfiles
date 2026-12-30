@@ -36,9 +36,14 @@ resolve_worklog_repo() {
 # so a shell with no direnv still resolves it. Without it, a tool shell inside
 # an `oss` vault fell through to the git email and resolved `cheshirecode`.
 resolve_ldap() {
-  local repo_key repo_hash
+  local repo_key repo_hash explicit_ns mem_key
   repo_key="${WORKLOG_REPO:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-  local explicit_ns="${WORKLOG_LDAP:-${WORKLOG_NS:-}}"
+  explicit_ns="${WORKLOG_LDAP:-${WORKLOG_NS:-}}"
+  mem_key="${repo_key}|${explicit_ns}"
+  if [[ -n "${_WORKLOG_LDAP_CACHE:-}" && "${_WORKLOG_LDAP_CACHE_KEY:-}" == "$mem_key" ]]; then
+    printf '%s\n' "$_WORKLOG_LDAP_CACHE"
+    return 0
+  fi
   [[ -z "$explicit_ns" ]] && explicit_ns="$(git -C "$repo_key" config --local --get worklog.namespace 2>/dev/null || true)"
   if command -v shasum >/dev/null 2>&1; then
     repo_hash="$(printf '%s' "$repo_key" | shasum | awk '{print $1}')"
@@ -54,8 +59,10 @@ resolve_ldap() {
     [[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
     age=$(( $(date +%s) - mtime ))
     if [[ "$age" -lt 86400 ]]; then
-      cat "$cache"
-      return
+      _WORKLOG_LDAP_CACHE="$(cat "$cache")"
+      _WORKLOG_LDAP_CACHE_KEY="$mem_key"
+      printf '%s\n' "$_WORKLOG_LDAP_CACHE"
+      return 0
     fi
   fi
   local ldap
@@ -66,7 +73,9 @@ resolve_ldap() {
   [[ -z "$ldap" ]] && ldap="$(git config user.email 2>/dev/null | sed -E 's|^[0-9]+\+||; s|@.*||' || true)"
   [[ -z "$ldap" ]] && ldap="${USER:-user}"
   printf '%s' "$ldap" > "$cache" 2>/dev/null || true
-  echo "$ldap"
+  _WORKLOG_LDAP_CACHE="$ldap"
+  _WORKLOG_LDAP_CACHE_KEY="$mem_key"
+  printf '%s\n' "$ldap"
 }
 
 # Verify namespace/git-author provenance. Explicit namespaces (WORKLOG_LDAP or
@@ -141,13 +150,15 @@ pull_before_edit() {
 # Markdown files both sides of the merge at HEAD changed. Prints findings.
 _merge_damage() {
   local f out="" both
+  local -a files=()
   both="$(comm -12 <(git diff --name-only HEAD^1 HEAD -- '*.md' | sort) \
                    <(git diff --name-only HEAD^2 HEAD -- '*.md' | sort))"
   [[ -z "$both" ]] && return 1
   while IFS= read -r f; do
-    [[ -f "$f" ]] || continue
-    out+="$(python3 "$(dirname "${BASH_SOURCE[0]}")/_integrity.py" "$f" 2>&1)" || true
+    [[ -f "$f" ]] && files+=("$f")
   done <<< "$both"
+  [[ ${#files[@]} -eq 0 ]] && return 1
+  out="$(python3 "$(dirname "${BASH_SOURCE[0]}")/_integrity.py" "${files[@]}" 2>&1)" || true
   [[ -n "$out" ]] && { printf '%s\n' "$out"; return 0; }
   return 1
 }

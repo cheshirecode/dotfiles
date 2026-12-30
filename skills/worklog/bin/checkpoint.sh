@@ -279,7 +279,9 @@ python3 "$SCRIPT_DIR/okf.py" sync-task "$FILE" --repo "$REPO_ROOT" --date "$TODA
 # liveness signal (per worklog-project-mode.md § Mutex protocol). No-op
 # otherwise. Errors are swallowed — heartbeat is best-effort.
 if [[ -x "$SCRIPT_DIR/_claim.py" ]]; then
-  SID_FOR_TICK="$(. "$SCRIPT_DIR/_lib.sh"; resolve_session_id 2>/dev/null || true)"
+  if [[ -z "${SID_FOR_TICK:-}" ]]; then
+    SID_FOR_TICK="$(resolve_session_id 2>/dev/null || true)"
+  fi
   if [[ -n "$SID_FOR_TICK" ]]; then
     python3 "$SCRIPT_DIR/_claim.py" tick "$FILE" --session="$SID_FOR_TICK" 2>/dev/null || true
   fi
@@ -313,7 +315,26 @@ apply_edit
 if [[ -z "${WORKLOG_NO_LINT:-}" ]] && [[ -x "$SCRIPT_DIR/lint.sh" ]]; then
   lint_err="$(mktemp)"
   lint_json="$("$SCRIPT_DIR/lint.sh" --file="$FILE" --format=json 2>"$lint_err" || true)"
-  printf '%s' "$lint_json" | LINT_ERR="$lint_err" python3 -c '
+  if command -v jq >/dev/null 2>&1; then
+    if [[ -z "${lint_json//[[:space:]]/}" ]] || ! printf '%s' "$lint_json" | jq -e 'has("total_files")' >/dev/null 2>&1; then
+      if [[ -z "${lint_json//[[:space:]]/}" ]]; then
+        detail="lint.sh produced no output"
+      else
+        detail="invalid JSON or missing total_files"
+      fi
+      stderr_tail=""
+      [[ -s "$lint_err" ]] && stderr_tail="$(tail -n 1 "$lint_err" 2>/dev/null || true)"
+      [[ -n "$stderr_tail" ]] && detail="$detail ($stderr_tail)"
+      printf 'checkpoint: lint SKIPPED — %s\n' "$detail" >&2
+    else
+      printf '%s' "$lint_json" | jq -r '
+        (.issues // [])[] |
+        ((.errors // [])[] | "checkpoint: lint ERROR  \(.)"),
+        ((.warnings // [])[] | "checkpoint: lint warn   \(.)")
+      ' >&2 || true
+    fi
+  else
+    printf '%s' "$lint_json" | LINT_ERR="$lint_err" python3 -c '
 import json, os, sys
 
 raw = sys.stdin.read()
@@ -338,6 +359,7 @@ for item in data.get("issues", []):
   for w in item.get("warnings", []):
     print(f"checkpoint: lint warn   {w}", file=sys.stderr)
 ' || true
+  fi
   rm -f "$lint_err"
 fi
 
@@ -549,19 +571,20 @@ elif [[ -n "$NEW_NEXT" && "$NEW_NEXT" != "—" ]]; then
   # before 60 chars of suffix (per worklog-log-compaction-squash § Improvement 1).
   # Fallback to `: checkpoint` only when next-action is missing/empty.
   SUFFIX="$(printf '%s' "$NEW_NEXT" | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed -E 's/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//')"
-  # Char-count (not byte-count) gate so multibyte next_actions aren't truncated early.
-  if [[ "$(printf '%s' "$SUFFIX" | PYTHONUTF8=1 python3 -c 'import sys;print(len(sys.stdin.buffer.read().decode("utf-8","replace")))')" -gt 60 ]]; then
+  # Char-count (not byte-count) gate in pure bash under UTF-8 locales.
+  if (( ${#SUFFIX} > 60 )); then
     # Truncate at last word boundary ≤60 chars; trim trailing whitespace/punct.
-    # python3 (UTF-8 forced) does this char-correctly — macOS awk can't handle
-    # the multibyte content reliably.
-    SUFFIX="$(printf '%s' "$SUFFIX" | PYTHONUTF8=1 python3 -c '
-import sys
-s = sys.stdin.buffer.read().decode("utf-8", "replace")[:60]
-j = s.rfind(" ")
-if j > 0:
-    s = s[:j]
-sys.stdout.write(s.rstrip(" \t\r\n-–—:;,.!?/|·"))
-')"
+    SUFFIX="${SUFFIX:0:60}"
+    if [[ "$SUFFIX" == *" "* ]]; then
+      SUFFIX="${SUFFIX% *}"
+    fi
+    while [[ -n "$SUFFIX" ]]; do
+      case "$SUFFIX" in
+        *" "|*$'\t'|*$'\r'|*$'\n'|*-|*–|*—|*:|*\;|*,|*.|*\!|*\?|*/|*\||*·)
+          SUFFIX="${SUFFIX%?}" ;;
+        *) break ;;
+      esac
+    done
     SUFFIX="${SUFFIX}…"
   fi
   [[ -n "$SUFFIX" ]] && SUBJECT="$SLUG: $SUFFIX"
