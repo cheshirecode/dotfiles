@@ -86,6 +86,38 @@ func TestDoctor_QuotaRow(t *testing.T) {
 			t.Fatalf("expected quota: unknown, got %s", out.String())
 		}
 	})
+
+	t.Run("budget-mode surfaces off, shadow, and enforce", func(t *testing.T) {
+		cases := []struct {
+			raw  string
+			want string
+		}{
+			{raw: "", want: "; budget-mode: off"},
+			{raw: "0", want: "; budget-mode: off"},
+			{raw: "shadow", want: "; budget-mode: shadow"},
+			{raw: "1", want: "; budget-mode: enforce"},
+		}
+		for _, tc := range cases {
+			tc := tc
+			t.Run(tc.raw, func(t *testing.T) {
+				mock := newMockHC()
+				var out strings.Builder
+				env := doctorEnv()
+				env["BUDGET_AWARE_HEURISTIC"] = tc.raw
+				deps, _, _ := testDeps(mock, env, map[string]bool{"hc": true, "claude": true})
+				deps.Stdout = &out
+				deps.QuotaRunner = func(ctx context.Context) ([]byte, []byte, int, error) {
+					return nil, nil, -1, errAgyMissing
+				}
+				if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+					t.Fatalf("doctor rc=%d, want 0 (out=%s)", rc, out.String())
+				}
+				if !strings.Contains(out.String(), tc.want) {
+					t.Fatalf("BUDGET_AWARE_HEURISTIC=%q: expected %q in output, got %s", tc.raw, tc.want, out.String())
+				}
+			})
+		}
+	})
 }
 
 var errAgyMissing = errors.New("agy: executable file not found in $PATH")

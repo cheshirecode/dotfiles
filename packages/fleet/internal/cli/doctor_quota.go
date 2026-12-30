@@ -21,7 +21,19 @@ import (
 // both fail doctor so a silently-broken probe surfaces. The runner is
 // deps.QuotaRunner when injected (tests), else the real agy runner resolved
 // via deps.LookPath so a mocked PATH sees agy absent.
+func budgetModeLabel(mode quota.BudgetMode) string {
+	switch mode {
+	case quota.BudgetModeShadow:
+		return "shadow"
+	case quota.BudgetModeEnforce:
+		return "enforce"
+	default:
+		return "off"
+	}
+}
+
 func doctorQuota(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
+	modeLabel := budgetModeLabel(quota.ParseBudgetMode(deps.Getenv("BUDGET_AWARE_HEURISTIC")))
 	runner := deps.QuotaRunner
 	if runner == nil {
 		runner = quota.DefaultRunner(deps.LookPath, deps.Getenv)
@@ -29,17 +41,17 @@ func doctorQuota(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
 	snap := quota.ProbeGeminiQuota(ctx, deps.Getenv, runner)
 	switch snap.State {
 	case quota.StateOK:
-		return fmt.Sprintf("; quota: ok (gemini min %d%%)", int(snap.GeminiMinFraction*100)), false
+		return fmt.Sprintf("; quota: ok (gemini min %d%%); budget-mode: %s", int(snap.GeminiMinFraction*100), modeLabel), false
 	case quota.StateAbsent:
-		return "; quota: absent", false
+		return fmt.Sprintf("; quota: absent; budget-mode: %s", modeLabel), false
 	case quota.StateUnknown:
 		_, _ = fmt.Fprintf(out, "quota: unknown (%s)\n", snap.Detail)
-		return "; quota: unknown", true
+		return fmt.Sprintf("; quota: unknown; budget-mode: %s", modeLabel), true
 	case quota.StateBroken:
 		_, _ = fmt.Fprintf(out, "quota: broken (%s)\n", strings.TrimSpace(snap.Detail))
-		return "; quota: broken", true
+		return fmt.Sprintf("; quota: broken; budget-mode: %s", modeLabel), true
 	default:
 		_, _ = fmt.Fprintf(out, "quota: unknown (unhandled state %q)\n", snap.State)
-		return "; quota: unknown", true
+		return fmt.Sprintf("; quota: unknown; budget-mode: %s", modeLabel), true
 	}
 }
