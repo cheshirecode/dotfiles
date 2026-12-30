@@ -1,6 +1,6 @@
 # 0028: Generic provider quota and balance-aware routing and respawn
 
-Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; generic multi-provider contract and shadow-mode soak still pending).
+Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; live provider wiring and shadow-mode soak still pending).
 
 ## Context
 
@@ -40,7 +40,7 @@ Introduce a **generic, opt-in** provider-budget heuristic backed by a single sna
 - `internal/cli/doctor_quota.go`: `doctorQuota` (consumer-vantage diagnostic sharing `ProbeGeminiQuota`).
 - `internal/config/{config.go,limits.go}`: `Config`, `StateDir`, `AutoRespawn`, `DefaultHarnessOrder` (`aa4166a`), `Limits.Money`, `Budgets`.
 
-### 1. Generic provider-budget interface (planned)
+### 1. Generic provider-budget interface *(`ProviderBudgetSnapshot` shipped `78f4571`; adapters/wiring planned)*
 
 Generalize `internal/quota` with a provider-agnostic envelope (`ProviderBudgetSnapshot`, distinct from `station.BudgetSnapshot`) while keeping `ProbeGeminiQuota` as the Gemini adapter:
 
@@ -66,7 +66,7 @@ Two separate edges per provider bound flapping to at most one transition per ref
 
 Thresholds are latched in station state under `config.StateDir` (replacing in-memory-only `quotaFailedOver`) so restarts preserve active failover.
 
-### 3. Shared heuristic across routing and respawn (planned)
+### 3. Shared heuristic across routing and respawn *(`EvaluateBudgetSwitch` shipped `78f4571`; caller wiring planned)*
 
 One pure, deterministic decision function over cached snapshots (zero LLM calls, zero live subprocess blocking in `router.Resolve`):
 
@@ -80,11 +80,11 @@ One pure, deterministic decision function over cached snapshots (zero LLM calls,
   - Otherwise, if target provider is `exhausted` (or latched failed-over): cycle to an eligible failover `(harness, model)`, or **defer cleanly** with an explicit reason (`provider_budget_exhausted:<provider>`) without advancing ADR-0010 backoff or tripping `StormGuard`.
   - Coordinator handback still requires both refill past the handback threshold **and** passing `handbackPreflightScript`.
 
-### 4. Opt-in configuration (planned)
+### 4. Opt-in configuration *(`ParseBudgetMode` shipped `78f4571`)*
 
 Safe `KEY=VALUE` config (never `source`):
 
-- `BUDGET_AWARE_HEURISTIC` — default `"0"` (bypassed). `"shadow"` logs would-have-routed/deferred decisions without mutating choice or blocking respawn. `"1"`/`"true"`/`"on"` enforces failover and deferral.
+- `BUDGET_AWARE_HEURISTIC` — default `"0"` (`BudgetModeOff`, bypassed). `"shadow"` (`BudgetModeShadow`) logs would-have-routed/deferred decisions without mutating choice or blocking respawn. `"1"`/`"true"`/`"on"` (`BudgetModeEnforce`) enforces failover and deferral.
 - Optional per-provider keys: `BUDGET_<PROVIDER>_FAILOVER`, `BUDGET_<PROVIDER>_HANDBACK`, `BUDGET_<PROVIDER>_MAX_AGE`. Absent balance thresholds leave that provider `absent` (never `ok`).
 - Credentials or `limits.toml` presence never auto-enables the heuristic.
 
@@ -111,4 +111,5 @@ Keep `BUDGET_AWARE_HEURISTIC=0` by default until:
 - Proposed 2026-12-29 as design record; `Status` remains `Proposed` pending `ProviderBudgetSnapshot` implementation and shadow-mode soak.
 - 2026-12-30 (`d16027c`): wired `serveOpts.QuotaFunc` behind `HERDR_QUOTA_LOOP=1`, added `GET /quota`, and added `fleet cycle --harness/--model/--allow-below-threshold`.
 - 2026-12-30 (`aa4166a`): derived `QuotaFailoverModel` from `router.OpenCodeModelForLane("orchestrator", "")`, fixed `handbackPreflightScript` resolution, and aligned `config.DefaultHarnessOrder` with `router.DefaultHarnessOrder` for dynamic cross-harness failover.
+- 2026-12-30 (`78f4571`, `b-0006`): added `packages/fleet/internal/quota/heuristic.go` with `ProviderBudgetSnapshot`, `BudgetModeOff`/`BudgetModeShadow`/`BudgetModeEnforce`, `ParseBudgetMode`, `BudgetDecision`, and `EvaluateBudgetSwitch`; remains `Proposed` until shadow-mode soak finishes.
 - Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md), [ADR-0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md).

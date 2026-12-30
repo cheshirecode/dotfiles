@@ -1,6 +1,6 @@
 # 0027: Seamless cross-platform fleet updates
 
-Status: Proposed.
+Status: Accepted.
 
 ## Context
 
@@ -15,23 +15,18 @@ During active iteration, `fleet` ships 10–30 updates per day across 10–30 lo
 
 ## Decision
 
-Establish six mechanical rules so `fleet` can be rebuilt and rolled out 10–30 times per day on Linux, WSL2, and macOS with zero disruption to active turns. *(Partially shipped: §1 via `packages/fleet/scripts/install.sh` in `07cdbf1`; §3 `BuildID` drift and §5 `schema_version: 1` contract in `b9ab6d9`. Remaining gaps below keep this ADR `Proposed`.)*
+Establish six mechanical rules so `fleet` can be rebuilt and rolled out 10–30 times per day on Linux, WSL2, and macOS with zero disruption to active turns. *(Shipped: §1 atomic swap via `packages/fleet/scripts/install.sh` in `07cdbf1` and `bin/install-herdr.sh` delegation in `07ffed6`; §2 `cmdStation start` `resolveStationExecutable` in `07ffed6`; §3 `BuildID` drift and §5 `schema_version: 1` contract in `b9ab6d9`; §4 `reload` `flock` and `Client.doJSON` `ECONNREFUSED` retry in `07ffed6`.)*
 
-### 1. Atomic binary swap
+### 1. Atomic binary swap *(shipped `07cdbf1`, `07ffed6`)*
 
-`packages/fleet/scripts/install.sh` implements atomic swap (`07cdbf1`). `bin/install-herdr.sh` and any future `fleet update` command ([ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)) must never overwrite the installed binary in place:
-
-> **Remaining gaps before `Accepted`:**
-> - `bin/install-herdr.sh` still builds `fleet` in place instead of delegating to `packages/fleet/scripts/install.sh`.
-> - `cmdStation start` still uses `os.Executable()` rather than `exec.LookPath("fleet")` (§2).
-> - `fleet station reload` lacks cross-process `flock` serialization and client `ECONNREFUSED` retry (§4).
+`packages/fleet/scripts/install.sh` implements atomic swap (`07cdbf1`), and `bin/install-herdr.sh` delegates to it via `FLEET_INSTALL_BIN` (`07ffed6`). Any future `fleet update` command ([ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)) must never overwrite the installed binary in place:
 
 1. Build into a sibling temporary file in the same directory/filesystem as the target (e.g., `~/.local/bin/.fleet.tmp.<pid>`).
 2. Set permissions explicitly (`chmod 0755`).
 3. Atomically replace `~/.local/bin/fleet` via `rename(2)` (POSIX atomic within one directory/mount).
 4. On build failure, remove the temp file and leave the existing `~/.local/bin/fleet` untouched.
 
-### 2. Fix Linux `(deleted)` executable hazard
+### 2. Fix Linux `(deleted)` executable hazard *(shipped `07ffed6`)*
 
 Long-running daemon processes (including `fleet station`) must resolve child `fleet` invocations via `exec.LookPath("fleet")` rather than raw `os.Executable()`:
 
@@ -46,13 +41,13 @@ Stamp a deterministic `BuildID` (e.g., git short commit plus dirty/build marker,
 - Check `build_id` inside `fleet doctor`, comparing the CLI binary's `BuildID` against the running station's reported `build_id`.
 - Preserve four-state diagnostic clarity (`ok`, `mismatch`/`broken`, `absent` when station is stopped, `unknown` when an older station omits `build_id`). A mismatch flags a warning naming `fleet station reload`.
 
-### 4. Zero-downtime `fleet station reload`
+### 4. Zero-downtime `fleet station reload` *(shipped `07ffed6`)*
 
 Add `fleet station reload` to cut over the running station without losing mail or dropping commands:
 
-- Acquire a cross-process `flock` so concurrent reloads serialize cleanly.
-- Drain in-flight station operations up to a bounded deadline before exiting/re-execing from the installed `fleet` binary (`exec.LookPath("fleet")`).
-- CLI clients talking to the station retry transient `ECONNREFUSED` briefly with bounded backoff during the sub-second swap window.
+- Acquire a cross-process `flock` (`withStationReloadLock` on `station-reload.lock`) so concurrent reloads serialize cleanly.
+- Drain in-flight station operations up to a bounded deadline before exiting/re-execing from the installed `fleet` binary (`resolveStationExecutable` / `exec.LookPath("fleet")`).
+- CLI clients talking to the station retry transient `ECONNREFUSED` briefly with bounded backoff (`Client.doJSON` `connRefusedBackoffs`: 50/75/100 ms) during the sub-second swap window.
 - Operations with durable offline paths (specifically `fleet mail send`, per [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md)) fall back directly to appending to the recipient's JSONL mailbox if the station remains unreachable after retries.
 
 ### 5. Additive wire and state schema compatibility *(shipped `b9ab6d9` — `schema_version: 1`)*
@@ -88,5 +83,8 @@ Updates never kill or interrupt active agent turns:
 
 ## Evidence / History
 
+- `07cdbf1`: atomic binary swap in `packages/fleet/scripts/install.sh` (§1).
+- `b9ab6d9`: `BuildID` drift detection in `GET /health` and `fleet doctor` (§3) and `schema_version: 1` envelope contract with unknown-field tolerance (§5).
+- `07ffed6`: closed remaining gaps — `bin/install-herdr.sh` delegates to `packages/fleet/scripts/install.sh` (§1), `cmdStation start` uses `resolveStationExecutable` (§2), and `cmdStation reload` acquires `withStationReloadLock` (`flock`) while `Client.doJSON` retries transient `ECONNREFUSED` with bounded backoff (§4).
 - `skills/adr-research/bin/adr-overlap --query` returned `Disposition: NEW` (highest overlap: [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), score `1.43`).
 - Builds on [ADR-0005](0005-cross-platform-wsl2-and-xdg-isolation.md), [ADR-0006](0006-go-implementation-and-package-boundary.md), [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md), [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), and [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) section 5.

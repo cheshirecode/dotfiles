@@ -1,6 +1,6 @@
 # 0029: CPU-first mail coalescing, WAL telemetry, and worker pinning
 
-Status: Proposed.
+Status: Proposed (partially shipped: station `POST /mail/notify` in `f54d2ab`; `OpenCodeTurnCount` probe in `db590c4`).
 
 ## Context
 
@@ -32,7 +32,7 @@ The following items from the earlier draft have shipped and are out of scope her
 
 ## Decision
 
-Move the remaining deterministic mail-delivery, telemetry, and routing checks into bounded pure-Go CPU work across all harnesses (`opencode`, `agy`, `claude`, `codex`, `gemini`). *(All items below are planned / unshipped.)*
+Move the remaining deterministic mail-delivery, telemetry, and routing checks into bounded pure-Go CPU work across all harnesses (`opencode`, `agy`, `claude`, `codex`, `gemini`). *(Partially shipped: station `POST /mail/notify` in `f54d2ab`, `OpenCodeTurnCount` in `db590c4`; remaining items planned.)*
 
 ### 1. Pillar A — Coalescing Digest, `POST /mail/notify`, & Stale-Peer Auto-Ack
 
@@ -41,8 +41,8 @@ Move the remaining deterministic mail-delivery, telemetry, and routing checks in
    - **Fast path:** a lone `kind=ask` for an idle peer uses a `250 ms` micro-debounce (`< 350 ms` end-to-end); burst `status`/`done`/`system` arrivals merge into **one** digest wakeup.
    - Fold identical `(from, kind, summary_or_body)` entries as `(xN)` into one digest (`[fleet-mail digest: N unread (A ask, D done, S status) — run fleet mail inbox --text]` + up to 5 `<=120`-char previews), marking all coalesced IDs `Delivered = true` once `Deliver` succeeds.
    - **Explicit supersession:** this replaces [ADR-0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) §1's 5/10/20/40m per-item re-ring ladder. Unread mail is surfaced via coalesced wakeup and `fleet mail inbox --text`, never re-rung indefinitely on a per-item timer.
-2. **Push-first `POST /mail/notify` & incremental mailbox watchers:**
-   - Add `POST /mail/notify` (`{"lineage","kind"}`) on `station.sock`, invoked best-effort (`50 ms` timeout) by `fleet report` and `fleet mail send` after durable Phase-1 `mail.Append` (preserving [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md) offline fallback).
+2. **Push-first `POST /mail/notify` *(shipped `f54d2ab`)* & incremental mailbox watchers (planned):**
+   - Station exposes `POST /mail/notify` (`handleMailNotify`, `NotifyMailRequest`/`NotifyMailResponse` with `schema_version: 1`, `Client.NotifyMail`) backed by a 1-slot non-blocking `notifyCh` that wakes `FlushPending` immediately (`f54d2ab`). Caller-side best-effort (`50 ms` timeout) invocation from `fleet report` and `fleet mail send` after durable Phase-1 `mail.Append` (preserving [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md) offline fallback) remains planned.
    - Track per-mailbox `(mtime, size, read_offset)` in memory: skip unchanged files via `os.Stat`, tail-read appended bytes from `read_offset` (full read only on truncation/compaction), backed by a `10s` safety-net tick (replacing `2s` full rescans).
    - **Latency & CPU budgets:** single-`ask` push-to-`Deliver` `< 100 ms` target (`< 350 ms` with micro-debounce); burst digest `<= 3.0 s`; station tick CPU `< 5 ms` p95 (20 peers, excl. `hc` I/O); zero TUI scraping on the hot path.
 3. **Zero-LLM stale-peer filtering & auto-ack (`maybeNotifyPeerState`, `station.go:2644`):**
@@ -55,10 +55,11 @@ Move the remaining deterministic mail-delivery, telemetry, and routing checks in
    - `packages/fleet/go.mod` retains zero external Go deps and `CGO_ENABLED=0`.
    - **Live-verified schema invariants:** `session_v2.tokens_*` is a **cumulative session sum** (measured 2.0M–10.6M vs 46k–117k context). Current context MUST come from the latest assistant row in `session_message` (`WHERE session_id=? AND type='assistant' ORDER BY seq DESC LIMIT 1`: `tokens.input + tokens.cache.read + tokens.cache.write`), and real turn count (`RESPAWN_TURNS=25`) MUST come from `SELECT COUNT(*) FROM session_message WHERE session_id=? AND type='assistant'` — fixing the `hc` `term.Turn` delivery-vs-assistant-turn mismatch in `applyTurnCap` (`telemetry.go:569`).
    - **WAL safety:** `opencode.db` runs WAL mode (`-wal` observed at 4.8 MB). Readers MUST open `file:<path>?mode=ro` (`busy_timeout=500`) and MUST NEVER pass `?immutable=1` (skips uncommitted WAL frames).
-   - **Reader hierarchy (`internal/telemetry/opencode_db.go`):**
+   - **Reader hierarchy (`OpenCodeTurnCount` shipped `db590c4` in `internal/telemetry/opencode_turns.go`):**
      1. `sqlite3 -readonly -json` (`500 ms` timeout) when `sqlite3` is on `PATH`.
      2. Portable fallback: `python3 -I` (isolated stdlib `sqlite3`, parameterized query, `500 ms` timeout; measured **19.1 ms**). Station ticks **batch all live `opencode` session IDs into one invocation**.
      3. Absent-only fallback: `ParseOpenCodeFooter` (`telemetry.go:106`) runs ONLY on `absent` (`opencode.db` missing or neither `sqlite3`/`python3` on `PATH`), setting `source: "opencode-footer-fallback"` and `HasTurns: false` (never substituting `hc` `term.Turn`).
+   - *(Turn-count probe `OpenCodeTurnCount` with 4-state `TurnState`/`TurnProbeResult`, `SQLiteRunner`/`DefaultSQLiteRunner`, and read-only `file:<path>?mode=ro` URI shipped in `db590c4`; context-token query, station batching, and `applyTurnCap` wiring remain planned.)*
    - **Session ID resolution order:** (1) `fleet.session` label, (2) `-s`/`--session` in `term.Foreground.Argv`, (3) `<stateDir>/conv/<addr>` stamped on `session.create`, (4) unambiguous `session_v2` match on `directory == term.Cwd` and `time_created` within `[-5s, +60s]` of `term.CreatedMS` (>1 match -> `StateUnknown`).
    - **Four-state contract:** `ok` (resolved + assistant row parsed) | `absent` (DB or both `sqlite3`/`python3` missing) | `broken` (corrupt/locked >500 ms/schema mismatch/bad JSON) | `unknown` (unresolved/ambiguous session or 0 assistant rows).
 2. **`agy` turn-1 binding & incremental `AgyTranscriptCache`:**
@@ -100,4 +101,5 @@ To preserve zero-downtime mixed-version rollovers under [ADR-0027](0027-seamless
 - **Retrospective:** `/tmp/fleet-retro-efficiencies.md` (7-day audit: 111 `agy`, 106 `opencode` sessions).
 - **Live measurements (2026-12-29):** `sqlite3` CLI absent on Linux/WSL2 host; `python3` stdlib `sqlite3 3.45.1` queried WAL `opencode.db` (4.8 MB `-wal`) in **19.1 ms** vs `opencode api session.list` in **110.6 ms**; confirmed cumulative `session_v2` (2.0M–10.6M) vs per-turn `session_message` context (46.5k–117.2k).
 - **Deduplication audit:** `/tmp/fleet-entities-worklog-adr-review.md` §2.3 Batch 4 (excluded shipped commits `823fbc9`, `d592184`, `82dd17b`, `aa4166a`, `9a68a5e`, `f442c27`, `d16eb63`, and `b9ab6d9`).
+- **2026-12-30 shipped slices:** `f54d2ab` (station `POST /mail/notify` non-blocking `notifyCh` flush wake, `schema_version: 1`) and `db590c4` (4-state read-only `OpenCodeTurnCount` probe in `internal/telemetry/opencode_turns.go`).
 - **Cross-references:** [ADR-0006](0006-go-implementation-and-package-boundary.md), [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md), [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md), [ADR-0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md), [ADR-0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md), [ADR-0022](0022-two-phase-lineage-messaging-and-space-isolation.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md), [ADR-0027](0027-seamless-cross-platform-fleet-updates.md), [ADR-0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md).
