@@ -272,7 +272,7 @@ func printUsage(w io.Writer) {
                                   --lane, printed instead of launched
   station serve|start|stop|reload|status [--json]
                                  Manage the dumb Unix-socket mail & discovery daemon
-  mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
+  mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--allow-long] [--json]
                                  Send durable async mail to a lineage/name/address
   mail inbox [--lineage ID] [--unread | --all] [--limit N] [--text] [--json]
                                  Read durable mailbox messages (default:
@@ -4747,6 +4747,7 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	var options []string
 	replyTo := ""
 	by := ""
+	allowLong := false
 	jsonOut := false
 	pos := []string{}
 	for i := 0; i < len(args); i++ {
@@ -4798,6 +4799,8 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			by, i = v, next
 		case strings.HasPrefix(arg, "--by="):
 			by = strings.TrimPrefix(arg, "--by=")
+		case arg == "--allow-long":
+			allowLong = true
 		case arg == "--json":
 			jsonOut = true
 		case strings.HasPrefix(arg, "-"):
@@ -4808,7 +4811,7 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if len(pos) < 2 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: mail send: usage: fleet mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]")
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %s\n", usageMailSend)
 		return 2
 	}
 	to := pos[0]
@@ -4821,6 +4824,15 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 		from = resolveCallerLineage(ctx, deps)
 	}
 	stateDir := config.StateDir(deps.Getenv)
+	// ADR-0017: pointer-first mail size policy before storing/sending.
+	warn, sizeErr := mail.CheckBodySize(body, allowLong)
+	if sizeErr != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", sizeErr)
+		return 2
+	}
+	if warn != "" {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %s\n", warn)
+	}
 	inlineBody, bodyRef, bodyErr := prepareMailBody(stateDir, body)
 	if bodyErr != nil {
 		if len(body) > mail.MaxBodySize {
@@ -5741,6 +5753,16 @@ func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
 			return 2
 		default:
 			pos = append(pos, arg)
+		}
+	}
+
+	// ADR-0014 §4: bound sub-agents are ephemeral and must not write bridge notes.
+	if callerID := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID")); callerID != "" && deps.Client != nil {
+		if term, _, err := deps.Client.Get(ctx, callerID); err == nil {
+			if station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound" {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: bridge write: refused: bound sub-agents cannot write bridge notes (use 'fleet report' or 'fleet mail')")
+				return 2
+			}
 		}
 	}
 

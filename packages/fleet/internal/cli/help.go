@@ -58,11 +58,11 @@ brief, lineage, worktree, gen-cap, max-tabs, ...).`
 	usageStation = "usage: fleet station serve|start|stop|reload|status [--json]"
 
 	usageMail = `usage: fleet mail send|inbox|ack ...
-  send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]
+  send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--allow-long] [--json]
   inbox [--lineage ID] [--unread | --all] [--limit N] [--text] [--json]
   ack <id> [--lineage ID] [--json]`
 
-	usageMailSend = "usage: fleet mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--json]"
+	usageMailSend = "usage: fleet mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--allow-long] [--json]"
 	usageMailAck  = "usage: fleet mail ack <id> [--lineage ID] [--json]"
 
 	usageWho      = "usage: fleet who [--all] [--lifecycle MODE] [--json]"
