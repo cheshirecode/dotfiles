@@ -63,7 +63,7 @@ Partition `die_with_parent: true` children into **intentional** (`fleet.lifecycl
 ### 4. Caps, policy, and state hygiene
 
 - Bound sub-agents increment `fleet.gen` and obey `--gen-cap` (default `2`), `--max-tabs`, and ADR-0004's no-commit / no-Worklog-write policy (a `gen 1` worker may spawn `gen 2` bound sub-agents; `gen 2` stops at the cap).
-- Bound sub-agents do not create persistent `lineage/<id>.json` cycle history or `bridge/<id>.md` files; closing a bound session prunes its ephemeral mailbox on `fleet close` and during `station` reaping of closed bound sessions to prevent state-dir accumulation.
+- Bound sub-agents do not create persistent `lineage/<id>.json` cycle history or `bridge/<id>.md` files (`cmdBridgeWrite` refuses `bound` sub-agent sessions with exit `2`); closing a bound session prunes its ephemeral mailbox on `fleet close` and during `station` reaping of closed bound sessions to prevent state-dir accumulation.
 - Inherit `herdr.space` from the owner by default (with `--space` / `--no-space` override).
 
 ## Alternatives and consequences
