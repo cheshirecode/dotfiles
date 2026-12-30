@@ -1162,16 +1162,69 @@ func (s *Server) findOrchestratorPeer(ctx context.Context) (addr, harness string
 	return "", ""
 }
 
+// quotaHarnessOrder returns the active HARNESS_ORDER for quota failover and
+// handback selection: HERDR_HARNESS_ORDER if set, otherwise
+// config.DefaultHarnessOrder.
+func quotaHarnessOrder() []string {
+	if envOrder := strings.Fields(os.Getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
+		return envOrder
+	}
+	return config.DefaultHarnessOrder
+}
+
+// resolveQuotaFailoverTarget selects the stand-in (harness, model) to fail
+// away from currentHarness using order (HARNESS_ORDER). It skips
+// currentHarness and picks the first alternative rung, supplying
+// QuotaFailoverModel only for opencode and "" for all other harnesses so a
+// model string from one harness never leaks onto another.
+func resolveQuotaFailoverTarget(order []string, currentHarness string) (harness, model string) {
+	cur := strings.ToLower(strings.TrimSpace(currentHarness))
+	for _, cand := range order {
+		h := strings.ToLower(strings.TrimSpace(cand))
+		if h == "" || h == cur {
+			continue
+		}
+		if h == QuotaFailoverHarness {
+			return h, QuotaFailoverModel
+		}
+		return h, ""
+	}
+	return QuotaFailoverHarness, QuotaFailoverModel
+}
+
+// resolveQuotaHandbackTarget selects the primary harness to hand back to when
+// quota recovers, driven by order (HARNESS_ORDER). If QuotaHandbackHarness is
+// in order it is returned with an empty model so the router re-resolves the
+// lane default; otherwise the first alternative rung in order is selected.
+func resolveQuotaHandbackTarget(order []string, currentHarness string) (harness, model string) {
+	for _, cand := range order {
+		if strings.EqualFold(strings.TrimSpace(cand), QuotaHandbackHarness) {
+			return QuotaHandbackHarness, ""
+		}
+	}
+	cur := strings.ToLower(strings.TrimSpace(currentHarness))
+	for _, cand := range order {
+		h := strings.ToLower(strings.TrimSpace(cand))
+		if h == "" || h == cur {
+			continue
+		}
+		return h, ""
+	}
+	return QuotaHandbackHarness, ""
+}
+
 // CheckQuota probes account-level Gemini quota and applies the
 // failover/handback edges:
 //
 //   - Failover edge: state ok AND GeminiMinFraction <= 0.10 AND not already
-//     failed over -> cycle the orchestrator to opencode on the DeepSeek V4.1 Flash
-//     stand-in. Set the latch.
+//     failed over -> cycle the orchestrator to the first alternative harness
+//     in HARNESS_ORDER (opencode gets QuotaFailoverModel; others get "").
+//     Set the latch.
 //   - Handback edge: state ok AND GeminiMinFraction > 0.15 (5pt hysteresis)
-//     AND already failed over -> run bin/handback-preflight.sh; if it exits
-//     0, cycle the orchestrator back to agy (model re-resolved to Gemini
-//     Helium (Medium) by the router). Clear the latch.
+//     AND already failed over (by in-memory latch OR live fleet.harness label
+//     differing from the handback target) -> run bin/handback-preflight.sh;
+//     if it exits 0, cycle the orchestrator back to the handback target
+//     (model "" so the router re-resolves the lane default). Clear the latch.
 //
 // Never triggers when state != ok (absent/broken/unknown): a broken probe
 // never fails over nor hands back (absent: no agy = no Gemini quota to drain;
@@ -1193,14 +1246,26 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 	if addr == "" {
 		return nil
 	}
+	order := quotaHarnessOrder()
+	failoverHarness, failoverModel := resolveQuotaFailoverTarget(order, currentHarness)
+	handbackHarness, handbackModel := resolveQuotaHandbackTarget(order, currentHarness)
+
+	curNorm := strings.ToLower(strings.TrimSpace(currentHarness))
 	s.quotaMu.Lock()
 	failedOver := s.quotaFailedOver
+	// Reconcile the in-memory latch against the live terminal's fleet.harness
+	// label so a station restart while the orchestrator is on a stand-in still
+	// recognizes failover state and hands back once quota refills.
+	if !failedOver && curNorm != "" && curNorm != strings.ToLower(strings.TrimSpace(handbackHarness)) {
+		failedOver = true
+		s.quotaFailedOver = true
+	}
 	s.quotaMu.Unlock()
 
-	// Failover edge: Gemini exhausted and the orchestrator is still on agy
-	// (or anything other than the opencode stand-in).
+	// Failover edge: Gemini exhausted and the orchestrator is still on the
+	// primary harness (not on a stand-in).
 	if !failedOver && snap.GeminiMinFraction <= quota.FailoverThreshold {
-		if err := s.quotaCycleFunc(ctx, addr, QuotaFailoverHarness, QuotaFailoverModel); err != nil {
+		if err := s.quotaCycleFunc(ctx, addr, failoverHarness, failoverModel); err != nil {
 			return err
 		}
 		s.quotaMu.Lock()
@@ -1216,7 +1281,7 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		if err := s.handbackPreflight(ctx); err != nil {
 			return nil // preflight failed: hold on the stand-in this tick
 		}
-		if err := s.quotaCycleFunc(ctx, addr, QuotaHandbackHarness, ""); err != nil {
+		if err := s.quotaCycleFunc(ctx, addr, handbackHarness, handbackModel); err != nil {
 			return err
 		}
 		s.quotaMu.Lock()
@@ -1225,7 +1290,6 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		return nil
 	}
 
-	_ = currentHarness // reserved; the latch is the source of truth across ticks
 	return nil
 }
 

@@ -186,7 +186,7 @@ func TestResolvePrecedence(t *testing.T) {
 			req:         Request{Lane: "mechanic"},
 			available:   []string{"codex", "gemini"},
 			wantHarness: "codex",
-			wantModel:   "Gemini Hydrogen (Medium)",
+			wantModel:   "",
 			wantSource:  SourceFallback,
 			wantBackend: BackendRules,
 		},

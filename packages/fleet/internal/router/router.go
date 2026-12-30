@@ -52,7 +52,7 @@ const LocalTimeout = 200 * time.Millisecond
 const DefaultMinConfidence = 0.5
 
 // DefaultHarnessOrder is the ADR-0023/ADR-0025 PATH fallback order.
-var DefaultHarnessOrder = []string{"opencode", "agy", "claude", "codex", "gemini"}
+var DefaultHarnessOrder = config.DefaultHarnessOrder
 
 // Sentinel errors returned by Resolve and ValidateLoopbackURL.
 var (
@@ -773,13 +773,7 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 		norm := NormalizeHarness(cand)
 		if _, err := env.LookPath(norm); err == nil {
 			if model == "" {
-				if norm == "opencode" && backend == BackendRules {
-					// Fallback onto opencode: resolve the oc effort ladder
-					// instead of carrying the agy tier model over.
-					model = OpenCodeModelForLane(lane, req.Task)
-				} else {
-					model = decision.Model
-				}
+				model = defaultFallbackModel(norm, decision.Harness, decision.Model, lane, req.Task)
 			}
 			return Result{
 				Lane:           lane,
@@ -796,6 +790,19 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 	}
 
 	return Result{}, fmt.Errorf("no harness found on PATH (searched: %s)", strings.Join(order, " "))
+}
+
+// defaultFallbackModel resolves the default model for a level-6 HARNESS_ORDER
+// fallback rung so a model string from one harness (e.g. agy's Gemini tier)
+// never leaks onto another harness.
+func defaultFallbackModel(norm, decisionHarness, decisionModel, lane, task string) string {
+	if norm == NormalizeHarness(decisionHarness) {
+		return decisionModel
+	}
+	if norm == "opencode" {
+		return OpenCodeModelForLane(lane, task)
+	}
+	return ""
 }
 
 func containsAny(haystack string, needles ...string) bool {

@@ -13,8 +13,11 @@ import (
 	"time"
 )
 
-// DefaultHarnessOrder is the built-in auto-detection order for agent harnesses.
-var DefaultHarnessOrder = []string{"claude", "opencode", "codex", "gemini", "agy"}
+// DefaultHarnessOrder is the canonical ADR-0023/ADR-0025 auto-detection and
+// PATH fallback order for agent harnesses. Kept aligned with
+// router.DefaultHarnessOrder (verified by config_order_test.go and
+// station_seamless_harness_test.go).
+var DefaultHarnessOrder = []string{"opencode", "agy", "claude", "codex", "gemini"}
 
 // DefaultRespawnTokens is the default context-token ceiling before cycling a session.
 const DefaultRespawnTokens = 150000
