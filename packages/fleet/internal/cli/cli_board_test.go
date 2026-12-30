@@ -366,6 +366,20 @@ func TestCmdBoard_HelpAndTextOutputs(t *testing.T) {
 	}
 
 	deps, stdout, stderr = testDeps(newMockHC(), env, nil)
+	if rc := Run(context.Background(), []string{"board", "add", "--help"}, deps); rc != 0 {
+		t.Fatalf("board add --help rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	helpText := stdout.String()
+	for _, want := range []string{"required", "--swimlane", "--impact 1..5"} {
+		if !strings.Contains(helpText, want) {
+			t.Fatalf("board add --help missing %q:\n%s", want, helpText)
+		}
+	}
+	if !strings.Contains(helpText, "requires --swimlane and --impact 1..5") {
+		t.Fatalf("board add --help should explicitly state --swimlane and --impact 1..5 are required:\n%s", helpText)
+	}
+
+	deps, stdout, stderr = testDeps(newMockHC(), env, nil)
 	if rc := Run(context.Background(), []string{"board", "ls"}, deps); rc != 0 || !strings.Contains(stdout.String(), "no cards") {
 		t.Fatalf("empty ls rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}

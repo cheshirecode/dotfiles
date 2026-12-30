@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -236,4 +237,133 @@ func TestMergeRun_PruneWorktreeSkipsMainCheckout(t *testing.T) {
 	if !strings.Contains(string(out), repo) {
 		t.Fatalf("main checkout missing from worktree list:\n%s", string(out))
 	}
+}
+
+func TestBoardAddAndMergeCard_EndToEndCLI(t *testing.T) {
+	addCardViaCLI := func(t *testing.T, deps Deps, stdout, stderr *bytes.Buffer, title, swimlane, impact string) string {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		rc := Run(context.Background(), []string{
+			"board", "add",
+			"--title", title,
+			"--swimlane", swimlane,
+			"--impact", impact,
+			"--column", board.ColumnInProgress,
+			"--json",
+		}, deps)
+		if rc != 0 {
+			t.Fatalf("board add rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+		var resp boardCardJSON
+		if err := json.Unmarshal([]byte(stdout.String()), &resp); err != nil {
+			t.Fatalf("decode board add json: %v (raw=%q)", err, stdout.String())
+		}
+		return resp.Card.ID
+	}
+
+	t.Run("clean merge moves card to done", func(t *testing.T) {
+		repo, wt, xdgState := initCLITestRepo(t)
+		stateDir := fleetStateDir(xdgState)
+		deps, stdout, stderr := mergeEscTestDeps(repo, xdgState, nil)
+
+		cardID := addCardViaCLI(t, deps, stdout, stderr, "Clean merge card", board.SwimlaneBoardPlanning, "3")
+		if err := os.WriteFile(filepath.Join(wt, "smoke-clean.txt"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, wt, "add", "smoke-clean.txt")
+		runGitCmd(t, wt, "commit", "-m", "feat: smoke clean")
+
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "enqueue", "--card", cardID, "--base", "main", "--json", wt}, deps); rc != 0 {
+			t.Fatalf("merge enqueue rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--json"}, deps); rc != 0 {
+			t.Fatalf("merge run rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+
+		b, err := board.Open(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mustGetCard(t, b, cardID)
+		if got.Column != board.ColumnDone {
+			t.Fatalf("expected card %s in %q after clean merge, got %q", cardID, board.ColumnDone, got.Column)
+		}
+	})
+
+	t.Run("conflict moves card to blocked", func(t *testing.T) {
+		repo, wt, xdgState := initCLITestRepo(t)
+		stateDir := fleetStateDir(xdgState)
+		deps, stdout, stderr := mergeEscTestDeps(repo, xdgState, nil)
+
+		cardID := addCardViaCLI(t, deps, stdout, stderr, "Conflict merge card", board.SwimlaneStationCore, "4")
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("main conflict\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, repo, "add", "README.md")
+		runGitCmd(t, repo, "commit", "-m", "main edit")
+
+		if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("branch conflict\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, wt, "add", "README.md")
+		runGitCmd(t, wt, "commit", "-m", "branch edit")
+
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "enqueue", "--card", cardID, "--base", "main", "--json", wt}, deps); rc != 0 {
+			t.Fatalf("merge enqueue rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--json"}, deps); rc != 3 {
+			t.Fatalf("merge run rc=%d, want 3 (stdout=%s stderr=%s)", rc, stdout.String(), stderr.String())
+		}
+
+		b, err := board.Open(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mustGetCard(t, b, cardID)
+		if got.Column != board.ColumnBlocked {
+			t.Fatalf("expected card %s in %q after conflict, got %q", cardID, board.ColumnBlocked, got.Column)
+		}
+	})
+
+	t.Run("failing gate moves card to blocked", func(t *testing.T) {
+		repo, wt, xdgState := initCLITestRepo(t)
+		stateDir := fleetStateDir(xdgState)
+		deps, stdout, stderr := mergeEscTestDeps(repo, xdgState, nil)
+
+		cardID := addCardViaCLI(t, deps, stdout, stderr, "Failing gate card", board.SwimlaneGuardsHygiene, "5")
+		if err := os.WriteFile(filepath.Join(wt, "gate-fail.txt"), []byte("fail\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, wt, "add", "gate-fail.txt")
+		runGitCmd(t, wt, "commit", "-m", "feat: gate fail")
+
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "enqueue", "--card", cardID, "--base", "main", "--json", wt}, deps); rc != 0 {
+			t.Fatalf("merge enqueue rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--check", "false", "--json"}, deps); rc != 3 {
+			t.Fatalf("merge run rc=%d, want 3 (stdout=%s stderr=%s)", rc, stdout.String(), stderr.String())
+		}
+
+		b, err := board.Open(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mustGetCard(t, b, cardID)
+		if got.Column != board.ColumnBlocked {
+			t.Fatalf("expected card %s in %q after failing gate, got %q", cardID, board.ColumnBlocked, got.Column)
+		}
+	})
 }

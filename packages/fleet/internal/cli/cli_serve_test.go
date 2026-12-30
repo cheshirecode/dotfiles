@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -243,5 +248,70 @@ func TestServePortCollisionExitOne(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "--port 0") {
 		t.Fatalf("collision message must name --port 0, got %q", errb.String())
+	}
+}
+
+// TestServeSIGTERMExitsZero builds the fleet binary, starts `fleet serve`,
+// sends SIGTERM after startup JSON is emitted, and asserts graceful exit 0
+// (not 143 default signal disposition).
+func TestServeSIGTERMExitsZero(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "fleet")
+	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/fleet")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fleet binary: %v\n%s", err, out)
+	}
+
+	cmd := exec.Command(binPath, "serve", "--port", "0", "--json-startup")
+	cmd.Env = append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(tmpDir, "state"))
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start fleet serve: %v", err)
+	}
+
+	lineCh := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		lineCh <- line
+	}()
+	select {
+	case line := <-lineCh:
+		if !strings.Contains(line, `"url"`) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("unexpected startup line %q (stderr: %q)", line, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("fleet serve did not emit startup JSON within 10s (stderr: %q)", stderr.String())
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("fleet serve exited with %v (exit=%d), want 0 (stderr: %q)", err, cmd.ProcessState.ExitCode(), stderr.String())
+		}
+		if code := cmd.ProcessState.ExitCode(); code != 0 {
+			t.Fatalf("fleet serve exit code = %d, want 0 (stderr: %q)", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("fleet serve did not shut down within 10s of SIGTERM (stderr: %q)", stderr.String())
 	}
 }

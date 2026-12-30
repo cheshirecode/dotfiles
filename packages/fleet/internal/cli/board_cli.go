@@ -80,7 +80,7 @@ func printBoardUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `usage: fleet board <subcommand> [options]
 
 Subcommands:
-  add         Add a card (default column backlog, default priority P2)
+  add         Add a card (requires --swimlane and --impact 1..5; default column backlog, default priority P2)
   move        Move a card to a column (<id> <column> or --id/--column)
   update      Update one or more card fields (<id> or --id)
   ls          List cards ordered by priority, impact, age, id
@@ -91,10 +91,10 @@ Subcommands:
 Common flags:
   --id ID             Card ID
   --title TEXT        Card title
-  --swimlane NAME     station-core|updates-dx|guards-hygiene|routing-cost|board-planning|dashboard
+  --swimlane NAME     station-core|updates-dx|guards-hygiene|routing-cost|board-planning|dashboard (required for add)
   --column COL        backlog|ready|in_progress|review|blocked|done
   --priority P        P0|P1|P2
-  --impact N          Impact score 1..5
+  --impact N          Impact score 1..5 (required for add; no valid default)
   --owner LINEAGE     Owner lineage
   --adr REF           Related ADR reference
   --worklog SLUG      Related worklog slug
