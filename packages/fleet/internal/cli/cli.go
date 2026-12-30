@@ -3812,6 +3812,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 				}
 				return 0
 			} else {
+				notifyMailBestEffort(ctx, station.NewClient(station.SocketPath(deps.Getenv)))
 				_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; deliver failed: %v)\n", parentLin, msg.ID, deliverErr)
 				return 0
 			}
@@ -3822,6 +3823,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		} else if len(matches) > 1 {
 			reason = fmt.Sprintf("ambiguous live parent lineage %s", formatTermList(matches))
 		}
+		notifyMailBestEffort(ctx, station.NewClient(station.SocketPath(deps.Getenv)))
 		_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; %s)\n", parentLin, msg.ID, reason)
 		return 0
 	}
@@ -4693,6 +4695,20 @@ func resolveCallerLineage(ctx context.Context, deps Deps) string {
 	return termID
 }
 
+const notifyMailTimeout = 500 * time.Millisecond
+
+// notifyMailBestEffort sends a short-timeout POST /mail/notify wake-up signal
+// after a durable mail.Append succeeds. All errors are ignored so a stopped or
+// slow station never fails the durable mail send.
+func notifyMailBestEffort(ctx context.Context, client *station.Client) {
+	if client == nil {
+		return
+	}
+	nctx, cancel := context.WithTimeout(ctx, notifyMailTimeout)
+	defer cancel()
+	_ = client.NotifyMail(nctx)
+}
+
 func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageMailSend)
@@ -4834,6 +4850,7 @@ func cmdMailSend(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: mail send: %v\n", appendErr)
 			return 1
 		}
+		notifyMailBestEffort(ctx, client)
 		resp = station.SendMailResponse{
 			SchemaVersion: station.SchemaVersion,
 			Message:       msg,

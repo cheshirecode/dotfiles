@@ -113,6 +113,9 @@ func sendMergeEscalationMail(ctx context.Context, toLineage, space string, iso m
 		Kind: "ask",
 		Body: body,
 	})
+	if appendErr == nil {
+		notifyMailBestEffort(ctx, client)
+	}
 	return appendErr
 }
 
