@@ -711,3 +711,135 @@ func archiveFilesForTest(stateDir string) []string {
 	}
 	return out
 }
+
+func TestSweep_AutoAckStalePeers(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		entries := []mail.Message{
+			{
+				ID:        "m-old-dead-note",
+				From:      "dead-peer",
+				To:        "lin-target",
+				Kind:      "note",
+				Body:      "stale note from dead peer",
+				CreatedAt: now.Add(-25 * time.Hour).UTC().Format(time.RFC3339),
+			},
+			{
+				ID:        "m-old-live-note",
+				From:      "live-peer",
+				To:        "lin-target",
+				Kind:      "note",
+				Body:      "old note from live peer",
+				CreatedAt: now.Add(-25 * time.Hour).UTC().Format(time.RFC3339),
+			},
+			{
+				ID:        "m-recent-dead-note",
+				From:      "dead-peer",
+				To:        "lin-target",
+				Kind:      "note",
+				Body:      "recent note from dead peer",
+				CreatedAt: now.Add(-23 * time.Hour).UTC().Format(time.RFC3339),
+			},
+			{
+				ID:        "m-old-dead-ask",
+				From:      "dead-peer",
+				To:        "lin-target",
+				Kind:      "ask",
+				Body:      "old ask from dead peer",
+				CreatedAt: now.Add(-48 * time.Hour).UTC().Format(time.RFC3339),
+			},
+		}
+		for _, m := range entries {
+			if _, err := mail.Append(stateDir, "lin-target", m); err != nil {
+				t.Fatalf("seed %s: %v", m.ID, err)
+			}
+		}
+		return stateDir
+	}
+
+	t.Run("acks only old non-ask mail from dead peers", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		rep, err := Run(Options{
+			StateDir:  stateDir,
+			LivePeers: map[string]bool{"live-peer": true},
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.AutoAckedMail != 1 {
+			t.Fatalf("AutoAckedMail = %d, want 1", rep.AutoAckedMail)
+		}
+
+		all, err := mail.Inbox(stateDir, "lin-target", false)
+		if err != nil {
+			t.Fatalf("Inbox: %v", err)
+		}
+		gotAcked := map[string]bool{}
+		for _, m := range all {
+			gotAcked[m.ID] = m.Acked
+		}
+		wantAcked := map[string]bool{
+			"m-old-dead-note":    true,
+			"m-old-live-note":    false,
+			"m-recent-dead-note": false,
+			"m-old-dead-ask":     false,
+		}
+		for id, want := range wantAcked {
+			if got, ok := gotAcked[id]; !ok || got != want {
+				t.Fatalf("message %s acked=%v (present=%v), want %v", id, got, ok, want)
+			}
+		}
+	})
+
+	t.Run("skipped when LivePeers is nil", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		rep, err := Run(Options{
+			StateDir: stateDir,
+			Now:      func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.AutoAckedMail != 0 {
+			t.Fatalf("AutoAckedMail = %d, want 0 when LivePeers is nil", rep.AutoAckedMail)
+		}
+		unread, err := mail.Inbox(stateDir, "lin-target", false)
+		if err != nil {
+			t.Fatalf("Inbox: %v", err)
+		}
+		if len(unread) != 4 {
+			t.Fatalf("unread len = %d, want 4", len(unread))
+		}
+	})
+
+	t.Run("skipped on dry run", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		rep, err := Run(Options{
+			StateDir:  stateDir,
+			DryRun:    true,
+			LivePeers: map[string]bool{"live-peer": true},
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if rep.AutoAckedMail != 0 {
+			t.Fatalf("dry-run AutoAckedMail = %d, want 0", rep.AutoAckedMail)
+		}
+		unread, err := mail.Inbox(stateDir, "lin-target", false)
+		if err != nil {
+			t.Fatalf("Inbox: %v", err)
+		}
+		if len(unread) != 4 {
+			t.Fatalf("dry-run unread len = %d, want 4", len(unread))
+		}
+	})
+}

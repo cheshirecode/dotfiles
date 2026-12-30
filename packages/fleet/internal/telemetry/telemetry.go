@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -80,8 +81,9 @@ type Result struct {
 	NeedsCycle     bool   `json:"needs_cycle"`
 	// Reason names the highest-priority cap that tripped ("tokens", "turns", or
 	// "steps"), so a cycle notice distinguishes a turn/step cap from tokens.
-	Reason string `json:"reason,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	CacheHit bool   `json:"cache_hit,omitempty"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 // markCycle records that a cap tripped, keeping the first (highest-priority)
@@ -625,7 +627,7 @@ func probeTerminalWithSQLite(ctx context.Context, client *hc.Client, runner SQLi
 				Detail:         "no unambiguous agy conversation id found",
 			}
 		}
-		return ParseAgyTranscript(agyTranscriptPath(convID, getenv), convID, caps)
+		return probeAgyTranscriptCached(agyTranscriptPath(convID, getenv), convID, caps)
 	}
 	res := Probe(ctx, client, term.Address, harness, caps)
 	if agent.NormalizeHarness(harness) == "opencode" {
@@ -649,6 +651,54 @@ func probeTerminalWithSQLite(ctx context.Context, client *hc.Client, runner SQLi
 			res.TurnSource = "hc-turn"
 			res = applyTurnCap(res, term.Turn, term.Turn > 0, caps.Turns)
 		}
+	}
+	return res
+}
+
+func probeAgyTranscriptCached(path, convID string, caps Caps) Result {
+	res := Result{
+		Harness:        "agy",
+		State:          StateUnknown.String(),
+		Source:         "agy-transcript",
+		Threshold:      caps.Tokens,
+		StepsThreshold: caps.Steps,
+	}
+	cached, err := DefaultAgyTranscriptCache.Get(path)
+	if err != nil {
+		if errors.Is(err, ErrAgyTranscriptAbsent) {
+			res.Detail = fmt.Sprintf("open transcript: %v", err)
+		} else {
+			res.Detail = err.Error()
+		}
+		return res
+	}
+	res.Steps = cached.Steps
+	res.HasSteps = cached.HasSteps
+	res.Tokens = cached.Tokens
+	res.HasTokens = cached.HasTokens
+	res.CacheHit = cached.CacheHit
+
+	if cached.HasTokens {
+		res.State = StateOK.String()
+		if convID != "" {
+			res.Detail = fmt.Sprintf("conv=%s tokens=%d steps=%d", convID, res.Tokens, res.Steps)
+		} else {
+			res.Detail = fmt.Sprintf("tokens=%d steps=%d", res.Tokens, res.Steps)
+		}
+	} else if cached.Size == 0 {
+		res.Detail = "empty transcript"
+	} else if convID != "" {
+		res.Detail = fmt.Sprintf("no token metrics found in transcript for conv=%s", convID)
+	} else {
+		res.Detail = "no token metrics found in transcript"
+	}
+
+	// OR-combined caps: tokens first (ADR-0008), then PLANNER_RESPONSE steps.
+	if res.HasTokens && caps.Tokens > 0 && res.Tokens >= caps.Tokens {
+		markCycle(&res, ReasonTokens)
+	}
+	if caps.Steps > 0 && res.Steps >= caps.Steps {
+		markCycle(&res, ReasonSteps)
 	}
 	return res
 }

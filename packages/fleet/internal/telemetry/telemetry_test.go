@@ -803,3 +803,79 @@ func TestProbeTerminalOpenCodeDBWiring(t *testing.T) {
 		}
 	})
 }
+
+func TestProbeTerminal_AgyUsesTranscriptCache(t *testing.T) {
+	// Mutates process-wide DefaultAgyTranscriptCache; do not run in parallel.
+	DefaultAgyTranscriptCache.Clear()
+	t.Cleanup(DefaultAgyTranscriptCache.Clear)
+
+	appData := t.TempDir()
+	convID := "conv-cache-wire"
+	logDir := filepath.Join(appData, "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatalf("mkdir log dir: %v", err)
+	}
+	transcriptPath := filepath.Join(logDir, "transcript.jsonl")
+	content := `{"type":"PLANNER_RESPONSE","input_tokens":120,"cache_read_tokens":30}` + "\n" +
+		`{"type":"PLANNER_RESPONSE","input_tokens":200,"cache_read_tokens":50}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	getenv := func(k string) string {
+		if k == "ANTIGRAVITY_APP_DATA_DIR" {
+			return appData
+		}
+		return ""
+	}
+	term := hc.Terminal{
+		Address: "t-agy-cache",
+		Labels: map[string]string{
+			"fleet.harness":      "agy",
+			"fleet.conversation": convID,
+		},
+	}
+	client := hc.New(stubRunner{})
+
+	first := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 500, Steps: 10}, getenv)
+	if first.State != StateOK.String() || first.Tokens != 250 || !first.HasTokens || first.Steps != 2 || !first.HasSteps {
+		t.Fatalf("first probe got %+v, want ok tokens=250 steps=2", first)
+	}
+	if first.CacheHit {
+		t.Fatalf("first probe got CacheHit=true, want false")
+	}
+	if first.NeedsCycle {
+		t.Fatalf("first probe unexpectedly tripped NeedsCycle: %+v", first)
+	}
+
+	// Second probe on unchanged file must hit cache and still evaluate OR-combined caps.
+	second := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 250, Steps: 10}, getenv)
+	if !second.CacheHit {
+		t.Fatalf("second probe got CacheHit=false, want true")
+	}
+	if second.State != StateOK.String() || second.Tokens != 250 || second.Steps != 2 {
+		t.Fatalf("second probe metrics got %+v, want ok tokens=250 steps=2", second)
+	}
+	if !second.NeedsCycle || second.Reason != ReasonTokens {
+		t.Fatalf("second probe token cap got NeedsCycle=%v Reason=%q, want true/%s", second.NeedsCycle, second.Reason, ReasonTokens)
+	}
+
+	// Third probe trips step cap while still hitting cache.
+	third := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 500, Steps: 2}, getenv)
+	if !third.CacheHit || !third.NeedsCycle || third.Reason != ReasonSteps {
+		t.Fatalf("third probe step cap got %+v, want CacheHit=true NeedsCycle=true Reason=%s", third, ReasonSteps)
+	}
+
+	// Missing transcript translates ErrAgyTranscriptAbsent to StateUnknown.
+	missingTerm := hc.Terminal{
+		Address: "t-agy-missing",
+		Labels: map[string]string{
+			"fleet.harness":      "agy",
+			"fleet.conversation": "conv-does-not-exist",
+		},
+	}
+	missing := ProbeTerminal(context.Background(), client, missingTerm, Caps{Tokens: 500, Steps: 10}, getenv)
+	if missing.State != StateUnknown.String() || missing.HasTokens || missing.HasSteps || missing.NeedsCycle || missing.CacheHit {
+		t.Fatalf("missing transcript got %+v, want unknown/no metrics/no cycle/no cache hit", missing)
+	}
+}
