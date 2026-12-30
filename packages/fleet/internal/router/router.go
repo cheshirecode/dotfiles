@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cheshirecode/fleet/internal/config"
+	"github.com/cheshirecode/fleet/internal/quota"
 )
 
 // Precedence source labels recorded on Result.Source (ADR-0025 §1 & §4).
@@ -120,6 +121,16 @@ type Result struct {
 	FallbackReason string  `json:"fallback_reason,omitempty"`
 	Reason         string  `json:"reason"`
 	LatencyMS      float64 `json:"latency_ms"`
+
+	// ADR-0028 §3 budget fields, populated only when the opt-in heuristic is
+	// active (mode shadow/enforce AND a non-empty snapshot map). They
+	// describe the snapshot of the harness SELECTED by the 6-level stack
+	// (pre-switch), i.e. what drove the decision; with the heuristic off they
+	// stay blank and the JSON is byte-identical to the pre-0028 contract.
+	BudgetProvider   string `json:"budget_provider,omitempty"`
+	BudgetState      string `json:"budget_state,omitempty"`
+	BudgetProbeState string `json:"budget_probe_state,omitempty"`
+	BudgetAction     string `json:"budget_action,omitempty"`
 }
 
 // Env supplies host interactions so routing is fully deterministic and testable.
@@ -132,6 +143,16 @@ type Env struct {
 	ConfigPath string
 	HTTPClient *http.Client
 	Now        func() time.Time
+
+	// BudgetMode opts into the ADR-0028 §3 budget heuristic. Empty falls back
+	// to quota.ParseBudgetMode(Getenv("BUDGET_AWARE_HEURISTIC")); any value
+	// other than shadow/enforce keeps Resolve on the off path.
+	BudgetMode quota.BudgetMode
+	// BudgetSnapshots carries cached provider budget snapshots keyed by
+	// harness name. Callers feed the station's probe cache; Resolve never
+	// probes live (ADR-0028 §3: zero LLM calls, zero live subprocesses).
+	// Nil or empty disables the heuristic entirely.
+	BudgetSnapshots map[string]quota.ProviderBudgetSnapshot
 }
 
 func (e *Env) fillDefaults() {
@@ -580,6 +601,122 @@ func ProbeLocalWithClient(rawURL string, client *http.Client) ProbeResult {
 	}
 }
 
+// budgetEval carries the outcome of the ADR-0028 §3 opt-in budget heuristic
+// for one Resolve decision. Inactive by default (mode off, or an empty
+// snapshot map): known is false and the decision holds, so apply is a no-op
+// and the result stays byte-identical to pre-0028 output.
+type budgetEval struct {
+	snap     quota.ProviderBudgetSnapshot
+	known    bool
+	decision quota.BudgetDecision
+}
+
+// newBudgetEval evaluates the heuristic for a settled harness against the
+// caller-supplied snapshot cache. It is pure: no probes, no subprocesses, no
+// I/O — snapshots are read from env.BudgetSnapshots only. An empty
+// env.BudgetMode parses BUDGET_AWARE_HEURISTIC (unknown values are off, per
+// quota.ParseBudgetMode); a nil or empty snapshot map disables the heuristic
+// entirely. order is the level-6 fallback order, normalized here so snapshot
+// lookups match canonical harness names.
+func newBudgetEval(env Env, harness string, order []string) budgetEval {
+	mode := env.BudgetMode
+	if mode == "" {
+		mode = quota.ParseBudgetMode(env.Getenv("BUDGET_AWARE_HEURISTIC"))
+	}
+	be := budgetEval{decision: quota.BudgetDecision{
+		Mode:        mode,
+		Action:      quota.ActionHold,
+		FromHarness: harness,
+		ToHarness:   harness,
+	}}
+	if mode != quota.BudgetModeShadow && mode != quota.BudgetModeEnforce {
+		return be
+	}
+	if len(env.BudgetSnapshots) == 0 {
+		return be
+	}
+	scanOrder := make([]string, 0, len(order))
+	for _, h := range order {
+		scanOrder = append(scanOrder, NormalizeHarness(h))
+	}
+	be.snap, be.known = env.BudgetSnapshots[harness]
+	be.decision = quota.EvaluateBudgetSwitch(scanOrder, harness, env.BudgetSnapshots, mode)
+	return be
+}
+
+// apply records the snapshot fields on a settled result and acts on the
+// decision, honoring the ADR-0025 precedence stack:
+//
+//   - Levels 1-2 (source flag/label): the explicit choice ALWAYS wins. The
+//     action is recorded on BudgetAction with a non-fatal warning appended to
+//     Reason; harness and model are never touched.
+//   - Levels 3-6, shadow mode: the shadow_switch action is recorded with a
+//     reason hint; the selection is never mutated.
+//   - Levels 3-6, enforce mode with a switch decision: the harness moves to
+//     decision.ToHarness with a model re-resolved for that harness, and the
+//     result is marked as a fallback carrying the heuristic's reason.
+//
+// BudgetProvider/BudgetProbeState/BudgetState always describe the SELECTED
+// (pre-switch) harness snapshot: they record what drove the decision.
+func (b budgetEval) apply(res *Result, req Request, lane, source string) {
+	if b.known {
+		res.BudgetProvider = b.snap.Provider
+		res.BudgetProbeState = b.snap.State
+		res.BudgetState = budgetLevelState(b.snap)
+	}
+	act := b.decision.Action
+	if act != quota.ActionSwitch && act != quota.ActionShadowSwitch {
+		return
+	}
+	switch {
+	case source == SourceFlag || source == SourceLabel:
+		res.BudgetAction = act
+		res.Reason += "; budget warning: " + b.decision.Reason
+	case act == quota.ActionShadowSwitch:
+		res.BudgetAction = act
+		res.Reason += "; budget hint: " + b.decision.Reason
+	default:
+		res.Harness = NormalizeHarness(b.decision.ToHarness)
+		res.Model = budgetSwitchModel(res.Harness, lane, req.Task)
+		res.Fallback = true
+		res.FallbackReason = b.decision.Reason
+		res.BudgetAction = quota.ActionSwitch
+	}
+}
+
+// budgetLevelState maps an ok probe snapshot onto the ok/low/exhausted ladder
+// (ADR-0028 §2 thresholds). A non-ok probe yields "": the fraction of an
+// absent/broken/unknown probe is not a budget level, and a diagnostic must
+// separate absent from ok.
+func budgetLevelState(snap quota.ProviderBudgetSnapshot) string {
+	if snap.State != quota.StateOK {
+		return ""
+	}
+	switch {
+	case snap.RemainingFraction <= quota.FailoverThreshold:
+		return "exhausted"
+	case snap.RemainingFraction <= quota.HandbackThreshold:
+		return "low"
+	default:
+		return "ok"
+	}
+}
+
+// budgetSwitchModel re-resolves the model for a budget-switched harness: an
+// opencode target rides the lane's oc ladder, any other harness takes the
+// lane's default tier so one harness's model string never leaks onto another.
+func budgetSwitchModel(harness, lane, task string) string {
+	if NormalizeHarness(harness) == "opencode" {
+		if m := OpenCodeModelForLane(lane, task); m != "" {
+			return m
+		}
+	}
+	if spec, ok := LookupLane(lane); ok && len(spec.DefaultModels) > 0 {
+		return spec.DefaultModels[0]
+	}
+	return ""
+}
+
 // Resolve executes the strictly mechanical 6-level ADR-0025 precedence stack:
 //  1. Explicit CLI flags (--harness, --model, --lane) -> source="flag"
 //  2. Terminal labels (fleet.harness, fleet.model, fleet.lane) -> source="label"
@@ -633,6 +770,18 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 		cfg, err = config.Load(cfgPath)
 		if err != nil {
 			return Result{}, fmt.Errorf("load config: %w", err)
+		}
+	}
+
+	// Harness fallback order (level 6) doubles as the ADR-0028 §3 heuristic's
+	// scan order: config HARNESS_ORDER, else HERDR_HARNESS_ORDER, else the
+	// canonical default.
+	order := cfg.HarnessOrder()
+	if len(order) == 0 {
+		if envOrder := strings.Fields(env.Getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
+			order = envOrder
+		} else {
+			order = DefaultHarnessOrder
 		}
 	}
 
@@ -696,16 +845,20 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 				}
 			}
 		}
-		return Result{
-			Lane:      lane,
-			Harness:   harness,
-			Model:     model,
-			Source:    source,
-			Backend:   backend,
-			Fallback:  false,
-			Reason:    reason,
-			LatencyMS: env.Now().Sub(start).Seconds() * 1000.0,
-		}, nil
+		res := Result{
+			Lane:     lane,
+			Harness:  harness,
+			Model:    model,
+			Source:   source,
+			Backend:  backend,
+			Fallback: false,
+			Reason:   reason,
+		}
+		// ADR-0028 §3: opt-in budget heuristic (pure, cache-fed; a no-op when
+		// off). Levels 1-2 always win; levels 3-4 may switch in enforce mode.
+		newBudgetEval(env, harness, order).apply(&res, req, lane, source)
+		res.LatencyMS = env.Now().Sub(start).Seconds() * 1000.0
+		return res, nil
 	}
 
 	// Level 5: internal/router (optional loopback local HTTP classifier, else rules).
@@ -746,7 +899,7 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 				model = decision.Model
 			}
 		}
-		return Result{
+		res := Result{
 			Lane:           lane,
 			Harness:        decision.Harness,
 			Model:          model,
@@ -755,27 +908,21 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 			Fallback:       fallback,
 			FallbackReason: fallbackReason,
 			Reason:         decision.Reason,
-			LatencyMS:      env.Now().Sub(start).Seconds() * 1000.0,
-		}, nil
+		}
+		// ADR-0028 §3: level 5 may switch in enforce mode.
+		newBudgetEval(env, decision.Harness, order).apply(&res, req, lane, SourceRouter)
+		res.LatencyMS = env.Now().Sub(start).Seconds() * 1000.0
+		return res, nil
 	}
 
 	// Level 6: HARNESS_ORDER / HERDR_HARNESS_ORDER PATH fallback.
-	order := cfg.HarnessOrder()
-	if len(order) == 0 {
-		if envOrder := strings.Fields(env.Getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
-			order = envOrder
-		} else {
-			order = DefaultHarnessOrder
-		}
-	}
-
 	for _, cand := range order {
 		norm := NormalizeHarness(cand)
 		if _, err := env.LookPath(norm); err == nil {
 			if model == "" {
 				model = defaultFallbackModel(norm, decision.Harness, decision.Model, lane, req.Task)
 			}
-			return Result{
+			res := Result{
 				Lane:           lane,
 				Harness:        norm,
 				Model:          model,
@@ -784,8 +931,11 @@ func Resolve(ctx context.Context, req Request, env Env) (Result, error) {
 				Fallback:       fallback,
 				FallbackReason: fallbackReason,
 				Reason:         fmt.Sprintf("routed harness %s unavailable on PATH; fell back to %s via HARNESS_ORDER", decision.Harness, norm),
-				LatencyMS:      env.Now().Sub(start).Seconds() * 1000.0,
-			}, nil
+			}
+			// ADR-0028 §3: level 6 may switch in enforce mode.
+			newBudgetEval(env, norm, order).apply(&res, req, lane, SourceFallback)
+			res.LatencyMS = env.Now().Sub(start).Seconds() * 1000.0
+			return res, nil
 		}
 	}
 
