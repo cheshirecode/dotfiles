@@ -29,6 +29,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/merge"
+	"github.com/cheshirecode/fleet/internal/quota"
 	"github.com/cheshirecode/fleet/internal/router"
 	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/sweep"
@@ -74,6 +75,12 @@ type Deps struct {
 	Worktree       func(ctx context.Context, cwd, treeRoot, name string) (string, error)
 	WorktreeAttach func(ctx context.Context, path string) (string, error)
 	ExecCmd        func(ctx context.Context, name string, args ...string) (stdout, stderr []byte, exitCode int, err error)
+	// QuotaRunner, when non-nil, is the agy usage runner doctor uses for the
+	// `quota:` row (and is the same surface the station CheckQuota loop
+	// consumes via ServerOptions.QuotaFunc). Nil falls back to the real agy
+	// runner resolved via LookPath so a test that mocks agy off PATH sees
+	// StateAbsent without the host binary leaking in.
+	QuotaRunner quota.Runner
 }
 
 func defaultExecCmd(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
@@ -634,6 +641,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if ghAuthBroken {
 		rc = 1
 	}
+	quotaSummary, quotaBroken := doctorQuota(ctx, deps, deps.Stdout)
+	if quotaBroken {
+		rc = 1
+	}
 
 	if rc == 0 {
 		ver := status.Version
@@ -644,7 +655,7 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, routerSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary)
 	}
 	return rc
 }
@@ -1634,6 +1645,21 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	lineage := opts.lineage
 	if lineage == "" {
 		lineage = name
+	}
+	// B2 lineage-collision guard: a non-orchestrator spawn whose explicit
+	// --lineage collides with a LIVE fleet-orchestrator peer's fleet.lineage
+	// is refused. Without this, a worker born onto the orchestrator's lineage
+	// key silently re-routes every bridge write and budget mail to the
+	// orchestrator's mailbox (incident 2026-12-24). The default lineage
+	// (lineage == name) never collides because child names are unique.
+	if lane != "fleet-orchestrator" && lineage != "" && lineage != name {
+		if collided := lineageCollidesWithLiveOrchestrator(ctx, liveTerms, lineage); collided != "" {
+			_, _ = fmt.Fprintf(deps.Stderr,
+				"fleet: new: refused: lineage %q is the live orchestrator %s's lineage; "+
+					"workers must use their own lineage (default fl<gen>-<role>-<seq>)\n",
+				lineage, collided)
+			return 2
+		}
 	}
 	lifecycleLabel := "independent"
 	if !opts.outlive {
@@ -5301,6 +5327,26 @@ func cmdBridgeWrite(ctx context.Context, args []string, deps Deps) int {
 	if lin == "" {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: bridge write: missing --lineage (and HC_TERMINAL_ID unset)")
 		return 2
+	}
+
+	// B2 orchestrator-bridge guard: refuse a non-self write to a LIVE
+	// fleet-orchestrator's bridge lineage. A worker running
+	// `fleet bridge write --lineage <orch-lineage>` clobbers the orchestrator's
+	// handoff note (incident 2026-12-24); only the orchestrator itself may
+	// write its own note. bin/handback-preflight.sh still detects a clobber
+	// after the fact — this guard prevents it at write time. When no live
+	// orchestrator owns the lineage (e.g. the orchestrator is gone, or the
+	// lineage is the caller's own worker lineage), the default write path
+	// runs unchanged.
+	selfLineage, selfAddr := resolveSelfIdentity(ctx, deps)
+	if ownerAddr := orchestratorBridgeOwner(ctx, deps, lin); ownerAddr != "" {
+		if !selfIsOrchestratorOwner(selfLineage, selfAddr, lin, ownerAddr) {
+			_, _ = fmt.Fprintf(deps.Stderr,
+				"fleet: bridge write: refused: lineage %q is the orchestrator %s's bridge; "+
+					"workers must not clobber it (incident 2026-12-24)\n",
+				lin, ownerAddr)
+			return 2
+		}
 	}
 
 	var body string

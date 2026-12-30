@@ -25,6 +25,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/quota"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 )
 
@@ -62,6 +63,12 @@ const (
 	// parent wake-up notifications for the same terminal remaining in the same
 	// blocked/error state.
 	DefaultWakeDebounceWindow = 2 * time.Minute
+
+	// DefaultQuotaInterval is how often the station probes account-level
+	// Gemini quota and considers a coordinator failover/handback edge. Long
+	// enough to avoid hammering `agy usage`; short enough to fail over soon
+	// after Gemini exhausts and hand back soon after it refills.
+	DefaultQuotaInterval = 60 * time.Second
 
 	// idleCloseAdvisoryKind is the mail kind used for idle-close advisories.
 	idleCloseAdvisoryKind = "system"
@@ -674,6 +681,29 @@ type ServerOptions struct {
 	// wake-up notifications for the same terminal staying in blocked/error.
 	// Non-positive selects DefaultWakeDebounceWindow.
 	WakeDebounceWindow time.Duration
+	// QuotaInterval is how often the station probes account-level Gemini
+	// quota and evaluates a coordinator failover/handback edge. Non-positive
+	// disables the quota loop (the doctor `quota:` row still probes on
+	// demand). DefaultQuotaInterval when set and QuotaFunc is non-nil.
+	QuotaInterval time.Duration
+	// QuotaFunc probes account-level Gemini quota (internal/quota). When set
+	// and QuotaInterval > 0, Serve spawns a third background loop that may
+	// fail the agy coordinator over to the opencode stand-in (Gemini <= 10%
+	// remaining) and hand it back (Gemini > 15% remaining + preflight passes).
+	// Injectable for hermetic tests so the loop never triggers a live
+	// failover from inside a test.
+	QuotaFunc func(ctx context.Context) quota.QuotaSnapshot
+	// QuotaCycleFunc cycles the orchestrator terminal at addr to (harness,
+	// model). Defaults to `fleet cycle <addr> --harness <h> --model <m>
+	// --json`. Injectable for tests so the loop records the call instead of
+	// spawning a real cycle.
+	QuotaCycleFunc func(ctx context.Context, addr, harness, model string) error
+	// HandbackPreflight gates the agy handback: it must exit nil before the
+	// station hands the coordinator back to agy. Defaults to running
+	// bin/handback-preflight.sh, which already guards orchestrator bridge
+	// clobber, board staleness, stand-in outage, and tz drift. Injectable for
+	// tests.
+	HandbackPreflight func(ctx context.Context) error
 }
 
 // ServerConfig configures a station Server.
@@ -720,6 +750,13 @@ type Server struct {
 	// so transient hc get failures preserve known bound/legacy-bound state
 	// instead of silently misclassifying a terminal as independent.
 	lastLifecycles map[string]string
+	// quotaLoop state: the Gemini quota failover/handback loop.
+	quotaInterval    time.Duration
+	quotaFunc        func(ctx context.Context) quota.QuotaSnapshot
+	quotaCycleFunc   func(ctx context.Context, addr, harness, model string) error
+	handbackPreflight func(ctx context.Context) error
+	quotaMu          sync.Mutex
+	quotaFailedOver  bool // latch: we already failed the coordinator to opencode
 	// serverCtx is the lifetime context of Serve(ctx), used for background
 	// cycle goroutines spawned by async HTTP handlers.
 	serverCtx context.Context
@@ -786,6 +823,19 @@ func NewServer(cfg ServerConfig) *Server {
 	if wakeDebounceWindow <= 0 {
 		wakeDebounceWindow = DefaultWakeDebounceWindow
 	}
+	quotaInterval := cfg.Options.QuotaInterval
+	if quotaInterval <= 0 {
+		quotaInterval = DefaultQuotaInterval
+	}
+	quotaFunc := cfg.Options.QuotaFunc
+	quotaCycleFunc := cfg.Options.QuotaCycleFunc
+	if quotaCycleFunc == nil {
+		quotaCycleFunc = defaultQuotaCycleFunc
+	}
+	handbackPreflight := cfg.Options.HandbackPreflight
+	if handbackPreflight == nil {
+		handbackPreflight = defaultHandbackPreflight
+	}
 	s := &Server{
 		hc:                 cfg.HC,
 		stateDir:           stateDir,
@@ -813,6 +863,10 @@ func NewServer(cfg ServerConfig) *Server {
 		wakeDebounceWindow: wakeDebounceWindow,
 		wakeStates:         map[string]wakeTrack{},
 		lastLifecycles:     map[string]string{},
+		quotaInterval:      quotaInterval,
+		quotaFunc:          quotaFunc,
+		quotaCycleFunc:     quotaCycleFunc,
+		handbackPreflight:  handbackPreflight,
 	}
 	s.loadRespawnStatesLocked()
 	s.routes()
@@ -858,6 +912,155 @@ func defaultCloseFunc(ctx context.Context, addr string) error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("station: idle-close %s: %w (%s)", addr, err, strings.TrimSpace(string(out)))
 	}
+	return nil
+}
+
+// QuotaFailoverHarness and QuotaFailoverModel are the stand-in the station
+// fails the agy coordinator over to when Gemini quota exhausts. The model is
+// the existing opencode fallback ladder level-6 rung (router.go); the
+// harness is opencode. The router re-resolves the model for the orchestrator
+// lane on the next spawn.
+const (
+	QuotaFailoverHarness = "opencode"
+	QuotaFailoverModel   = "openrouter/~z-ai/glm-flash-latest#low"
+	// QuotaHandbackHarness is the harness the station hands the coordinator
+	// back to after Gemini refills and the preflight passes. The model is left
+	// empty so routeSpawn re-resolves it to the router default for the
+	// orchestrator lane on agy (Gemini Helium (Medium)).
+	QuotaHandbackHarness = "agy"
+)
+
+// defaultQuotaCycleFunc cycles the orchestrator terminal at addr to
+// (harness, model) via `fleet cycle <addr> --harness <h> --model <m> --json`.
+// An empty model is omitted so routeSpawn re-resolves it for the lane.
+func defaultQuotaCycleFunc(ctx context.Context, addr, harness, model string) error {
+	exe, err := resolveFleetBinary()
+	if err != nil {
+		return fmt.Errorf("station: locate executable for quota cycle: %w", err)
+	}
+	args := []string{"cycle", addr, "--harness", harness}
+	if strings.TrimSpace(model) != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, "--json")
+	cmd := exec.CommandContext(ctx, exe, args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("station: quota cycle %s -> %s/%s: %w (%s)", addr, harness, model, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// defaultHandbackPreflight runs bin/handback-preflight.sh, the existing gate
+// that already guards orchestrator bridge clobber, board staleness, stand-in
+// outage, and tz drift (incidents 1-6 in its header). The quota probe is the
+// trigger; the preflight is the gate — never hand back without it
+// (diagnostic-from-wrong-vantage for handover staleness). HERDR_FLEET_BIN
+// overrides the fleet binary path; otherwise the station resolves it like
+// defaultCycleFunc.
+func defaultHandbackPreflight(ctx context.Context) error {
+	script := strings.TrimSpace(os.Getenv("HERDR_HANDBACK_PREFLIGHT"))
+	if script == "" {
+		// Resolve bin/handback-preflight.sh relative to the fleet executable.
+		exe, err := resolveFleetBinary()
+		if err != nil {
+			return fmt.Errorf("station: locate executable for handback preflight: %w", err)
+		}
+		script = filepath.Join(filepath.Dir(exe), "..", "bin", "handback-preflight.sh")
+	}
+	cmd := exec.CommandContext(ctx, "bash", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("station: handback preflight %s: %w (%s)", script, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// findOrchestratorPeer returns the live fleet-orchestrator peer's address and
+// current fleet.harness label, or ("", "") when no live orchestrator is
+// found. The quota loop uses this to decide failover vs handback: a peer on
+// agy with Gemini <= 10% fails over; a peer on the opencode stand-in with
+// Gemini > 15% + preflight passes hands back. An unverifiable list returns
+// ("", "") so the loop skips this tick (never triggers a live failover on
+// ambiguous state).
+func (s *Server) findOrchestratorPeer(ctx context.Context) (addr, harness string) {
+	if s.hc == nil {
+		return "", ""
+	}
+	terms, err := s.hc.List(ctx, false)
+	if err != nil {
+		return "", ""
+	}
+	for _, t := range terms {
+		if !strings.EqualFold(strings.TrimSpace(t.State), "live") {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(t.Labels["fleet.lane"]), "fleet-orchestrator") {
+			continue
+		}
+		return t.Address, strings.TrimSpace(t.Labels["fleet.harness"])
+	}
+	return "", ""
+}
+
+// CheckQuota probes account-level Gemini quota and applies the
+// failover/handback edges:
+//
+//   - Failover edge: state ok AND GeminiMinFraction <= 0.10 AND not already
+//     failed over -> cycle the orchestrator to opencode on the GLM Flash
+//     stand-in. Set the latch.
+//   - Handback edge: state ok AND GeminiMinFraction > 0.15 (5pt hysteresis)
+//     AND already failed over -> run bin/handback-preflight.sh; if it exits
+//     0, cycle the orchestrator back to agy (model re-resolved to Gemini
+//     Helium (Medium) by the router). Clear the latch.
+//
+// Never triggers when state != ok (absent/broken/unknown): a broken probe
+// never fails over nor hands back (absent: no agy = no Gemini quota to drain;
+// broken/unknown: do not act on unverifiable quota). The 5pt hysteresis
+// bounds flapping to at most one failover+handback per refill cycle.
+func (s *Server) CheckQuota(ctx context.Context) error {
+	if s.quotaFunc == nil {
+		return nil
+	}
+	snap := s.quotaFunc(ctx)
+	if snap.State != quota.StateOK {
+		return nil
+	}
+	addr, currentHarness := s.findOrchestratorPeer(ctx)
+	if addr == "" {
+		return nil
+	}
+	s.quotaMu.Lock()
+	failedOver := s.quotaFailedOver
+	s.quotaMu.Unlock()
+
+	// Failover edge: Gemini exhausted and the orchestrator is still on agy
+	// (or anything other than the opencode stand-in).
+	if !failedOver && snap.GeminiMinFraction <= quota.FailoverThreshold {
+		if err := s.quotaCycleFunc(ctx, addr, QuotaFailoverHarness, QuotaFailoverModel); err != nil {
+			return err
+		}
+		s.quotaMu.Lock()
+		s.quotaFailedOver = true
+		s.quotaMu.Unlock()
+		return nil
+	}
+
+	// Handback edge: already failed over and Gemini refilled past the 5pt
+	// hysteresis gap. The preflight is the gate; the quota probe is the
+	// trigger. Never hand back without the preflight.
+	if failedOver && snap.GeminiMinFraction > quota.HandbackThreshold {
+		if err := s.handbackPreflight(ctx); err != nil {
+			return nil // preflight failed: hold on the stand-in this tick
+		}
+		if err := s.quotaCycleFunc(ctx, addr, QuotaHandbackHarness, ""); err != nil {
+			return err
+		}
+		s.quotaMu.Lock()
+		s.quotaFailedOver = false
+		s.quotaMu.Unlock()
+		return nil
+	}
+
+	_ = currentHarness // reserved; the latch is the source of truth across ticks
 	return nil
 }
 
@@ -1070,6 +1273,26 @@ func (s *Server) Serve(ctx context.Context) error {
 					return
 				case <-ticker.C:
 					_ = s.CheckBudgets(ctx)
+				}
+			}
+		}()
+	}
+
+	// Gemini quota failover/handback loop (Part A). Only spawns when QuotaFunc
+	// is wired so tests that don't care about quota never run the loop and
+	// never trigger a live failover.
+	if s.quotaFunc != nil && s.quotaInterval > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(s.quotaInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					_ = s.CheckQuota(ctx)
 				}
 			}
 		}()
@@ -1756,6 +1979,21 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 	if s.stateDir == "" {
 		return
 	}
+	// B3 budget-mail cooldown: the WarnedAt latch is reset by
+	// resetRespawnOnHealthy whenever telemetry swings back to healthy, so
+	// telemetry oscillation (NeedsCycle T->F->T) re-arms the latch and appends
+	// a NEW "context budget exceeded" mail on every over-budget tick — 42
+	// mails over ~10 minutes observed (incident 2026-12-24). The mailbox is
+	// the durable record of what was actually sent and is NOT reset by
+	// telemetry oscillation, so it is the right vantage: if an unacked
+	// budget-exceeded mail from station already exists within the cooldown
+	// window, skip the append (the latch stays armed) so oscillation cannot
+	// spam duplicate context-budget mails. Fail open for notification: an
+	// unreadable mailbox returns false (Append fires) so a storm guard
+	// failure never silently suppresses a real over-budget notice.
+	if s.hasRecentBudgetMail(key, now, DefaultBudgetMailCooldown) {
+		return
+	}
 	body := fmt.Sprintf(
 		"context budget exceeded (%d/%d tokens); run 'fleet ready-to-cycle' when at a safe boundary or 'fleet busy --ttl 10m --reason \"...\"' to defer respawn",
 		snap.Telemetry.Tokens,
@@ -1766,6 +2004,48 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 		To:   key,
 		Body: body,
 	})
+}
+
+// DefaultBudgetMailCooldown bounds duplicate "context budget exceeded"
+// mails to one per window even under telemetry oscillation. The cooldown
+// (5m) exceeds budgetInterval (15s) so at most one mail fires per 5 minutes.
+const DefaultBudgetMailCooldown = 5 * time.Minute
+
+// hasRecentBudgetMail reports an unacked station mail whose body starts with
+// the budget-exceeded prefix and whose CreatedAt is within cooldown. The
+// mailbox is the durable record of what was actually sent (it is not reset by
+// telemetry oscillation, unlike the in-memory WarnedAt latch), so it is the
+// right vantage for the storm guard. An unreadable mailbox or unparseable
+// timestamp returns false (fail open for notification — the storm guard only
+// suppresses when it can confirm a recent prior mail, never silently).
+func (s *Server) hasRecentBudgetMail(key string, now time.Time, cooldown time.Duration) bool {
+	if strings.TrimSpace(s.stateDir) == "" || strings.TrimSpace(key) == "" {
+		return false
+	}
+	msgs, err := mail.Inbox(s.stateDir, key, true) // unread only
+	if err != nil {
+		return false
+	}
+	cutoff := now.Add(-cooldown)
+	for _, m := range msgs {
+		if m.Acked {
+			continue
+		}
+		if m.From != "station" {
+			continue
+		}
+		if !strings.HasPrefix(m.Body, "context budget exceeded") {
+			continue
+		}
+		ts, perr := time.Parse(time.RFC3339, m.CreatedAt)
+		if perr != nil {
+			continue // unparseable => not a dedup hit
+		}
+		if ts.After(cutoff) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) hasLiveBoundChildren(ctx context.Context, ownerAddr string) bool {
