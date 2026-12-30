@@ -16,6 +16,25 @@ cd "$REPO_ROOT" || exit 1
 
 PASS=0; FAIL=0
 
+# Non-login tool shells skip .shell_common, so user-local toolchains (~/.local/bin,
+# ~/.local/go/bin, nvm node) are absent from PATH unless added here.
+# Guard with command -v node / -d so CI (setup-node) and existing PATHs stay intact.
+if ! command -v node >/dev/null 2>&1; then
+  for _nvm_bin in "$HOME"/.nvm/versions/node/*/bin; do
+    :
+  done
+  [[ -d "${_nvm_bin:-}" ]] && PATH="$_nvm_bin:$PATH"
+  unset _nvm_bin
+fi
+for _user_bin in "$HOME/.local/go/bin" "$HOME/.local/bin"; do
+  case ":$PATH:" in
+    *":$_user_bin:"*) ;;
+    *) [[ -d "$_user_bin" ]] && PATH="$_user_bin:$PATH" ;;
+  esac
+done
+unset _user_bin
+export PATH
+
 # Worklog fixtures pass their own WORKLOG_REPO/WORKLOG_LDAP. A developer shell
 # that pins those vars — BASH_ENV, direnv, or the per-clone .envrc the worklog
 # protocol itself requires — is sourced AFTER the per-command assignment, so it

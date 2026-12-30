@@ -205,6 +205,7 @@ grep -q '^down:' <<<"$out" || note "bridge-smoke down: no down line"
 # --- 11b. bridge-install: unit content and enable calls ----------------------
 export WORKLOG_REPO="$TMP/vault" WORKLOG_BIN="$TMP/wlbin"
 export HOME="$TMP/home"   # pin: the unit must land under $HOME, not the real one
+unset XDG_CONFIG_HOME
 UNIT_DIR="$TMP/home/.config/systemd/user"
 
 # systemd stub records every call; a failure mode can be forced per test.
