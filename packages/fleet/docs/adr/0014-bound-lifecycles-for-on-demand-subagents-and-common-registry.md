@@ -73,9 +73,9 @@ Partition `die_with_parent: true` children into **intentional** (`fleet.lifecycl
 - **Allow `fleet cycle` on bound sub-agents**: incompatible with `hc`'s immutable `Terminal.parent`; cycling would either detach the child into an orphan or kill it under its owner.
 - **Consequence**: callers choose lifecycle explicitly by intent—default independent for durable lineages, `--bound` for on-demand sub-agents—while the common `station` registry tracks both and `legacy-bound` protections stay intact until no unlabeled `die_with_parent: true` terminals remain.
 
-## Planned implementation surface
+## Implementation surface
 
-No code changes are part of this ADR. When approved, implementation will touch:
+Implementation touches:
 
 - `packages/fleet/internal/cli/cli.go`: `parseNewArgs` (`--bound`, `fleet.lifecycle` label), `cmdNew` (fail-closed live-owner validation), `cmdReport` (`term.Parent`-first routing for `bound`), `cmdTree` (`lifecycle` / `die_with_parent` fields and `[bound]` / `[legacy-bound]` markers), `cmdClose` (allow intentional `bound` teardown without `--cascade`, skip closure mail to torn-down bound children, keep exit-`3` guard for `legacy-bound`), `cmdCycle` (refuse cycling a `bound` child, refuse cycling an owner with live `bound` children unless `--keep-old`/`--cascade`), `dieWithParentChildren` (partition `bound` vs `legacy-bound`), and `printUsage`.
 - `packages/fleet/internal/station/station.go`: `Peer` (`Lifecycle`, `DieWithParent`), `ListPeers` (populate fields from `hc` `Terminal`), `FilterScope` / `FilterPeers` (optional `--lifecycle` filter), and the budget monitor / `tryAutoCycle` (skip `bound` children; dedicated pre-check for live `bound` children that skips auto-cycling without incrementing ADR-0010 respawn backoff).
