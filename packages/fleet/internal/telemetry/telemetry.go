@@ -69,6 +69,7 @@ type Result struct {
 	HasTokens      bool   `json:"has_tokens"`
 	Turns          int    `json:"turns,omitempty"`
 	HasTurns       bool   `json:"has_turns"`
+	TurnSource     string `json:"turn_source,omitempty"`
 	TurnsThreshold int    `json:"turns_threshold,omitempty"`
 	Steps          int    `json:"steps,omitempty"`
 	HasSteps       bool   `json:"has_steps"`
@@ -536,11 +537,81 @@ func readFirstLineCreatedAt(path string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func openCodeDBPath(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if explicit := strings.TrimSpace(getenv("OPENCODE_DB_PATH")); explicit != "" {
+		return explicit
+	}
+	base := strings.TrimSpace(getenv("XDG_DATA_HOME"))
+	if base == "" {
+		home := strings.TrimSpace(getenv("HOME"))
+		if home == "" {
+			return ""
+		}
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "opencode", "opencode.db")
+}
+
+// resolveOpenCodeSessionID resolves an opencode session ID using:
+//  1. term.Labels["fleet.session"]
+//  2. -s / --session flags in term.Foreground.Argv
+//  3. Persisted binding ReadAgyConversation(config.StateDir(getenv), term.Address)
+func resolveOpenCodeSessionID(term hc.Terminal, getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if id := strings.TrimSpace(term.Labels["fleet.session"]); id != "" {
+		return id
+	}
+	if term.Foreground != nil {
+		if id := extractSessionIDFromArgv(term.Foreground.Argv); id != "" {
+			return id
+		}
+	}
+	if term.Address != "" {
+		if id := ReadAgyConversation(config.StateDir(getenv), term.Address); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func extractSessionIDFromArgv(argv []string) string {
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		switch arg {
+		case "-s", "--session":
+			if i+1 < len(argv) {
+				if val := strings.TrimSpace(argv[i+1]); val != "" && !strings.HasPrefix(val, "-") {
+					return val
+				}
+			}
+		default:
+			for _, prefix := range []string{"--session=", "-s="} {
+				if strings.HasPrefix(arg, prefix) {
+					if val := strings.TrimSpace(strings.TrimPrefix(arg, prefix)); val != "" {
+						return val
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // ProbeTerminal infers the terminal harness and dispatches to the best probe.
 // For agy, it resolves the conversation ID and parses transcript.jsonl; for
-// opencode, it additionally applies the `hc get` turn cap (caps.Turns) because
-// only the terminal record carries the turn count.
+// opencode, it prefers OpenCodeTurnCount from opencode.db when available (ok),
+// falls back to `hc get` term.Turn when absent or unknown, and surfaces broken
+// probes without masking them.
 func ProbeTerminal(ctx context.Context, client *hc.Client, term hc.Terminal, caps Caps, getenv func(string) string) Result {
+	return probeTerminalWithSQLite(ctx, client, DefaultSQLiteRunner{}, term, caps, getenv)
+}
+
+func probeTerminalWithSQLite(ctx context.Context, client *hc.Client, runner SQLiteRunner, term hc.Terminal, caps Caps, getenv func(string) string) Result {
 	harness := InferHarness(term)
 	if harness == "agy" {
 		convID := ResolveAgyConversationID(term, getenv)
@@ -558,19 +629,38 @@ func ProbeTerminal(ctx context.Context, client *hc.Client, term hc.Terminal, cap
 	}
 	res := Probe(ctx, client, term.Address, harness, caps)
 	if agent.NormalizeHarness(harness) == "opencode" {
-		res = applyTurnCap(res, term.Turn, caps.Turns)
+		turnProbe := OpenCodeTurnCount(ctx, runner, openCodeDBPath(getenv), resolveOpenCodeSessionID(term, getenv))
+		switch turnProbe.State {
+		case TurnStateOK:
+			res.TurnSource = "opencode-db"
+			res = applyTurnCap(res, turnProbe.Turns, true, caps.Turns)
+		case TurnStateBroken:
+			res.State = StateBroken.String()
+			res.Turns = 0
+			res.HasTurns = false
+			res.TurnSource = "opencode-db-broken"
+			res.TurnsThreshold = caps.Turns
+			if res.Detail == "" {
+				res.Detail = turnProbe.Detail
+			} else if turnProbe.Detail != "" {
+				res.Detail = fmt.Sprintf("%s; %s", res.Detail, turnProbe.Detail)
+			}
+		default:
+			res.TurnSource = "hc-turn"
+			res = applyTurnCap(res, term.Turn, term.Turn > 0, caps.Turns)
+		}
 	}
 	return res
 }
 
-// applyTurnCap folds the opencode `hc get` turn ceiling into an existing probe
-// result as a secondary OR-cap: it never clears a token/step cycle, and a
-// zero cap disables the turn check entirely.
-func applyTurnCap(res Result, turns, cap int) Result {
+// applyTurnCap folds the opencode turn ceiling into an existing probe result as
+// a secondary OR-cap: it never clears a token/step cycle, and a zero cap
+// disables the turn check entirely.
+func applyTurnCap(res Result, turns int, hasTurns bool, cap int) Result {
 	res.Turns = turns
-	res.HasTurns = turns > 0
+	res.HasTurns = hasTurns
 	res.TurnsThreshold = cap
-	if cap <= 0 || turns < cap {
+	if cap <= 0 || !hasTurns || turns < cap {
 		return res
 	}
 	markCycle(&res, ReasonTurns)

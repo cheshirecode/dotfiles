@@ -506,6 +506,23 @@ func TestAwaitTreeAndTelemetry(t *testing.T) {
 			t.Fatalf("unexpected telemetry json: %s", out.String())
 		}
 	})
+
+	t.Run("telemetry text output includes reason turns and steps", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t3"] = `{"address":"t3","turn":30,"labels":{"fleet.harness":"opencode"}}`
+		mock.readByID["t3"] = "18.0K (2%) · $0.00\n"
+		deps, out, _ := testDeps(mock, map[string]string{}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"telemetry", "t3"}, deps); rc != 0 {
+			t.Fatalf("telemetry text rc=%d", rc)
+		}
+		got := out.String()
+		for _, want := range []string{"reason=turns", "turns=30", "steps=unknown"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("telemetry text output %q missing %q", got, want)
+			}
+		}
+	})
 }
 
 func TestCycle_RefusalsAndDryRun(t *testing.T) {
