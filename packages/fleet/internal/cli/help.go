@@ -80,12 +80,14 @@ brief, lineage, worktree, gen-cap, max-tabs, ...).`
 
 // usageMailInbox documents the ADR-0029 P0-2 defaults explicitly because they
 // changed: unread-only and bounded by default.
-const usageMailInbox = `usage: fleet mail inbox [--lineage ID] [--unread | --all] [--limit N] [--text] [--json]
+const usageMailInbox = `usage: fleet mail inbox [--lineage ID] [--unread | --all] [--include-scheduled] [--limit N] [--text] [--json]
 
-Read durable mailbox messages. Defaults: unread only, oldest first, limited
-to 20 (mail.DefaultInboxLimit). --all includes acknowledged messages; --limit 0
-removes the bound; a negative or invalid --limit exits 2. In --text mode shown
-messages are marked read; other modes never mutate the mailbox.`
+Read durable mailbox messages. Defaults: unread and due only, oldest first,
+limited to 20 (mail.DefaultInboxLimit). Future scheduled messages (deliver_at >
+now) are hidden unless --include-scheduled or --all is passed. --all includes
+acknowledged and future scheduled messages; --limit 0 removes the bound; a
+negative or invalid --limit exits 2. In --text mode shown messages are marked
+read; other modes never mutate the mailbox.`
 
 // helpHintStatus is the actionable stderr hint for the common `fleet status`
 // typo (ADR-0029 P1-10).
