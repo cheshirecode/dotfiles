@@ -40,6 +40,8 @@ case "\${PROBE_MODE:-ok}" in
   broken)   echo "search.sh: warning: embedding cache is unreadable; run bin/embed.sh --refresh" >&2; exit 0 ;;
   nomodule) echo "ModuleNotFoundError: No module named 'fastembed'" >&2; exit 1 ;;
   weird)    echo "something nobody anticipated" >&2; exit 7 ;;
+  many)     echo "=== big-slug ==="; for i in $(seq 1 60); do echo "  $i: match line $i"; done; exit 0 ;;
+  echoargs) echo "ARGS:$*"; exit 0 ;;
 esac
 `);
 fs.chmodSync(path.join(bin, "search.sh"), 0o755);
@@ -100,6 +102,27 @@ for (const [mode, marker, want, label] of cases) {
 const plain = await search("ok", { pattern: "q" });
 if (!plain.includes("index:")) ok("the default grep path is unchanged and adds no banner");
 else bad(`grep path gained a banner: ${plain.slice(0, 120)}`);
+
+// Absent-index message must not duplicate the raw search.sh line.
+const absentOut = await search("absent", { pattern: "q", semantic: true });
+if (!absentOut.includes("search.sh: .cache/index.embeddings.jsonl missing")) {
+  ok("absent-index output deduplicates raw search.sh missing-index line");
+} else {
+  bad(`absent-index output still duplicated search.sh line: ${absentOut}`);
+}
+
+// Default cap truncates large grep outputs with omitted count.
+const manyOut = await search("many", { pattern: "match" });
+if (manyOut.includes("[truncated: showing 40 of 60 hits (20 omitted).")) {
+  ok("memory_search caps grep output at 40 hits and reports omitted count");
+} else {
+  bad(`memory_search did not truncate as expected: ${manyOut.slice(-200)}`);
+}
+
+// active_only forwards --active to search.sh.
+const activeOut = await search("echoargs", { pattern: "q", active_only: true });
+if (activeOut.includes("--active")) ok("memory_search active_only passes --active");
+else bad(`memory_search active_only did not pass --active: ${activeOut}`);
 
 fs.rmSync(scratch, { recursive: true, force: true });
 console.log(`semantic-states: ${pass} pass, ${fail} fail`);

@@ -118,15 +118,7 @@ let CHILD_ENV = scrubbedBase();
 
 async function resolveVaultEnv() {
   const hasEnvrc = fs.existsSync(path.join(REPO, ".envrc"));
-  let direnv = true;
-  try {
-    await exec("direnv", ["version"], { env: CHILD_ENV });
-  } catch {
-    direnv = false;
-  }
-  if (!direnv) {
-    ENV_MODE = hasEnvrc ? "blocked:no-direnv" : "scrubbed:no-direnv";
-  } else if (!hasEnvrc) {
+  if (!hasEnvrc) {
     ENV_MODE = "scrubbed:no-envrc";
   } else {
     try {
@@ -143,8 +135,12 @@ async function resolveVaultEnv() {
       CHILD_ENV = resolved;
       ENV_MODE = "direnv";
     } catch (err) {
-      ENV_MODE = "blocked:direnv-failed";
-      console.error(`worklog-memory-mcp: direnv could not load ${REPO}/.envrc — run 'direnv allow' in that directory.\n${err.stderr || err.message}`);
+      if (err.code === "ENOENT") {
+        ENV_MODE = "blocked:no-direnv";
+      } else {
+        ENV_MODE = "blocked:direnv-failed";
+        console.error(`worklog-memory-mcp: direnv could not load ${REPO}/.envrc — run 'direnv allow' in that directory.\n${err.stderr || err.message}`);
+      }
     }
   }
   if (ENV_MODE.startsWith("blocked")) {
@@ -174,6 +170,7 @@ async function resolveVaultEnv() {
 // Ask the vault's own resolver, so the path this server writes to and the path
 // its scripts commit always agree.
 async function resolveLdap() {
+  if (CHILD_ENV.WORKLOG_LDAP) return CHILD_ENV.WORKLOG_LDAP;
   const { stdout } = await exec(
     "bash",
     ["-c", 'set -e; cd "$1"; . "$2/_lib.sh"; resolve_ldap', "_", REPO, BIN],
@@ -231,6 +228,51 @@ function taskFile(slug) {
 
 const server = new McpServer({ name: "worklog-memory", version: "0.1.0" });
 
+const DEFAULT_MAX_SEARCH_LINES = 40;
+const DEFAULT_MAX_SEARCH_BYTES = 4096;
+
+function truncateSearchOutput(raw, maxHits) {
+  const maxBytes = maxHits <= DEFAULT_MAX_SEARCH_LINES ? DEFAULT_MAX_SEARCH_BYTES : Infinity;
+  const lines = raw.split("\n");
+  const kept = [];
+  let totalHits = 0;
+  let shownHits = 0;
+  let bytes = 0;
+  let pendingHeader = null;
+  let truncated = false;
+
+  for (const line of lines) {
+    if (line.startsWith("=== ") && line.endsWith(" ===")) {
+      pendingHeader = line;
+      continue;
+    }
+    if (!line.trim()) continue;
+    totalHits++;
+    if (!truncated && shownHits < maxHits) {
+      const addition = (pendingHeader ? pendingHeader + "\n" : "") + line + "\n";
+      const addBytes = Buffer.byteLength(addition, "utf8");
+      if (shownHits > 0 && bytes + addBytes > maxBytes) {
+        truncated = true;
+        continue;
+      }
+      if (pendingHeader) {
+        if (kept.length > 0) kept.push("");
+        kept.push(pendingHeader);
+        pendingHeader = null;
+      }
+      kept.push(line);
+      bytes += addBytes;
+      shownHits++;
+    } else {
+      truncated = true;
+    }
+  }
+
+  if (!truncated) return raw;
+  const omitted = totalHits - shownHits;
+  return `${kept.join("\n")}\n\n[truncated: showing ${shownHits} of ${totalHits} hits (${omitted} omitted). Narrow pattern, pass active_only=true, or raise max_hits.]`;
+}
+
 server.tool(
   "memory_search",
   "Search the worklog vault. Default is a literal/regex grep over task bodies and the frontmatter index, returning slug-grouped hits. Set semantic=true for meaning-based search, which finds paraphrases a grep cannot — 'lock between concurrent agents' reaching a task about task mutexes.",
@@ -238,11 +280,18 @@ server.tool(
     pattern: z.string().min(1),
     semantic: z.boolean().default(false).describe("cosine over the embedding index instead of grep; finds paraphrases"),
     top: z.number().int().min(1).max(50).optional().describe("how many semantic hits to return"),
+    active_only: z.boolean().default(false).describe("restrict to active/ tasks"),
+    max_hits: z.number().int().min(1).max(500).default(DEFAULT_MAX_SEARCH_LINES).describe("max matching lines for grep output"),
   },
-  async ({ pattern, semantic, top }) => {
-    if (!semantic) return text(await run("search.sh", [pattern]));
+  async ({ pattern, semantic, top, active_only, max_hits }) => {
+    const scopeArgs = active_only ? ["--active"] : [];
+    if (!semantic) {
+      const res = await run("search.sh", [pattern, ...scopeArgs]);
+      if (!res.ok) return text(res);
+      return text({ ok: true, out: truncateSearchOutput(res.out, max_hits) });
+    }
 
-    const args = [pattern, "--semantic"];
+    const args = [pattern, "--semantic", ...scopeArgs];
     if (top) args.push(`--top=${top}`);
     const res = await run("search.sh", args);
 
@@ -263,13 +312,18 @@ server.tool(
 
     const note = {
       ok: "",
-      stale: "\n\n[index: STALE — some tasks changed since the last embed. Hits below may miss recent work. Refresh with bin/embed.sh --refresh]",
-      absent: "\n\n[index: ABSENT — no embedding index, or fastembed is not importable here. These are NOT zero results; the search did not run. Build it with bin/embed.sh]",
-      broken: "\n\n[index: BROKEN — the embedding cache exists but could not be read. Rebuild with bin/embed.sh --refresh]",
-      unknown: "\n\n[index: UNKNOWN — the semantic search exited non-zero for a reason this tool could not classify. Treat the result as unanswered, not empty]",
+      stale: "[index: STALE — some tasks changed since the last embed. Hits below may miss recent work. Refresh with bin/embed.sh --refresh]",
+      absent: "[index: ABSENT — no embedding index, or fastembed is not importable here. These are NOT zero results; the search did not run. Build it with bin/embed.sh]",
+      broken: "[index: BROKEN — the embedding cache exists but could not be read. Rebuild with bin/embed.sh --refresh]",
+      unknown: "[index: UNKNOWN — the semantic search exited non-zero for a reason this tool could not classify. Treat the result as unanswered, not empty]",
     }[state];
 
-    return text({ ok: res.ok && state !== "absent" && state !== "broken", out: out + note });
+    const displayOut = state === "absent"
+      ? out.replace(/^search\.sh: \.cache\/index\.embeddings\.jsonl missing — run bin\/embed\.sh first\s*/m, "").trim()
+      : out;
+    const sep = displayOut && note ? "\n\n" : "";
+
+    return text({ ok: res.ok && state !== "absent" && state !== "broken", out: displayOut + sep + note });
   }
 );
 
@@ -282,10 +336,10 @@ server.tool(
 
 server.tool(
   "memory_task_create",
-  `Create a new task file (draft) in the vault and commit it. Body is markdown after the frontmatter. Recommended kinds: ${RECOMMENDED_KINDS.join(", ")} (all ${KINDS.length} schema kinds remain accepted for backward compatibility).`,
+  "Create a new task file (draft) in the vault and commit it. Body is markdown after the frontmatter.",
   {
     slug: z.string().regex(SLUG),
-    kind: z.enum([...KINDS]).default("plan").describe(`Recommended: ${RECOMMENDED_KINDS.join(", ")}. Full schema set accepted for backward compatibility.`),
+    kind: z.enum([...KINDS]).default("plan").describe(`Recommended: ${RECOMMENDED_KINDS.join(", ")} (all ${KINDS.length} schema kinds accepted).`),
     context: z.string().min(1),
     next_action: z.string().min(1),
   },

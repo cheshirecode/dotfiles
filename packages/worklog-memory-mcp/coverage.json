@@ -67,7 +67,8 @@
       "script": "search.sh",
       "flags": [
         "--semantic",
-        "--top="
+        "--top=",
+        "--active"
       ]
     },
     "memory_context": {
