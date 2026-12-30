@@ -955,8 +955,18 @@ func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
 			wantSubstr: `fleet subcommand "unknown" is not on the orchestrator fast/async allowlist`,
 		},
 		{
-			name:       "fleet flag before subcommand denied",
-			command:    "fleet --help",
+			name:    "fleet --help allowed",
+			command: "fleet --help",
+			allow:   true,
+		},
+		{
+			name:    "fleet -h allowed",
+			command: "fleet -h",
+			allow:   true,
+		},
+		{
+			name:       "fleet --help with extra arg denied",
+			command:    "fleet --help ls",
 			allow:      false,
 			wantSubstr: `fleet flags before subcommand ("--help") are not allowed on the orchestrator allowlist`,
 		},
@@ -1288,6 +1298,193 @@ func TestEvaluate_WorkerLanes_UnrestrictedReads(t *testing.T) {
 			d := evalWith(t, in, env, nil)
 			if d.Decision != DecisionAllow {
 				t.Fatalf("worker lane %q read_file: %+v, want allow", lane, d)
+			}
+		})
+	}
+}
+
+// ---- P0-1 + P2-12: allowlist, redirect stripping, git -C, argPath audit ----
+
+func TestEvaluate_OrchestratorP0HooksHardening(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	eval := func(command string) Decision {
+		return evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": command}}, env, nil)
+	}
+
+	t.Run("board and help allowed", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{
+			"fleet board ls",
+			"fleet board next --swimlane station-core",
+			"fleet board ls --json",
+			"fleet help",
+			"fleet help ls",
+			"fleet --help",
+			"fleet -h",
+			"fleet --help 2>&1",
+			"fleet -h 2>/dev/null",
+		} {
+			if d := eval(cmd); d.Decision != DecisionAllow {
+				t.Fatalf("%q: %+v, want allow", cmd, d)
+			}
+		}
+	})
+
+	t.Run("fd redirects stripped before subcommand extraction", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{
+			"fleet 2>/dev/null ls",
+			"fleet 2>/dev/null board ls",
+			"fleet 2>&1 help",
+			"fleet ls 2>&1 1>&2",
+			"git -C /repo status 2>&1",
+			"git 2>/dev/null -C /repo diff --stat",
+		} {
+			if d := eval(cmd); d.Decision != DecisionAllow {
+				t.Fatalf("%q: %+v, want allow", cmd, d)
+			}
+		}
+
+		// Bare fleet with fd redirect is still denied as bare fleet, not subcommand "2>&1".
+		d := eval("fleet 2>&1")
+		if d.Decision != DecisionDeny {
+			t.Fatalf("fleet 2>&1: %+v, want deny", d)
+		}
+		if strings.Contains(d.Reason, `"2>&1"`) {
+			t.Fatalf("fleet 2>&1: reason %q parsed redirect as subcommand", d.Reason)
+		}
+		if !strings.Contains(d.Reason, `fleet subcommand ""`) {
+			t.Fatalf("fleet 2>&1: reason %q missing bare fleet subcommand error", d.Reason)
+		}
+	})
+
+	t.Run("git -C read-only allowed, mutating and B1 path args still denied", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{
+			"git -C /repo status",
+			"git -C /repo log --oneline -5",
+			"git -C /repo diff --stat",
+			"git -C /repo show HEAD",
+			"git -C /repo branch -a",
+			"git -C /repo -C subdir status",
+			"git -C /repo rev-parse HEAD",
+		} {
+			if d := eval(cmd); d.Decision != DecisionAllow {
+				t.Fatalf("%q: %+v, want allow", cmd, d)
+			}
+		}
+		for _, cmd := range []string{
+			"git -C /repo commit -m x",
+			"git -C /repo push origin main",
+			"git -C /repo -C sub add -A",
+			"git -C /repo branch -D feat",
+			"git -C /repo show HEAD:packages/fleet/internal/hooks/hooks.go",
+			"git -C /repo diff HEAD~1 -- packages/",
+			"git -C /repo log -- packages/",
+			"git -C",
+			"git -C /repo",
+			"git -c core.pager=cat status",
+		} {
+			if d := eval(cmd); d.Decision != DecisionDeny {
+				t.Fatalf("%q: %+v, want deny", cmd, d)
+			}
+		}
+	})
+
+	t.Run("negative regressions stay denied", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{
+			"fleet run -- echo hi",
+			"fleet board add --title $(id)",
+			"fleet board ls $(rm -rf /tmp/x)",
+			"fleet 2>/etc/passwd",
+			"fleet ls 2>/etc/passwd",
+			"fleet --version",
+			"fleet --help run",
+			"fleet -v ls",
+		} {
+			if d := eval(cmd); d.Decision != DecisionDeny {
+				t.Fatalf("%q: %+v, want deny", cmd, d)
+			}
+		}
+	})
+}
+
+func TestEvaluate_AgyArgPathShapes(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+
+	cases := []struct {
+		name    string
+		payload string
+		allow   bool
+	}{
+		{
+			name:    "edit_file Path single edit scratch",
+			payload: `{"toolCall":{"name":"edit_file","args":{"Path":"/tmp/a.go","Target":"x","Replacement":"y"}}}`,
+			allow:   true,
+		},
+		{
+			name:    "edit_file Path multi Edits repo denied with path",
+			payload: `{"toolCall":{"name":"edit_file","args":{"Path":"/srv/repo/a.go","Edits":[{"Target":"x","Replacement":"y"}]}}}`,
+			allow:   false,
+		},
+		{
+			name:    "write_file Path Append scratch",
+			payload: `{"toolCall":{"name":"write_file","args":{"Path":"/tmp/log.md","Content":"hi","Append":true}}}`,
+			allow:   true,
+		},
+		{
+			name:    "write_file Path Overwrite repo denied with path",
+			payload: `{"toolCall":{"name":"write_file","args":{"Path":"/srv/repo/a.go","Content":"hi","Overwrite":true}}}`,
+			allow:   false,
+		},
+		{
+			name:    "replace_file_content TargetFile repo denied with path",
+			payload: `{"toolCall":{"name":"replace_file_content","args":{"TargetFile":"/srv/repo/b.go"}}}`,
+			allow:   false,
+		},
+		{
+			name:    "multi_replace_file_content TargetFile scratch allowed",
+			payload: `{"toolCall":{"name":"multi_replace_file_content","args":{"TargetFile":"/tmp/b.go"}}}`,
+			allow:   true,
+		},
+		{
+			name:    "read_file Path scratch allowed",
+			payload: `{"toolCall":{"name":"read_file","args":{"Path":"/tmp/a.md","StartLine":1,"EndLine":20}}}`,
+			allow:   true,
+		},
+		{
+			name:    "read_file Path repo denied with path",
+			payload: `{"toolCall":{"name":"read_file","args":{"Path":"/srv/repo/a.go"}}}`,
+			allow:   false,
+		},
+		{
+			name:    "edit_file file_path repo denied with path",
+			payload: `{"toolCall":{"name":"edit_file","args":{"file_path":"/srv/repo/c.go"}}}`,
+			allow:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in, err := ParseInput("agy", []byte(tc.payload))
+			if err != nil {
+				t.Fatalf("ParseInput() error: %v", err)
+			}
+			d := evalWith(t, in, env, nil)
+			if tc.allow && d.Decision != DecisionAllow {
+				t.Fatalf("%s: %+v, want allow", tc.name, d)
+			}
+			if !tc.allow {
+				if d.Decision != DecisionDeny {
+					t.Fatalf("%s: %+v, want deny", tc.name, d)
+				}
+				if strings.Contains(d.Reason, "could not determine the target path") {
+					t.Fatalf("%s: failed closed instead of extracting path: %s", tc.name, d.Reason)
+				}
 			}
 		})
 	}

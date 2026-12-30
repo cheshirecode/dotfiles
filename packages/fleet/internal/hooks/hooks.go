@@ -407,6 +407,8 @@ var fleetOrchestratorAllowed = map[string]bool{
 	"telemetry": true, "who": true, "discover": true, "gen": true,
 	"mail": true, "report": true, "busy": true, "bridge": true,
 	"ready-to-cycle": true, "doctor": true, "sweep": true, "layout": true,
+	"board":   true, // ADR-0026: internal fleet kanban board
+	"help":    true, // P0-1: CLI usage discovery
 	"route":   true, // B1: ADR-0025 §4 zero-LLM deterministic router probe
 	"station": true, // Owner directive: allow orchestrators to manage/reload station daemon
 }
@@ -507,7 +509,7 @@ func segmentAllowed(seg string) (bool, string) {
 	if reason := checkRedirect(seg); reason != "" {
 		return false, reason
 	}
-	fields := strings.Fields(seg)
+	fields := stripRedirectTokens(strings.Fields(seg))
 	i := 0
 	for i < len(fields) && isEnvAssignment(fields[i]) {
 		i++
@@ -524,6 +526,9 @@ func segmentAllowed(seg string) (bool, string) {
 		}
 		sub := args[0]
 		if strings.HasPrefix(sub, "-") {
+			if (sub == "--help" || sub == "-h") && len(args) == 1 {
+				return true, ""
+			}
 			return false, fmt.Sprintf("fleet flags before subcommand (%q) are not allowed on the orchestrator allowlist", sub)
 		}
 		if reason, denied := fleetOrchestratorDenials[sub]; denied {
@@ -543,14 +548,21 @@ func segmentAllowed(seg string) (bool, string) {
 		}
 		return true, ""
 	case "git":
-		if len(args) == 0 {
+		gargs := args
+		for len(gargs) > 0 && gargs[0] == "-C" {
+			if len(gargs) < 2 {
+				return false, "git -C requires a directory argument"
+			}
+			gargs = gargs[2:]
+		}
+		if len(gargs) == 0 {
 			return false, "git requires a read-only subcommand"
 		}
-		if !gitReadOnly[args[0]] {
-			return false, fmt.Sprintf("git subcommand %q is mutating or not read-only", args[0])
+		if !gitReadOnly[gargs[0]] {
+			return false, fmt.Sprintf("git subcommand %q is mutating or not read-only", gargs[0])
 		}
-		if args[0] == "branch" {
-			if allowed, reason := gitBranchAllowed(args[1:]); !allowed {
+		if gargs[0] == "branch" {
+			if allowed, reason := gitBranchAllowed(gargs[1:]); !allowed {
 				return false, reason
 			}
 		}
@@ -558,15 +570,15 @@ func segmentAllowed(seg string) (bool, string) {
 		// scratch. A bare rev (HEAD, HEAD~1, sha) is not path-like and stays
 		// allowed; only path-shaped args (contains "/", ends in a source
 		// extension, or is "."/"..") are blocked.
-		if args[0] == "show" || args[0] == "diff" || args[0] == "log" {
-			for _, a := range args[1:] {
+		if gargs[0] == "show" || gargs[0] == "diff" || gargs[0] == "log" {
+			for _, a := range gargs[1:] {
 				if strings.HasPrefix(a, "-") {
 					continue
 				}
 				if looksLikePath(a) && !pathAllowed(a) {
 					return false, fmt.Sprintf(
 						"git %s with path arg %q reads repo code; delegate to a worker lane. %s",
-						args[0], a, delegationHint())
+						gargs[0], a, delegationHint())
 				}
 			}
 		}
@@ -701,6 +713,90 @@ func findRootAllowed(args []string) (bool, string) {
 func isEnvAssignment(field string) bool {
 	eq := strings.Index(field, "=")
 	return eq > 0 && !strings.ContainsAny(field[:eq], "/$")
+}
+
+type redirectTokenKind int
+
+const (
+	redirectNone redirectTokenKind = iota
+	redirectStandalone
+	redirectNeedsTarget
+)
+
+// classifyRedirectToken reports whether tok is a shell redirection operator or
+// attached fd-dup/file-redirect token (e.g. 2>&1, 2>/dev/null, >&2, &>/tmp/x,
+// or bare >/2>). Callers must run checkRedirect on the segment first.
+func classifyRedirectToken(tok string) redirectTokenKind {
+	if tok == "" {
+		return redirectNone
+	}
+	i := 0
+	if tok[0] == '&' {
+		i = 1
+		if i >= len(tok) || tok[i] != '>' {
+			return redirectNone
+		}
+	} else {
+		for i < len(tok) && tok[i] >= '0' && tok[i] <= '9' {
+			i++
+		}
+	}
+	if i >= len(tok) {
+		return redirectNone
+	}
+	switch {
+	case strings.HasPrefix(tok[i:], ">>"):
+		if i+2 == len(tok) {
+			return redirectNeedsTarget
+		}
+		return redirectStandalone
+	case strings.HasPrefix(tok[i:], ">&"):
+		rest := tok[i+2:]
+		if rest == "-" {
+			return redirectStandalone
+		}
+		if rest != "" {
+			allDigits := true
+			for j := 0; j < len(rest); j++ {
+				if rest[j] < '0' || rest[j] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return redirectStandalone
+			}
+		}
+		return redirectNone
+	case tok[i] == '>' || tok[i] == '<':
+		if i+1 == len(tok) {
+			return redirectNeedsTarget
+		}
+		return redirectStandalone
+	default:
+		return redirectNone
+	}
+}
+
+// stripRedirectTokens removes validated shell redirection tokens from fields
+// before command/subcommand extraction.
+func stripRedirectTokens(fields []string) []string {
+	out := make([]string, 0, len(fields))
+	skipNext := false
+	for _, f := range fields {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		switch classifyRedirectToken(f) {
+		case redirectNeedsTarget:
+			skipNext = true
+		case redirectStandalone:
+		default:
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // checkRedirect returns a non-empty deny reason when the segment redirects
