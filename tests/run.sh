@@ -578,6 +578,30 @@ ORDER
     fail_with_output "pinned herdr spaces present in the layout doc" "$out"
   fi
 
+  # Handback/respawn handover staleness preflight: a handback firing on stale
+  # handover state is a silent failure (2026-12-24 coordinator takeover cycle:
+  # automations targeted a dead session, the watch prompt drifted from the
+  # board, a worker clobbered the orchestrator bridge note, and mid-stint
+  # spawns were invisible to a pre-stint handback prompt). The guard reads what
+  # fleet/herdr expose and reports absent honestly where the platform does not;
+  # the red paths live in tests/handback/test_handback_preflight.sh. The
+  # static block runs it hermetically against a throwaway empty state so a
+  # machine without the stack is a pass (absent, not broken), and the lint
+  # suite never probes the live station.
+  local hb_state
+  hb_state=$(mktemp -d "${TMPDIR:-/tmp}/handback-static.XXXXXX")
+  if out=$(FLEET_BIN=/nonexistent-handback-preflight-fleet \
+           HERDR_FLEET_STATE="$hb_state" \
+           bin/handback-preflight.sh 2>&1); then
+    case $out in
+      *"absent:"*) ok "handback preflight: no fleet state to verify (absent)" ;;
+      *)           ok "handback preflight: bridge note and board agree" ;;
+    esac
+  else
+    fail_with_output "handback preflight: stale handover state" "$out"
+  fi
+  rm -rf "$hb_state"
+
   # The identity half of the same rule, and the half nothing could see. --tree
   # reads file CONTENT; a --replace-text rewrite scrubs content and leaves the
   # author and committer headers untouched, so the content gate passes while

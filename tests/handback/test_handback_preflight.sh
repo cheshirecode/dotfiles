@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# bin/handback-preflight.sh against fixture fleet/bridge/procedure/automation
+# inputs only. Every guard branch provable red: dead automation target,
+# over-budget bridge, missing section marker (t7k clobber), board/bridge
+# mismatch (named-not-live), surprise live session, procedure referencing a
+# missing address. Absent-state cases are their own passes: a machine without
+# fleet = absent, not broken; a missing bridge note = absent; an unset
+# automations JSON = absent. The live station is never touched — FLEET_LS_JSON
+# and the bridge/procedure/automation paths point at fixtures under TMP, and
+# FLEET_BIN is pinned to a missing path so the guard never invokes a real
+# fleet.
+
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/handback.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+fails=0
+note() { echo "FAIL: $1"; fails=$((fails + 1)); }
+
+GUARD="$REPO/bin/handback-preflight.sh"
+export HERDR_FLEET_STATE="$TMP/state"
+export HANDBACK_BRIDGE_LINEAGE="fl0-orchestrator-1"
+export FLEET_BIN="/nonexistent-handback-preflight-fleet"   # never invoke a real fleet
+BRIDGE="$TMP/state/bridge/$HANDBACK_BRIDGE_LINEAGE.md"
+PROC="$TMP/state/handback-procedure.md"
+AUTOMATIONS="$TMP/automations.json"
+SESSIONS="$TMP/sessions.json"
+mkdir -p "$TMP/state/bridge"
+
+# A live fleet session list (state field selects live vs not-live vs absent).
+# Names follow the fleet lineage shape fl<gen>-<lane>-<n>; addresses are t<NN>.
+write_sessions() {  # write_sessions <json-array-body>
+  printf '%s' "$1" > "$SESSIONS"
+}
+mkbridge() {  # mkbridge <body>  -- writes the bridge note (markers + budget)
+  {
+    printf '# Bridge: %s\n\n' "$HANDBACK_BRIDGE_LINEAGE"
+    printf -- '- updated: 2026-12-24T00:40:00Z\n\n'
+    printf '%s\n' "$1"
+  } > "$BRIDGE"
+}
+mkbridge_full() {  # the canonical five-marker bridge note naming every live session
+  mkbridge '## COMMITS
+- t78: handback guard landed
+
+## OWNER DIRECTIVE
+- hand back to agy at the quota boundary
+
+## HANDBACK
+- expected-live: t78, t80, t81, fl0-orchestrator-1
+
+## PERSONAL-TASKS
+- none open
+
+## WINDOWS
+- win worker idle
+'
+}
+
+run_guard() {  # run_guard -- prints output, returns the guard rc (guard takes no args)
+  FLEET_LS_JSON="$SESSIONS" \
+  HANDBACK_BRIDGE_PATH="$BRIDGE" \
+  HANDBACK_PROCEDURE_FILE="$PROC" \
+  HC_AUTOMATIONS_JSON="$AUTOMATIONS" \
+  bash "$GUARD"
+}
+
+# Three live fleet sessions, one existing-but-not-live (t99), one absent.
+LIVE_SESSIONS='[
+  {"address":"t78","name":"fl0-orchestrator-1","state":"live"},
+  {"address":"t80","name":"fl1-coder-1","state":"live"},
+  {"address":"t81","name":"fl1-coder-2","state":"live"},
+  {"address":"t99","name":"fl1-reviewer-1","state":"closed"}
+]'
+
+# --- 1. green: every check ok -----------------------------------------------
+write_sessions "$LIVE_SESSIONS"
+mkbridge_full
+# Bridge names t78/t80/t81 as expected-live; procedure references t78 (exists);
+# automations target t78 (live). No surprises: every live session is named in
+# the bridge (t78/t80/t81 all appear).
+printf '%s' '[{"name":"watch","target":"t78"},{"name":"handback","target":"fl0-orchestrator-1"}]' > "$AUTOMATIONS"
+printf 'hand back to t78 at the quota boundary\n' > "$PROC"
+if out=$(run_guard); rc=$?; then
+  printf '%s\n' "$out" | grep -q '^ok: bridge note .* within 3072-byte budget' \
+    || note "green: no ok line for bridge budget"
+  printf '%s\n' "$out" | grep -q '^ok: bridge note contains all required section markers' \
+    || note "green: no ok line for required markers"
+  printf '%s\n' "$out" | grep -q '^ok: automation watch target t78 exists and is live' \
+    || note "green: no ok line for live automation target"
+  printf '%s\n' "$out" | grep -q '^ok: board-vs-bridge: every bridge-named session is live' \
+    || note "green: no ok line for board-vs-bridge"
+  printf '%s\n' "$out" | grep -q '^ok: handback procedure reference t78 exists' \
+    || note "green: no ok line for procedure reference"
+  printf '%s\n' "$out" | grep -q '^broken:' && note "green: reported a broken line: $out"
+else
+  note "green: guard exited non-zero: $out"
+fi
+
+# --- 2. dead automation target (hazard 1) ----------------------------------
+# Automation targets t99 (exists but closed) and t404 (no such session).
+mkbridge_full
+printf '%s' '[{"name":"watch","target":"t99"},{"name":"handback","target":"t404"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "dead target: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: automation watch targets t99 which exists but is not live' \
+  || note "dead target: no broken line for not-live target t99"
+printf '%s\n' "$out" | grep -q '^broken: automation handback targets t404 which is not a fleet session' \
+  || note "dead target: no broken line for absent target t404"
+
+# --- 3. over-budget bridge (hazard 3 / budget) -----------------------------
+write_sessions "$LIVE_SESSIONS"
+mkbridge_full
+# Pad the bridge note past 3072 bytes by appending a long section under a
+# marker that already exists, preserving the five required headings.
+{
+  cat "$BRIDGE"
+  printf '\n%s\n' "$(printf 'x%.0s' {1..3100})"
+} > "$BRIDGE.pad"
+mv "$BRIDGE.pad" "$BRIDGE"
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "over-budget: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: bridge note .* over 3072-byte budget' \
+  || note "over-budget: no over-budget broken line"
+
+# --- 4. missing section marker (hazard 3 / t7k clobber) --------------------
+write_sessions "$LIVE_SESSIONS"
+mkbridge 't78 clobbered the note: done in one line.
+'
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "clobbered: guard exited 0"
+# A clobbered note loses all five markers; at least COMMITS must be reported
+# missing (one assertion per mutation: prove the marker check fires).
+printf '%s\n' "$out" | grep -q '^broken: bridge note missing required section marker: COMMITS' \
+  || note "clobbered: no broken line for missing COMMITS marker"
+printf '%s\n' "$out" | grep -q '^broken: bridge note missing required section marker: HANDBACK' \
+  || note "clobbered: no broken line for missing HANDBACK marker"
+
+# --- 5. board/bridge mismatch: named not live (hazard 1/2) -----------------
+mkbridge '## COMMITS
+- t78
+
+## OWNER DIRECTIVE
+- hand back
+
+## HANDBACK
+- expected-live: t78, t404
+
+## PERSONAL-TASKS
+- none
+
+## WINDOWS
+- none
+'
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "named-not-live: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: bridge names t404 as expected-live but it is not in the live board' \
+  || note "named-not-live: no broken line for t404"
+# t80/t81 are live but the bridge does not name them -> surprise (case 6 also
+# covers this, but the mismatch above must not be masked by the surprise check).
+printf '%s\n' "$out" | grep -q '^broken: surprise: live fleet session' \
+  || note "named-not-live: no surprise line for the un-named live sessions"
+
+# --- 6. surprise live session (hazard 4) ----------------------------------
+# Bridge names every live session EXCEPT t81, which is live and unnamed.
+mkbridge '## COMMITS
+- t78
+
+## OWNER DIRECTIVE
+- hand back
+
+## HANDBACK
+- expected-live: t78, t80
+
+## PERSONAL-TASKS
+- none
+
+## WINDOWS
+- none
+'
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "surprise: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: surprise: live fleet session t81 (fl1-coder-2) not named in the bridge note' \
+  || note "surprise: no broken line naming t81"
+
+# --- 7. procedure references a missing address (hazard 1/2) ---------------
+mkbridge_full
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78 and spawn t404\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "procedure-missing: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: handback procedure references t404 which does not exist in fleet' \
+  || note "procedure-missing: no broken line for t404"
+
+# --- 8. absent: no fleet (NOFLEET) — exit 0 with absent lines ---------------
+mkbridge_full
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+rm -f "$SESSIONS"
+out=$(FLEET_LS_JSON="" HANDBACK_BRIDGE_PATH="$BRIDGE" HANDBACK_PROCEDURE_FILE="$PROC" \
+  HC_AUTOMATIONS_JSON="$AUTOMATIONS" bash "$GUARD" 2>&1); rc=$?
+[ "$rc" = 0 ] || note "absent-fleet: guard exited $rc (a machine without fleet is absent, not broken): $out"
+printf '%s\n' "$out" | grep -q '^absent: board-vs-bridge: fleet not installed' \
+  || note "absent-fleet: no absent line for board-vs-bridge"
+# The bridge-note check itself runs without fleet (it reads the file).
+printf '%s\n' "$out" | grep -q '^ok: bridge note .* within 3072-byte budget' \
+  || note "absent-fleet: bridge-note check did not run without fleet"
+
+# --- 9. absent: no bridge note — exit 0 with an absent line ----------------
+write_sessions "$LIVE_SESSIONS"
+rm -f "$BRIDGE"
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" = 0 ] || note "absent-bridge: guard exited $rc: $out"
+printf '%s\n' "$out" | grep -q '^absent: no orchestrator bridge note' \
+  || note "absent-bridge: no absent line for the missing bridge note"
+printf '%s\n' "$out" | grep -q '^absent: board-vs-bridge: no bridge note' \
+  || note "absent-bridge: no absent line for board-vs-bridge without a bridge"
+
+# --- 10. absent: automations JSON unset — exit 0 with an absent line -------
+write_sessions "$LIVE_SESSIONS"
+mkbridge_full
+printf 'hand back to t78\n' > "$PROC"
+out=$(FLEET_LS_JSON="$SESSIONS" HANDBACK_BRIDGE_PATH="$BRIDGE" \
+  HANDBACK_PROCEDURE_FILE="$PROC" HC_AUTOMATIONS_JSON="" bash "$GUARD" 2>&1); rc=$?
+[ "$rc" = 0 ] || note "absent-automations: guard exited $rc: $out"
+printf '%s\n' "$out" | grep -q '^absent: automations not enumerable (HC_AUTOMATIONS_JSON unset)' \
+  || note "absent-automations: no absent line for unset automations JSON"
+
+# --- 11. unreadable automations JSON — broken -----------------------------
+write_sessions "$LIVE_SESSIONS"
+mkbridge_full
+printf 'not valid json {{{' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "bad-automations: guard exited 0"
+printf '%s\n' "$out" | grep -q '^broken: automations JSON unreadable' \
+  || note "bad-automations: no broken line for unreadable automations JSON"
+
+if [ "$fails" -ne 0 ]; then
+  echo "FAIL: $fails assertion(s) failed in handback-preflight fixtures"
+  exit 1
+fi
+echo "ok: handback-preflight guard: green, per-branch red naming, absent/invalid separation, surprise detection"
