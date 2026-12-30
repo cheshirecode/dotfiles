@@ -38,8 +38,33 @@ def main() -> None:
   candidate_paths = {ln.strip() for ln in candidates_file.read_text().splitlines() if ln.strip()}
 
   embed_path = pathlib.Path(".cache/index.embeddings.jsonl")
-  records = [json.loads(ln) for ln in embed_path.read_text().splitlines() if ln.strip()]
-  records = [r for r in records if r["file"] in candidate_paths]
+  try:
+    all_records = [json.loads(ln) for ln in embed_path.read_text().splitlines() if ln.strip()]
+  except Exception:
+    print("search.sh: warning: embedding cache is unreadable; run bin/embed.sh --refresh", file=sys.stderr)
+    sys.exit(1)
+
+  if os.environ.get("CHECK_FRESHNESS") == "1":
+    by_file = {r.get("file", ""): r for r in all_records}
+    missing = 0
+    stale = 0
+    for file_name in candidate_paths:
+      rec = by_file.get(file_name)
+      if rec is None:
+        missing += 1
+        continue
+      try:
+        if pathlib.Path(file_name).stat().st_mtime > float(rec.get("mtime", 0)) + 1e-3:
+          stale += 1
+      except OSError:
+        stale += 1
+    if missing or stale:
+      print(
+        f"search.sh: warning: semantic cache stale ({missing} missing, {stale} older than source); run bin/embed.sh --refresh",
+        file=sys.stderr,
+      )
+
+  records = [r for r in all_records if r["file"] in candidate_paths]
   if not records:
     print("(no embedded tasks match filters)", file=sys.stderr)
     sys.exit(1)

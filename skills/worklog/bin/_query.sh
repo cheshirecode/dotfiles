@@ -15,36 +15,33 @@ _need_rebuild() {
   # set -u. See bin/_lib.sh::resolve_ldap for the same idiom.
   mtime=$(stat -c %Y "$INDEX" 2>/dev/null || stat -f %m "$INDEX" 2>/dev/null || echo 0)
   [[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
-  now=$(date +%s)
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+    printf -v now '%(%s)T' -1
+  else
+    now=$(date +%s)
+  fi
   [ $((now - mtime)) -gt "$MAX_AGE_SECONDS" ] && return 0
-  python3 - "$INDEX" "$mtime" <<'PY'
-import json
-import pathlib
-import sys
 
-index = pathlib.Path(sys.argv[1])
-index_mtime = float(sys.argv[2])
+  # Fast bash check for modified/new task files (sub-second via -nt).
+  local had_nullglob=0
+  shopt -q nullglob && had_nullglob=1
+  shopt -s nullglob
+  local f
+  for f in people/*/active/*.md people/*/archive/*.md; do
+    if [ "$f" -nt "$INDEX" ]; then
+      [ "$had_nullglob" = "0" ] && shopt -u nullglob
+      return 0
+    fi
+  done
+  [ "$had_nullglob" = "0" ] && shopt -u nullglob
 
-for state in ("active", "archive"):
-  for path in pathlib.Path("people").glob(f"*/{state}/*.md"):
-    try:
-      if path.stat().st_mtime > index_mtime + 1e-3:
-        sys.exit(0)
-    except OSError:
-      sys.exit(0)
-
-try:
-  for line in index.read_text().splitlines():
-    if not line.strip():
-      continue
-    file_path = pathlib.Path(json.loads(line).get("file", ""))
-    if not file_path.exists():
-      sys.exit(0)
-except Exception:
-  sys.exit(0)
-
-sys.exit(1)
-PY
+  # Verify index is valid JSONL and every indexed file still exists.
+  local indexed_files
+  indexed_files=$(jq -r '.file' < "$INDEX" 2>/dev/null) || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ ! -e "$f" ] && return 0
+  done <<< "$indexed_files"
+  return 1
 }
 
 ensure_index() {
