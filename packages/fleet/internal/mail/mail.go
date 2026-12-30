@@ -39,6 +39,12 @@ type Message struct {
 	By        string     `json:"by,omitempty"`
 	BodyRef   string     `json:"body_ref,omitempty"`
 	DeliverAt *time.Time `json:"deliver_at,omitempty"`
+
+	// PeerRef optionally records the fleet peer key a notice is about
+	// (ADR-0029 §1.3: station wake notices stamp the lineage key so parents
+	// can correlate wakes with peers). Additive and omitempty; the mail
+	// schema_version is unchanged.
+	PeerRef string `json:"peer_ref,omitempty"`
 }
 
 // IsDue reports whether msg is eligible for delivery at now.
