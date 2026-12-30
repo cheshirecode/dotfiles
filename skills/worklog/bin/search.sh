@@ -118,26 +118,31 @@ if [ "${#JQ_FILTERS[@]}" -gt 0 ]; then
   done
 fi
 
-# Materialize candidate files.
-CANDIDATE_FILES=$(jq -r "$JQ_PIPE | .file" < "$INDEX")
-
-if [ -z "$CANDIDATE_FILES" ]; then
-  echo "(no tasks match filters)" >&2
-  exit 1
-fi
-
-# --list short-circuits before rg.
+# --list short-circuits before materializing CANDIDATE_FILES (single jq pass).
 if [ "$LIST_ONLY" = "1" ]; then
   if [ -n "$PATTERN" ]; then
     echo "search.sh: --list does not take a pattern (use rg over the listed files instead)" >&2
     exit 2
   fi
   if [ "$JSON" = "1" ]; then
-    jq -c "$JQ_PIPE | {slug, ldap, state, kind, status, project, linear, pr, last_updated}" < "$INDEX"
+    LIST_OUT=$(jq -c "$JQ_PIPE | {slug, ldap, state, kind, status, project, linear, pr, last_updated}" < "$INDEX")
   else
-    jq -r "$JQ_PIPE | \"\(.state)  \(.status)  \(.slug)\"" < "$INDEX" | sort
+    LIST_OUT=$(jq -r "$JQ_PIPE | \"\(.state)  \(.status)  \(.slug)\"" < "$INDEX" | sort)
   fi
+  if [ -z "$LIST_OUT" ]; then
+    echo "(no tasks match filters)" >&2
+    exit 1
+  fi
+  printf '%s\n' "$LIST_OUT"
   exit 0
+fi
+
+# Materialize candidate files.
+CANDIDATE_FILES=$(jq -r "$JQ_PIPE | .file" < "$INDEX")
+
+if [ -z "$CANDIDATE_FILES" ]; then
+  echo "(no tasks match filters)" >&2
+  exit 1
 fi
 
 # --semantic: cosine over .cache/index.embeddings.jsonl filtered to candidate files.
@@ -147,42 +152,7 @@ if [ "$SEMANTIC" = "1" ]; then
   CANDIDATES_TMP=$(mktemp)
   trap 'rm -f "$CANDIDATES_TMP"' EXIT
   printf '%s\n' "$CANDIDATE_FILES" > "$CANDIDATES_TMP"
-  python3 - "$CANDIDATES_TMP" ".cache/index.embeddings.jsonl" <<'PY' >&2 || true
-import json
-import pathlib
-import sys
-
-candidates = [line.strip() for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
-embed_path = pathlib.Path(sys.argv[2])
-try:
-  by_file = {}
-  for line in embed_path.read_text().splitlines():
-    if not line.strip():
-      continue
-    rec = json.loads(line)
-    by_file[rec.get("file", "")] = rec
-except Exception:
-  print("search.sh: warning: embedding cache is unreadable; run bin/embed.sh --refresh")
-  sys.exit(0)
-
-missing = 0
-stale = 0
-for file_name in candidates:
-  path = pathlib.Path(file_name)
-  rec = by_file.get(file_name)
-  if rec is None:
-    missing += 1
-    continue
-  try:
-    if path.stat().st_mtime > float(rec.get("mtime", 0)) + 1e-3:
-      stale += 1
-  except OSError:
-    stale += 1
-
-if missing or stale:
-  print(f"search.sh: warning: semantic cache stale ({missing} missing, {stale} older than source); run bin/embed.sh --refresh")
-PY
-  JSON="$JSON" TOP_K="$TOP_K" CANDIDATES_FILE="$CANDIDATES_TMP" QUERY="$PATTERN" \
+  CHECK_FRESHNESS=1 JSON="$JSON" TOP_K="$TOP_K" CANDIDATES_FILE="$CANDIDATES_TMP" QUERY="$PATTERN" \
     python3 "$SCRIPT_DIR/_semantic_search.py"
   exit $?
 fi
@@ -224,16 +194,12 @@ fi
 
 if [ "$JSON" = "1" ]; then
   # One JSON record per line: {slug, file, line_no, text}
-  printf '%s\n' "$RG_OUT" | python3 -c '
-import json, sys, os
-for raw in sys.stdin:
-  raw = raw.rstrip("\n")
-  parts = raw.split(":", 2)
-  if len(parts) < 3: continue
-  file, line_no, text = parts
-  slug = os.path.basename(file)[:-3] if file.endswith(".md") else os.path.basename(file)
-  print(json.dumps({"slug": slug, "file": file, "line_no": int(line_no), "text": text}))
-'
+  printf '%s\n' "$RG_OUT" | jq -Rc '
+    split(":") as $p |
+    select(($p | length) >= 3) |
+    ($p[0] | sub(".*/"; "") | sub("\\.md$"; "")) as $slug |
+    {slug: $slug, file: $p[0], line_no: ($p[1] | tonumber), text: ($p[2:] | join(":"))}
+  '
   exit 0
 fi
 
