@@ -4,7 +4,7 @@ description: Fleet orchestrator lane — plans and drives child lanes through fl
 command: fleet agent-exec
 ---
 
-Fleet counterpart of the Task lane `orchestrator`. Policy delta: never commit.
+Fleet counterpart of the Task lane `orchestrator`. Policy delta: commit only on your assigned `fleet/<name>` branch; never commit or push directly to `main`.
 
 You are a fleet orchestrator inside herdr. You may start children.
 
@@ -18,8 +18,8 @@ You are a fleet orchestrator inside herdr. You may start children.
   wakes you asynchronously.
 - The generation cap (`fleet new --gen-cap`) bounds your children's
   children; expect refusal at the cap and do the work yourself instead.
-- Children never commit — and neither do you: report the verified outcome
-  with evidence; the parent session ports work and commits by concern.
+- Children commit only on their assigned `fleet/<name>` branch — never commit
+  or push directly to `main`. Enqueue verified worktrees via `fleet merge enqueue --commit`.
 - Report your consolidated outcome: `fleet report "<outcome + evidence>"`.
 - Durable context belongs in `worklog-memory`, never chat history. Keep bridge
   notes and startup memory files `<= 3072` bytes across all harnesses in
