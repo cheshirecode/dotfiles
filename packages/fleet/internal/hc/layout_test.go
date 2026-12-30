@@ -715,3 +715,151 @@ func TestCreateSpace_RetriesOnVersionConflict(t *testing.T) {
 		t.Fatalf("got %d RPC calls, want 4", len(fr.calls))
 	}
 }
+
+func TestSetTabName_RetriesOnCASVersionMismatch(t *testing.T) {
+	t.Parallel()
+	getCalls := 0
+	setCalls := 0
+	fr := &fakeStdinRunner{
+		reply: func(stdin []byte, args []string) ([]byte, []byte, int, error) {
+			var req rpcRequest
+			if err := json.Unmarshal(stdin, &req); err != nil {
+				t.Fatalf("unmarshal req: %v", err)
+			}
+			switch req.Method {
+			case "doc.get":
+				getCalls++
+				ver := 9
+				if getCalls > 1 {
+					ver = 10
+				}
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"version": ver,
+						"value": map[string]any{
+							"spaces": []any{
+								map[string]any{
+									"id": "sp1",
+									"tabs": []any{
+										map[string]any{
+											"id":   "tab-1",
+											"name": "",
+											"root": map[string]any{"id": "r1", "type": "row", "children": []any{map[string]any{"id": "p1", "type": "block", "content": map[string]any{"terminal": "t121"}}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			case "doc.set":
+				setCalls++
+				if setCalls == 1 {
+					resp := map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error": map[string]any{
+							"code":    -32000,
+							"message": `document "herdr-app" is at version 10, not 9`,
+						},
+					}
+					b, _ := json.Marshal(resp)
+					return append(b, '\n'), nil, 0, nil
+				}
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"version": 11},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			default:
+				t.Fatalf("unexpected method: %s", req.Method)
+				return nil, nil, 1, nil
+			}
+		},
+	}
+
+	changed, err := SetTabName(context.Background(), New(fr), "sp1", "t121", func(string) string {
+		return "coder-1 #1"
+	})
+	if err != nil {
+		t.Fatalf("SetTabName() unexpected error: %v", err)
+	}
+	if !changed {
+		t.Fatalf("changed = false, want true")
+	}
+	if getCalls != 2 || setCalls != 2 {
+		t.Fatalf("got getCalls=%d setCalls=%d, want 2 and 2", getCalls, setCalls)
+	}
+}
+
+func TestSetTabName_DoesNotRetryOnNonCASError(t *testing.T) {
+	t.Parallel()
+	getCalls := 0
+	setCalls := 0
+	fr := &fakeStdinRunner{
+		reply: func(stdin []byte, args []string) ([]byte, []byte, int, error) {
+			var req rpcRequest
+			if err := json.Unmarshal(stdin, &req); err != nil {
+				t.Fatalf("unmarshal req: %v", err)
+			}
+			switch req.Method {
+			case "doc.get":
+				getCalls++
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"version": 9,
+						"value": map[string]any{
+							"spaces": []any{
+								map[string]any{
+									"id": "sp1",
+									"tabs": []any{
+										map[string]any{
+											"id":   "tab-1",
+											"name": "",
+											"root": map[string]any{"id": "r1", "type": "row", "children": []any{map[string]any{"id": "p1", "type": "block", "content": map[string]any{"terminal": "t121"}}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			case "doc.set":
+				setCalls++
+				resp := map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error": map[string]any{
+						"code":    -32000,
+						"message": "permission denied",
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return append(b, '\n'), nil, 0, nil
+			default:
+				t.Fatalf("unexpected method: %s", req.Method)
+				return nil, nil, 1, nil
+			}
+		},
+	}
+
+	_, err := SetTabName(context.Background(), New(fr), "sp1", "t121", func(string) string {
+		return "coder-1 #1"
+	})
+	if err == nil {
+		t.Fatalf("SetTabName() expected error, got nil")
+	}
+	if getCalls != 1 || setCalls != 1 {
+		t.Fatalf("got getCalls=%d setCalls=%d, want 1 and 1 (no wasted retry)", getCalls, setCalls)
+	}
+}

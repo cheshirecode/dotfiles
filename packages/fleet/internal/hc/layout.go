@@ -336,7 +336,7 @@ func applyTabName(tab map[string]any, nameFn func(existing string) string) bool 
 }
 
 // PinOrchestratorLeft pins newAddr to the left-most tab (tabs[0]) in spaceID
-// inside the herdr-app document, retrying up to 3 times on version conflict.
+// inside the herdr-app document, retrying up to 4 times on version conflict.
 func PinOrchestratorLeft(ctx context.Context, client *Client, spaceID, newAddr, oldAddr string) (bool, error) {
 	return PinOrchestratorLeftWithName(ctx, client, spaceID, newAddr, oldAddr, nil)
 }
@@ -364,7 +364,7 @@ func ReplaceTabInPlaceWithName(ctx context.Context, client *Client, spaceID, new
 }
 
 // SetTabName updates addr's tab name in place (without reordering) in spaceID,
-// retrying up to 3 times on version conflict.
+// retrying up to 4 times on version conflict.
 func SetTabName(ctx context.Context, client *Client, spaceID, addr string, nameFn func(existing string) string) (bool, error) {
 	return updateDocWithRetry(ctx, client, func(val []byte) ([]byte, bool, error) {
 		return SetTabNameDoc(val, spaceID, addr, nameFn)
@@ -546,7 +546,7 @@ func CreateSpace(ctx context.Context, client *Client, spaceID, name string) (str
 }
 
 func updateDocWithRetry(ctx context.Context, client *Client, transform func([]byte) ([]byte, bool, error)) (bool, error) {
-	const maxAttempts = 3
+	const maxAttempts = 4
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		val, ver, err := client.DocGet(ctx, herdrAppDocName)
 		if err != nil {
@@ -580,7 +580,8 @@ func isVersionConflict(err error) bool {
 		strings.Contains(msg, "mismatch") ||
 		strings.Contains(msg, "stale") ||
 		strings.Contains(msg, "precondition") ||
-		(strings.Contains(msg, "version") && strings.Contains(msg, "expected"))
+		(strings.Contains(msg, "version") && strings.Contains(msg, "expected")) ||
+		(strings.Contains(msg, "is at version") && strings.Contains(msg, ", not "))
 }
 
 // PinTabLeft moves, swaps in-place, or prepends a tab holding newAddr to tabs[0]
