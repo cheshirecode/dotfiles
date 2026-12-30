@@ -178,6 +178,11 @@ test_static() {
   else
     fail_with_output "doc-budget: ADR headers, statuses, README budgets, doc links" "$out"
   fi
+  if out=$(python3 bin/doc-structure-guard.py 2>&1); then
+    ok "doc-structure-guard: relative links, fleet README sync, Ecosystem sync"
+  else
+    fail_with_output "doc-structure-guard: relative links, fleet README sync, Ecosystem sync" "$out"
+  fi
   if python3 - <<'PY'
 import json
 import os
