@@ -24,6 +24,11 @@
     "project", "proposal", "review", "runbook", "spike", "tooling"
   ],
   "kinds_note": "Additive per AGENTS.md (Liskov): legacy values stay valid and shipped files are not force-rewritten. Prefer bug -> debug/bugfix, perf -> impl/infra, tooling -> infra for new tasks.",
+  "recommended_kinds": [
+    "impl", "review", "plan", "ops", "proposal",
+    "project", "cleanup", "tooling", "bugfix", "design"
+  ],
+  "recommended_kinds_note": "Core authoring vocabulary covering 93.5% of live _worklog tasks (115/123). Surfaced by memory_task_create while full 'kinds' remains accepted for backward-compatible lint and creation.",
 
   "statuses": {
     "valid": [
@@ -39,5 +44,10 @@
   },
   "statuses_note": "'ready' sits between draft and in-progress: scope is settled and the task is claimable, where draft means scope is still shifting. Added 2026-09-16 after 21 committed task files already used it and lint errored on all 21 — the practice was ahead of the list, not wrong.",
 
-  "required_frontmatter": ["slug", "kind", "status", "last_updated", "next_action"]
+  "required_frontmatter": ["slug", "kind", "status", "last_updated", "next_action"],
+  "deprecated_frontmatter": {
+    "worklog_id": "Deprecated on write (read-compatible). Duplicates slug on modern tasks.",
+    "timestamp": "Deprecated on write (read-compatible). Duplicates created/last_updated.",
+    "type": "Deprecated on write (read-compatible). Duplicates kind."
+  }
 }
