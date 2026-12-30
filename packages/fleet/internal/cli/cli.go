@@ -4981,7 +4981,10 @@ func truncateUTF8(s string, maxBytes int) string {
 
 func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 	dryRun := false
-	worklogDir := strings.TrimSpace(deps.Getenv("WORKLOG_DIR"))
+	worklogDir := strings.TrimSpace(deps.Getenv("WORKLOG_REPO"))
+	if worklogDir == "" {
+		worklogDir = strings.TrimSpace(deps.Getenv("WORKLOG_DIR"))
+	}
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
