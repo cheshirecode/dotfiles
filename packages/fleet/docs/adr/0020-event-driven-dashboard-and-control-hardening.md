@@ -1,6 +1,6 @@
 # 0020: Event-driven dashboard and control hardening
 
-Status: Proposed.
+Status: Accepted (Phase 1 MVP shipped `ce8f33e`; Phase 2 deferred).
 
 ## Context
 
@@ -8,13 +8,13 @@ A person supervising a fleet needs a live view that never polls, and the server 
 
 ## Decision
 
-1. **Event-driven snapshots.** `fleet serve` listens on loopback only and updates from events, never a timer: host event lines, long-poll answers for open remote sessions, and finished page actions each mark the list dirty; after the burst settles (150 ms quiet, at most 1 s) the server lists once and pushes an SSE snapshot only when it differs from the last. *(Planned; the station daemon's eventing exists per [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md).)*
-2. **Token through a refresh page.** The server makes a random token and prints its URL once. `GET /?t=TOKEN` answers 200 with a tiny meta-refresh page that sets an `HttpOnly`, `SameSite=Strict` cookie named for the port - no `Location` header, so the cookie survives the same-origin refresh and leaves the address bar and logs. Every route requires the token, by cookie or `Authorization: Bearer` for command-line clients, compared in full. *(Planned.)*
-3. **Host check first.** Every request must name this server as its Host (`127.0.0.1:<port>` or `localhost:<port>`), checked before the token, blocking DNS rebinding. HTTP input is bounded: 8 KiB head, 16 KiB body, malformed lengths and any `Transfer-Encoding` rejected, and a content security policy ships with the page. *(Planned.)*
-4. **Allowlisted actions.** `POST /api/act` accepts only known verbs (`send`, `stop`, `close`, `read`, ...), each target validated as a row id of the last snapshot - never a free-form address - and each run as this same binary with an argv list, never a shell. Destructive closes need explicit confirmation; a refused close repeats its reason. *(Planned.)*
-5. **Read-only diagnostics.** `GET /api/settings` runs only a fixed read-only command list, each killed after 20 s, with the answer cached 60 s (5 s with `?fresh=1`); no login, fix, or update runs from the page - the drawer names the command instead. A test pins the read-only list so a state-changing command cannot slip in. *(Planned.)*
-6. **Keeper and board on the page.** The snapshot carries the keeper's marks per session (stop reason, hold, last compaction) and serves the work board read-only, so a stopped lineage reads as stopped, not as a nearly-full meter. *(Planned.)*
-7. **Wait notifications.** A cached `/waits` route (cached events only; no new upstream request) reports open asks to the person, blocked tabs, and explicit close refusals; the desktop shell checks it and raises a native notification whose click opens the inbox item. Done reports and turns that end without questions stay quiet. *(Planned.)*
+1. **Event-driven snapshots.** `fleet serve` listens on loopback only and updates from events, never a timer: host event lines, long-poll answers for open remote sessions, and finished page actions each mark the list dirty; after the burst settles (150 ms quiet, at most 1 s) the server lists once and pushes an SSE snapshot only when it differs from the last. *(Phase 1 implemented in `ce8f33e`: `HCEventsWatcher` streams `hc events --json` with capped backoff, unlike the station daemon which polls every 2 s.)*
+2. **Token through a refresh page.** The server makes a random token and prints its URL once. `GET /?t=TOKEN` answers 200 with a tiny meta-refresh page that sets an `HttpOnly`, `SameSite=Strict` cookie named for the port - no `Location` header, so the cookie survives the same-origin refresh and leaves the address bar and logs. Every route requires the token, by cookie or `Authorization: Bearer` for command-line clients, compared in full. *(Phase 1 implemented in `ce8f33e`.)*
+3. **Host check first.** Every request must name this server as its Host (`127.0.0.1:<port>` or `localhost:<port>`), checked before the token, blocking DNS rebinding. HTTP input is bounded: 8 KiB head, 16 KiB body, malformed lengths and any `Transfer-Encoding` rejected, and a content security policy ships with the page. *(Phase 1 implemented in `ce8f33e`.)*
+4. **Allowlisted actions.** `POST /api/act` accepts only known verbs (`send`, `stop`, `close`, `read`, ...), each target validated as a row id of the last snapshot - never a free-form address - and each run as this same binary with an argv list, never a shell. Destructive closes need explicit confirmation; a refused close repeats its reason. *(Phase 2 — deferred; Phase 1 is read-only.)*
+5. **Read-only diagnostics.** `GET /api/settings` runs only a fixed read-only command list, each killed after 20 s, with the answer cached 60 s (5 s with `?fresh=1`); no login, fix, or update runs from the page - the drawer names the command instead. A test pins the read-only list so a state-changing command cannot slip in. *(Phase 2 — deferred.)*
+6. **Keeper and board on the page.** The snapshot carries the keeper's marks per session (stop reason, hold, last compaction) and serves the work board read-only, so a stopped lineage reads as stopped, not as a nearly-full meter. *(Phase 1 implemented in `ce8f33e` via `board.ReadSnapshotOnly`.)*
+7. **Wait notifications.** A cached `/waits` route (cached events only; no new upstream request) reports open asks to the person, blocked tabs, and explicit close refusals; the desktop shell checks it and raises a native notification whose click opens the inbox item. Done reports and turns that end without questions stay quiet. *(Phase 2 — deferred.)*
 
 ## Alternatives and consequences
 

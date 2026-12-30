@@ -23,7 +23,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) | Mail triage, long bodies, secret guards, and hook deadlines | Proposed |
 | [0018](0018-governor-scopes-start-queue-and-supervision.md) | Governor scopes, start queue, and supervision | Proposed |
 | [0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) | Bounded storage, lifecycle log, deslop, and sweep | Proposed |
-| [0020](0020-event-driven-dashboard-and-control-hardening.md) | Event-driven dashboard and control hardening | Proposed |
+| [0020](0020-event-driven-dashboard-and-control-hardening.md) | Event-driven dashboard and control hardening (Phase 1 MVP) | Accepted |
 | [0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) | Tab naming, non-LLM command tabs, and deterministic telemetry | Accepted |
 | [0022](0022-two-phase-lineage-messaging-and-space-isolation.md) | Two-phase lineage messaging and per-space coordinator isolation | Accepted |
 | [0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md) | Harness startup overhead, token budgets, and script-first loops | Accepted |

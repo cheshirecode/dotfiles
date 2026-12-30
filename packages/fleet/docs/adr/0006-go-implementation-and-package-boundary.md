@@ -20,7 +20,7 @@ Three language options were weighed against the local WSL2 environment (Rust `1.
 1. Implement `fleet` in **Go** (module `github.com/cheshirecode/fleet`, `go 1.24`, zero external dependencies in Phase 1).
 2. Name the primary and sole CLI command **`fleet`**. Replace the bash `bin/herdr-fleet` and `bin/herdr-agent` scripts cleanly (templates invoke `command: fleet agent-exec`).
 3. House the entire project under `packages/fleet/` with canonical templates in `packages/fleet/templates/`, ADRs in `packages/fleet/docs/adr/`, and Go code in `cmd/fleet/` + `internal/*`. Avoid any references to `dotfiles`-specific files inside Go code (other than the optional `opencode` `.envrc` discovery fallback described in ADR-0005).
-4. Build and install via `bin/install-herdr.sh` (`go build -o "$BIN_DIR/fleet" ./cmd/fleet`), keeping `bin/install-herdr.sh` responsible for linking `oc-opencode`, `paper-mcp`, `worklog-mcp`, and `gdrive-mcp` as well.
+4. Build and install `fleet` atomically via `packages/fleet/scripts/install.sh` (temp sibling + `chmod 0755` + `rename(2)`, per [ADR-0027](0027-seamless-cross-platform-fleet-updates.md) §1). `bin/install-herdr.sh` continues to link `oc-opencode`, `paper-mcp`, `worklog-mcp`, and `gdrive-mcp`; its in-place `go build -o "$BIN_DIR/fleet"` path is a remaining consolidation gap noted in ADR-0027.
 5. Wire `packages/fleet` into `tests/run.sh packages` (`go test -race ./...` and `go vet ./...`, skipped cleanly if `go` is absent).
 
 ## Alternatives and consequences

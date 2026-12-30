@@ -19,28 +19,28 @@ Deliver `fleet` in four explicit phases, each gated by unit/contract tests and l
 - Structured `--brief` parser recognizing `Goal`, `Done when`, `Report to`, and `Limits` headings while preserving full brief text
 - Stateless storage (`hc` labels only); zero external Go dependencies
 
-### Phase 2 - Coordination *(partially implemented)*
-- Durable state under `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/` *(deferred until contention audit)*
+### Phase 2 - Coordination *(implemented)*
+- Durable state under `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/` *(implemented)*
 - `fleet tree` + atomic `fleet.lineage` label: parent/child hierarchy across sessions *(implemented)*
 - `fleet await`: thin wrapper over `hc wait` and `gh pr checks --watch` / `gh run watch` - see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md) *(implemented)*
 - `fleet telemetry <name> [--json]`: pluggable per-harness probe *(implemented)*
 - `--worklog-context <file>`: deterministic brief hydration from `worklog-context/v1` JSON *(implemented)*
-- `fleet mail send|inbox|ack`, station daemon, ready/busy leases, and bridge notes: designed in [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), and [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) *(implemented)*
-- Scoped `fleet who` / `fleet discover` hierarchy filtering *(planned)*
-- `fleet task add|ls|claim|done`: deferred (Worklog owns durable tasks)
+- `fleet mail send|inbox|ack`, station daemon, ready/busy leases, and bridge notes: [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) *(implemented)*
+- Scoped `fleet who` / `fleet discover` hierarchy filtering *(implemented)*
+- `fleet board`: internal fleet kanban board ([ADR-0026](0026-internal-fleet-kanban-board.md)); Worklog retains durable tasks *(implemented)*
 
-### Phase 3 - Resilience & Controls *(planned; designs recorded)*
-- Guarded delivery, turn-gated waits, and the session contract: [ADR-0015](0015-guarded-delivery-turn-gated-wait-and-session-contract.md)
-- Hardened respawn (cutover, process guard, storm limit): [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) around `RESPAWN_TOKENS=150000` to skip LLM compaction - see [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md)
-- Mail triage, long-body bodies store, secret guards, and hook deadlines: [ADR-0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md)
-- Governor scopes, FIFO start queue, and supervision: [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md)
-- `fleet merge` batch landing: [ADR-0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) *(designed)*
-- Bounded storage, lifecycle log, deslop, and sweep: [ADR-0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md)
+### Phase 3 - Resilience & Controls *(partially implemented)*
+- `fleet merge` batch landing + Option B `enqueue --commit` + escalation mail: [ADR-0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) *(implemented; `tip_sha`/`merging` status unimplemented)*
+- Guarded delivery, turn-gated waits, and session contract: [ADR-0015](0015-guarded-delivery-turn-gated-wait-and-session-contract.md) *(Proposed)*
+- Hardened respawn (cutover, process guard, storm limit): [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) *(Proposed)*
+- Mail triage, bodies store, secret guards, and hook deadlines: [ADR-0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) *(Proposed)*
+- Governor scopes, FIFO start queue, and supervision: [ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) *(Proposed)*
+- Bounded storage, lifecycle log, deslop, and sweep: [ADR-0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) *(Proposed)*
 
-### Phase 4 - Dashboard, Distribution & Extraction *(planned; designs recorded)*
-- Event-driven dashboard and control hardening: [ADR-0020](0020-event-driven-dashboard-and-control-hardening.md) (`fleet serve`, stdlib `net/http` + SSE)
-- `fleet update [--check]`: release-channel updates
-- Optional extraction of `packages/fleet/` to standalone `cheshirecode/fleet` via `git subtree split`
+### Phase 4 - Dashboard, Distribution & Extraction *(in progress)*
+- Read-only `fleet serve` Phase 1 MVP dashboard (`ce8f33e`, stdlib `net/http` + SSE + `board.ReadSnapshotOnly`): [ADR-0020](0020-event-driven-dashboard-and-control-hardening.md) *(Phase 1 Accepted; Phase 2 deferred)*
+- Seamless updates & reload: [ADR-0027](0027-seamless-cross-platform-fleet-updates.md) *(Proposed; `BuildID` + `schema_version: 1` shipped `b9ab6d9`)*
+- Optional extraction of `packages/fleet/` to standalone `cheshirecode/fleet` via `git subtree split` *(planned)*
 
 ## Source-ADR disposition table
 
@@ -86,7 +86,7 @@ Each applicable upstream design record (the numbered sources behind ADRs 0015-00
 | 0036 session-contract-brief-and-report | 0015 | Mapped: brief headings and report contract. |
 | 0037 supervision-of-children | 0018 | Mapped: state edges to the parent. |
 | 0038 governor-limits | 0018 | Mapped: person-owned limits. |
-| 0039 work-board | Deferred | Worklog owns durable tasks in fleet. |
+| 0039 work-board | 0026 | Mapped: internal fleet kanban board (`fleet board`). |
 | 0040 relation-graph-in-dashboard | 0020 | Deferred: board/graph view after the core dashboard. |
 | 0041 doc-token-budget | 0019 | Mapped: doc budget checker. |
 | 0042 sub-agent-or-managed-session | 0014 | Mapped: bound lifecycles for sub-agents. |
@@ -107,11 +107,11 @@ Each applicable upstream design record (the numbered sources behind ADRs 0015-00
 | 0057 server-platform-test-client-container | Historical | Test-harness detail of the source project. |
 | 0058 respawn-cost | 0016 | Mapped: lean handoff and per-lineage threshold. |
 | 0059 coordinator-checks-in-controller | 0018 | Mapped: close checks in the supervisor. |
-| 0060 task-prerequisites | Deferred | Board features stay with Worklog. |
-| 0061 mail-task-link | Deferred | Task mail waits for a fleet board. |
+| 0060 task-prerequisites | 0026 | Mapped: card `depends_on` / `blockers` in `fleet board`. |
+| 0061 mail-task-link | 0026 | Mapped: `worklog_slug` / board linkage (ref_id pending). |
 | 0062 one-search | Deferred | `fleet docs find` is planned, not designed. |
 | 0063 no-tab-ends-while-a-tool-runs | 0016 | Mapped: process-tree work guard. |
-| 0064 model-routing-measured | 0008 | Mapped: deterministic routing first. |
+| 0064 model-routing-measured | 0025 | Mapped: deterministic harness/model routing (`fleet route`). |
 | 0065 start-queue | 0018 | Mapped: FIFO start queue. |
 | 0066 streams | 0018 | Mapped: parked streams and wake. |
 | 0067 mail-body-reference | 0017 | Mapped: bodies store and pointer parser. |
@@ -133,7 +133,7 @@ Each applicable upstream design record (the numbered sources behind ADRs 0015-00
 | 0088 one-doc-trim-run | 0019 | Mapped: `--trim` worklist plus judgment. |
 | 0089 capacity-notice | 0018 | Mapped: capacity notice step. |
 | 0090 steer-notice | 0017 | Mapped: person-steer notice to the parent. |
-| 0091 strong-tier-default | Rejected | Model tier defaults belong to per-user config, not an ADR rule. |
+| 0091 strong-tier-default | 0025 | Mapped: lane tier defaults in deterministic routing. |
 | 0092 keeper-storm-guard | 0016 | Mapped: 4/hour storm guard and stops. |
 | 0093 state-layout-and-lookup | 0019 | Mapped: single state layout and stable keys. |
 | 0094 keeper-trace-and-missed-replacements | 0016 | Mapped: hold trace and doctor rows. |

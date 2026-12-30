@@ -15,11 +15,16 @@ During active iteration, `fleet` ships 10–30 updates per day across 10–30 lo
 
 ## Decision
 
-Establish six mechanical rules so `fleet` can be rebuilt and rolled out 10–30 times per day on Linux, WSL2, and macOS with zero disruption to active turns. *(Planned.)*
+Establish six mechanical rules so `fleet` can be rebuilt and rolled out 10–30 times per day on Linux, WSL2, and macOS with zero disruption to active turns. *(Partially shipped: §1 via `packages/fleet/scripts/install.sh` in `07cdbf1`; §3 `BuildID` drift and §5 `schema_version: 1` contract in `b9ab6d9`. Remaining gaps below keep this ADR `Proposed`.)*
 
 ### 1. Atomic binary swap
 
-`bin/install-herdr.sh` and any future `fleet update` command ([ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)) must never overwrite the installed binary in place:
+`packages/fleet/scripts/install.sh` implements atomic swap (`07cdbf1`). `bin/install-herdr.sh` and any future `fleet update` command ([ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)) must never overwrite the installed binary in place:
+
+> **Remaining gaps before `Accepted`:**
+> - `bin/install-herdr.sh` still builds `fleet` in place instead of delegating to `packages/fleet/scripts/install.sh`.
+> - `cmdStation start` still uses `os.Executable()` rather than `exec.LookPath("fleet")` (§2).
+> - `fleet station reload` lacks cross-process `flock` serialization and client `ECONNREFUSED` retry (§4).
 
 1. Build into a sibling temporary file in the same directory/filesystem as the target (e.g., `~/.local/bin/.fleet.tmp.<pid>`).
 2. Set permissions explicitly (`chmod 0755`).
@@ -33,7 +38,7 @@ Long-running daemon processes (including `fleet station`) must resolve child `fl
 - On Linux/WSL2, `os.Executable()` tracks the unlinked inode and returns a `(deleted)` path after an atomic swap.
 - `exec.LookPath("fleet")` resolves the newly renamed binary on `PATH` (falling back to the known install path only if `PATH` lacks it), ensuring every spawned helper or restarted loop runs the current installed binary.
 
-### 3. BuildID stamping and drift detection
+### 3. BuildID stamping and drift detection *(shipped `b9ab6d9`)*
 
 Stamp a deterministic `BuildID` (e.g., git short commit plus dirty/build marker, or content hash) into the binary via Go `-ldflags`:
 
@@ -50,7 +55,7 @@ Add `fleet station reload` to cut over the running station without losing mail o
 - CLI clients talking to the station retry transient `ECONNREFUSED` briefly with bounded backoff during the sub-second swap window.
 - Operations with durable offline paths (specifically `fleet mail send`, per [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md)) fall back directly to appending to the recipient's JSONL mailbox if the station remains unreachable after retries.
 
-### 5. Additive wire and state schema compatibility
+### 5. Additive wire and state schema compatibility *(shipped `b9ab6d9` — `schema_version: 1`)*
 
 During rollover, an older CLI may call a newer station or vice versa, and a newer binary will read state written by an older one:
 

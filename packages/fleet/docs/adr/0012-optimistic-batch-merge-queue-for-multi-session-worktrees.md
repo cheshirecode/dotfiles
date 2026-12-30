@@ -16,7 +16,7 @@ We need a deterministic, zero-LLM merge pipeline that optimizes for the common c
 
 ### 1. Optimistic speculative batch merge queue (`fleet merge`)
 - Queue state lives under `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/merge-queue/`, serialized with `flock` for coordinator/parent-only execution.
-- Worker and hierarchy policy from `ADR-0004` is unchanged: workers still never commit or push. `fleet merge run` belongs exclusively to the top parent owning the primary checkout of `<base>`; sub-coordinators may `enqueue` only.
+- Worker and hierarchy policy from `ADR-0004` is amended by Option B (`f753041`, `ccd8731`): isolated `fleet/<name>` worktree lanes may auto-commit **only** to their assigned branch via `fleet merge enqueue --commit` (`internal/merge/autoland.go`, `internal/cli/merge_autoland.go`); direct commits/pushes to `main` remain forbidden. `fleet merge` is allowed for orchestrators in `hooks.go` (`d16eb63`). `fleet merge run` belongs exclusively to the top parent owning the primary checkout of `<base>`.
 
 ### 2. Five-stage deterministic pipeline
 
@@ -35,7 +35,7 @@ We need a deterministic, zero-LLM merge pipeline that optimizes for the common c
 5. **Stage 5 -- Conflict-only / failure isolation**:
    - If the batch gate fails (or an incremental batch merge conflicts), binary-search / bisect the batch to isolate **only** the offending branch(es).
    - Pairwise interaction failures (two branches that each pass individually but fail together) can exceed O(log N) bisect steps and are isolated explicitly in the run report.
-   - Mark offending item(s) `failed` or `conflicted` with exact diff or gate output attached to station mail / Worklog, and immediately land the remaining green subset.
+   - Mark offending item(s) `failed` or `conflicted` with exact diff or gate output attached to station mail / Worklog, and immediately land the remaining green subset. *(Implemented: isolation diagnostics and `EscalationHint` in `642ba68`; namespaced `fleet-merge` `kind: ask` mail escalation via `internal/cli/merge_escalate.go` in `b9de11c`; Option B `autoland.go` in `f753041`.)*
 
 ### 3. Zero-LLM execution
 - The entire merge queue runs as deterministic Go + `git`.
@@ -43,10 +43,10 @@ We need a deterministic, zero-LLM merge pipeline that optimizes for the common c
 - An LLM or human is invoked **only** when an isolated semantic conflict or test failure requires code reasoning.
 
 ### 4. CLI surface
-- `fleet merge enqueue <worktree|branch> [--json]`
-  - Validates the branch/worktree exists and records its ref, tip SHA, changed files, and enqueue timestamp under `merge-queue/`.
+- `fleet merge enqueue [--commit] <worktree|branch> [--json]`
+  - Validates the branch/worktree exists and records its ref, changed files, and enqueue timestamp under `merge-queue/`. *(Note: `tip_sha` persistence remains unimplemented.)*
 - `fleet merge list [--json]`
-  - Lists queued items with status (`queued` | `merging` | `merged` | `conflicted` | `failed`), tip SHA, and changed-file count.
+  - Lists queued items with status (`queued` | `merged` | `conflicted` | `failed`) and changed-file count. *(Note: `merging` intermediate status and `tip_sha` remain unimplemented.)*
 - `fleet merge run [--base main] [--check CMD] [--dry-run] [--json]`
   - Executes Stages 1-5 under the queue `flock`. `--dry-run` performs Stages 1-2 and reports the proposed batch without creating a worktree or updating `<base>`.
 - `fleet merge drop <id>`
