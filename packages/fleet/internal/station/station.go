@@ -3430,24 +3430,51 @@ func (c *Client) NotifyMail(ctx context.Context) error {
 	return CheckSchemaVersion(resp.SchemaVersion)
 }
 
+// connRefusedBackoffs defines bounded retries for transient ECONNREFUSED
+// errors during a brief station reload window (~225ms total).
+var connRefusedBackoffs = []time.Duration{
+	50 * time.Millisecond,
+	75 * time.Millisecond,
+	100 * time.Millisecond,
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
-	var reader io.Reader
+	var data []byte
 	if body != nil {
-		data, err := json.Marshal(body)
+		var err error
+		data, err = json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("station client: marshal request: %w", err)
 		}
-		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://station"+path, reader)
-	if err != nil {
-		return fmt.Errorf("station client: build request: %w", err)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		var reader io.Reader
+		if data != nil {
+			reader = bytes.NewReader(data)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, "http://station"+path, reader)
+		if err != nil {
+			return fmt.Errorf("station client: build request: %w", err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err = c.httpClient.Do(req)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) && attempt < len(connRefusedBackoffs) {
+			timer := time.NewTimer(connRefusedBackoffs[attempt])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return fmt.Errorf("station client %s: %w", c.socketPath, ctx.Err())
+			case <-timer.C:
+			}
+			continue
+		}
 		if isUnavailableErr(err) {
 			return fmt.Errorf("station client %s: %w", c.socketPath, ErrUnavailable)
 		}

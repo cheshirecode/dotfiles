@@ -4325,6 +4325,24 @@ func isStationPID(ctx context.Context, sockPath string, pid int) bool {
 	return false
 }
 
+func withStationReloadLock(pidPath string, fn func() int) (int, error) {
+	lockDir := filepath.Dir(pidPath)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		return 1, fmt.Errorf("create runtime dir: %w", err)
+	}
+	lockPath := filepath.Join(lockDir, "station-reload.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return 1, fmt.Errorf("open reload lock %s: %w", lockPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return 1, fmt.Errorf("flock reload %s: %w", lockPath, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn(), nil
+}
+
 func resolveStationExecutable(deps Deps) (string, error) {
 	if path, err := deps.LookPath("fleet"); err == nil && strings.TrimSpace(path) != "" {
 		return path, nil
@@ -4493,7 +4511,7 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			return 0
 		}
 
-		exe, err := os.Executable()
+		exe, err := resolveStationExecutable(deps)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station start: locate executable: %v\n", err)
 			return 1
@@ -4542,18 +4560,25 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: locate executable: %v\n", err)
 			return 1
 		}
-		_ = stationStopDaemon(ctx, "reload", sockPath, pidPath, deps)
-		h, _, err := stationStartDaemon(ctx, "reload", exe, sockPath, pidPath, deps)
+		rc, err := withStationReloadLock(pidPath, func() int {
+			_ = stationStopDaemon(ctx, "reload", sockPath, pidPath, deps)
+			h, _, err := stationStartDaemon(ctx, "reload", exe, sockPath, pidPath, deps)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+				return 1
+			}
+			if jsonOut {
+				_ = json.NewEncoder(deps.Stdout).Encode(h)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "station reloaded (pid %d, socket %s)\n", h.PID, h.Socket)
+			}
+			return 0
+		})
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
 			return 1
 		}
-		if jsonOut {
-			_ = json.NewEncoder(deps.Stdout).Encode(h)
-		} else {
-			_, _ = fmt.Fprintf(deps.Stdout, "station reloaded (pid %d, socket %s)\n", h.PID, h.Socket)
-		}
-		return 0
+		return rc
 
 	case "status":
 		client := station.NewClient(sockPath)
