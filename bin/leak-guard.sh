@@ -11,7 +11,8 @@
 #              canonical side commits with a work identity by design.
 #   --stdin    scan proposed public text before publishing it
 #   --range <rev-list args>  scan each commit's added lines and identities
-#              (pre-push gate for a public remote, e.g. `A..B`)
+#              (pre-push gate for a public remote, e.g. `A..B`) and refuse
+#              any NEW blob over 5MiB, the size class autoland refuses
 #   --range-content <rev-list args>  the same minus identities (publish-public
 #              re-authors a commit whose content is clean)
 #   --range-messages <rev-list args>  only agent attribution and session
@@ -258,6 +259,39 @@ elif MODE in ("--range", "--range-content", "--range-messages"):
     if log.returncode != 0:
         sys.stderr.write(f"leak-guard: git log failed: {log.stderr.strip()}\n")
         raise SystemExit(2)
+    # Size class, before any content scan: a blob too big to publish is
+    # refused whatever it holds. The range's rev args (A..B, or
+    # sha --not --remotes=<remote>) already encode the remote tip as the
+    # exclusion, so rev-list --objects lists exactly the objects this push
+    # would ADD -- a blob the remote already holds is never re-refused
+    # here. Nothing else in this gate reads blob size, which is how a
+    # 13.7MB build artifact once rode a push past every per-line scan.
+    sized = subprocess.run(["git", "rev-list", "--objects", *revs],
+                           capture_output=True, text=True)
+    if sized.returncode != 0:
+        sys.stderr.write(f"leak-guard: git rev-list failed: {sized.stderr.strip()}\n")
+        raise SystemExit(2)
+    obj_paths = {}
+    for row in sized.stdout.splitlines():
+        osha, _, oname = row.partition(" ")
+        if osha:
+            obj_paths[osha] = oname
+    if MODE == "--range" and obj_paths:
+        checked = subprocess.run(
+            ["git", "cat-file", "--batch-check"],
+            input="\n".join(obj_paths) + "\n", capture_output=True, text=True)
+        if checked.returncode != 0:
+            sys.stderr.write(f"leak-guard: git cat-file failed: {checked.stderr.strip()}\n")
+            raise SystemExit(2)
+        limit = 5 * 1024 * 1024  # the >5MiB class autoland refuses (c189622)
+        for row in checked.stdout.splitlines():
+            fields = row.split()
+            if len(fields) != 3 or fields[1] != "blob":
+                continue
+            osha, _kind, osize = fields
+            if int(osize) > limit:
+                found.append(f"blob {obj_paths[osha] or osha}: {osize} bytes"
+                             " exceeds the 5MiB push limit")
     sha, path = "?", "?"
     for line in log.stdout.splitlines() if MODE != "--range-messages" else ():
         if line.startswith("\x01"):

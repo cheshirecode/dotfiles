@@ -373,5 +373,33 @@ for shape in "ping $DIST about the key" "cd /home/$DIST" \
     && note "distinctive-login: missed leak shape '$shape'"
 done
 
+
+# 19. --range must gate NEW blobs by SIZE. A 13.7MB Go binary reached the
+#     public repo because nothing in the gate reads blob size: every scan is
+#     per-line and git log -p never showed the binary at all. The fixture
+#     blob is zeros -- no leak pattern in it -- so ONLY the size class can
+#     flag it. The range base is a sha, not a remote ref, so the assertion
+#     is about what the push would add, exactly what the hook passes.
+#     Commits use the project identity (see 14) so the identity scan cannot
+#     be what trips the guard.
+PUBID=(-c user.email=1631630+cheshirecode@users.noreply.github.com -c user.name=cheshireCode -c core.hooksPath=/dev/null)
+git init -q --bare "$TMP/pub.git"
+git remote add pub "$TMP/pub.git"
+git "${PUBID[@]}" commit -q --allow-empty -m pub-base
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE1="$(git rev-parse HEAD)"
+head -c 6000000 /dev/zero > big.bin
+git add big.bin && git "${PUBID[@]}" commit -q -m big-blob
+out="$(bash bin/leak-guard.sh --range "$BASE1"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 1 ] || note "--range passed a new 6MiB blob (rc=$rc)"
+printf '%s' "$out" | grep -q 'big\.bin' \
+  || note "--range refused an oversized blob without naming it"
+# (b) once the remote holds the blob it is not NEW: the follow-up push passes.
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE2="$(git rev-parse HEAD)"
+git "${PUBID[@]}" commit -q --allow-empty -m after-big
+out="$(bash bin/leak-guard.sh --range "$BASE2"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 0 ] || note "--range refused work after the big blob was already published (rc=$rc)"
+
 [ "$fails" -eq 0 ] || exit 1
-echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass"
+echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass, and --range refuses a NEW blob over 5MiB"
