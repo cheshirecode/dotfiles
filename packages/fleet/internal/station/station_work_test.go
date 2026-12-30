@@ -149,6 +149,36 @@ func TestStormGuard_WindowLatchAndClear(t *testing.T) {
 	}
 }
 
+func TestStormGuard_ClearStormIsOneTimeWaiver(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	g := NewStormGuard(StormGuardOptions{
+		Window: time.Hour,
+		Limit:  4,
+		Now:    func() time.Time { return now },
+	})
+
+	lin := "lin-one-shot"
+	for i := 0; i < 4; i++ {
+		g.Record(lin, now)
+	}
+	if !g.Stopped(lin) {
+		t.Fatalf("expected %s to be stopped after 4 records", lin)
+	}
+
+	// ClearStorm grants a single waiver (not 4 fresh retries).
+	g.ClearStorm(lin)
+	if !g.Allow(lin) {
+		t.Fatalf("expected Allow() true immediately after ClearStorm")
+	}
+
+	// The very next respawn inside the window re-latches the lineage.
+	g.Record(lin, now.Add(time.Minute))
+	if !g.Stopped(lin) {
+		t.Fatalf("expected %s to re-latch after 1 post-waiver respawn inside window (got fresh retries instead of 1-time waiver)", lin)
+	}
+}
+
 func TestStormGuard_PersistedAndInMemory(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)

@@ -3040,6 +3040,32 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 3
 	}
 
+	// ADR-0016: refuse targeted cycles on storm-latched lineages unless
+	// waived with --clear or overridden with --force.
+	stateDir := config.StateDir(deps.Getenv)
+	if !opts.force {
+		stormPath := filepath.Join(stateDir, "storm.json")
+		g := station.NewStormGuard(station.StormGuardOptions{StatePath: stormPath})
+		if !g.Allow(lineageID) {
+			if err := g.Err(); err != nil {
+				_, _ = fmt.Fprintf(
+					deps.Stderr,
+					"cycle: refused: storm state unreadable for %s (%v; pass --force to override)\n",
+					lineageID,
+					err,
+				)
+			} else {
+				_, _ = fmt.Fprintf(
+					deps.Stderr,
+					"cycle: refused: lineage %s is storm-stopped (run 'fleet cycle --clear %s' to waive or pass --force to override)\n",
+					lineageID,
+					lineageID,
+				)
+			}
+			return 3
+		}
+	}
+
 	if !opts.force && !isCycleSafeStatus(term) {
 		st := cyclePeerStatus(term)
 		if st == "" {
@@ -3085,7 +3111,6 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
-	stateDir := config.StateDir(deps.Getenv)
 	unreadMail := 0
 	if msgs, err := mail.Inbox(stateDir, lineageID, true); err == nil {
 		unreadMail = len(msgs)

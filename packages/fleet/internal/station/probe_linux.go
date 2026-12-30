@@ -24,7 +24,11 @@ func NewProcWorkProbe() *ProcWorkProbe {
 
 // Probe classifies live subprocess activity under pid.
 func (p *ProcWorkProbe) Probe(pid int) (WorkProbeResult, error) {
-	return p.ProbeAt("/proc", pid)
+	root := p.Root
+	if root == "" {
+		root = "/proc"
+	}
+	return p.ProbeAt(root, pid)
 }
 
 // ProbeAt is Probe against an explicit /proc root.
