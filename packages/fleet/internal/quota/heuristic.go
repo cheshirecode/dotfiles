@@ -1,6 +1,9 @@
 package quota
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // BudgetMode controls whether EvaluateBudgetSwitch is bypassed, runs in
 // advisory shadow mode, or enforces failover switches.
@@ -33,6 +36,66 @@ type ProviderBudgetSnapshot struct {
 	RemainingFraction float64 `json:"remaining_fraction"`
 	ResetTime         string  `json:"reset_time,omitempty"`
 	Detail            string  `json:"detail,omitempty"`
+}
+
+// SnapshotToProviderBudget maps a Gemini QuotaSnapshot onto the
+// provider-agnostic ProviderBudgetSnapshot envelope consumed by
+// EvaluateBudgetSwitch (ADR-0028 §1). RemainingFraction carries
+// snap.GeminiMinFraction and is only meaningful when State == StateOK; the
+// envelope keeps the snapshot's four-state discipline rather than collapsing
+// a non-ok probe into ok. ResetTime is the earliest non-empty bucket reset
+// across the snapshot (or "").
+func SnapshotToProviderBudget(snap QuotaSnapshot) ProviderBudgetSnapshot {
+	state := snap.State
+	if state == "" {
+		state = StateUnknown
+	}
+	return ProviderBudgetSnapshot{
+		Provider:          "gemini",
+		Harness:           "agy",
+		State:             state,
+		RemainingFraction: snap.GeminiMinFraction,
+		ResetTime:         earliestResetTime(snap.GeminiBuckets),
+		Detail:            snap.Detail,
+	}
+}
+
+// earliestResetTime returns the earliest non-empty ResetTime across buckets,
+// or "" when none carries one. RFC3339-parseable values compare
+// chronologically (so mixed UTC offsets still order by wall time); otherwise
+// strings fall back to lexicographic order so a malformed payload still
+// yields a deterministic pick.
+func earliestResetTime(buckets []Bucket) string {
+	earliest := ""
+	var earliestAt time.Time
+	for _, b := range buckets {
+		rt := strings.TrimSpace(b.ResetTime)
+		if rt == "" {
+			continue
+		}
+		if earliest == "" {
+			earliest, earliestAt = rt, parseResetTime(rt)
+			continue
+		}
+		if ts := parseResetTime(rt); !ts.IsZero() {
+			if earliestAt.IsZero() || ts.Before(earliestAt) {
+				earliest, earliestAt = rt, ts
+			}
+		} else if earliestAt.IsZero() && rt < earliest {
+			earliest = rt
+		}
+	}
+	return earliest
+}
+
+// parseResetTime parses an RFC3339 reset timestamp, returning the zero time
+// for anything unparseable.
+func parseResetTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // BudgetDecision is the deterministic outcome of EvaluateBudgetSwitch.

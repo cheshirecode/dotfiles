@@ -2,6 +2,102 @@ package quota
 
 import "testing"
 
+func TestSnapshotToProviderBudget(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		snap       QuotaSnapshot
+		wantState  string
+		wantFrac   float64
+		wantReset  string
+		wantDetail string
+	}{
+		{
+			name: "ok picks earliest non-empty reset across buckets",
+			snap: QuotaSnapshot{
+				GeminiMinFraction: 0.42,
+				State:             StateOK,
+				GeminiBuckets: []Bucket{
+					{ID: "gemini-2.5-flash", ResetTime: "2026-01-02T00:00:00Z"},
+					{ID: "gemini-2.5-pro", ResetTime: ""}, // empty entries never win
+					{ID: "gemini-3-flash", ResetTime: "2026-01-01T12:00:00Z"},
+				},
+			},
+			wantState: StateOK,
+			wantFrac:  0.42,
+			wantReset: "2026-01-01T12:00:00Z",
+		},
+		{
+			name: "ok with only empty reset times yields empty reset",
+			snap: QuotaSnapshot{
+				GeminiMinFraction: 0.90,
+				State:             StateOK,
+				GeminiBuckets: []Bucket{
+					{ID: "gemini-2.5-flash"},
+					{ID: "gemini-2.5-pro", ResetTime: "   "},
+				},
+			},
+			wantState: StateOK,
+			wantFrac:  0.90,
+			wantReset: "",
+		},
+		{
+			name:       "absent maps state and detail, no reset",
+			snap:       QuotaSnapshot{Source: "absent", State: StateAbsent, Detail: "exec: agy: executable file not found"},
+			wantState:  StateAbsent,
+			wantFrac:   0,
+			wantReset:  "",
+			wantDetail: "exec: agy: executable file not found",
+		},
+		{
+			name:       "broken maps state and detail, no reset",
+			snap:       QuotaSnapshot{Source: "agy-usage-json", State: StateBroken, Detail: "exit status 1"},
+			wantState:  StateBroken,
+			wantReset:  "",
+			wantDetail: "exit status 1",
+		},
+		{
+			name:       "unknown maps state, no reset",
+			snap:       QuotaSnapshot{Source: "unknown", State: StateUnknown, Detail: "no gemini buckets in agy usage payload"},
+			wantState:  StateUnknown,
+			wantReset:  "",
+			wantDetail: "no gemini buckets in agy usage payload",
+		},
+		{
+			name:      "empty state falls back to unknown",
+			snap:      QuotaSnapshot{},
+			wantState: StateUnknown,
+			wantReset: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := SnapshotToProviderBudget(tc.snap)
+			if got.Provider != "gemini" {
+				t.Errorf("Provider = %q, want %q", got.Provider, "gemini")
+			}
+			if got.Harness != "agy" {
+				t.Errorf("Harness = %q, want %q", got.Harness, "agy")
+			}
+			if got.State != tc.wantState {
+				t.Errorf("State = %q, want %q", got.State, tc.wantState)
+			}
+			if got.RemainingFraction != tc.wantFrac {
+				t.Errorf("RemainingFraction = %v, want %v", got.RemainingFraction, tc.wantFrac)
+			}
+			if got.ResetTime != tc.wantReset {
+				t.Errorf("ResetTime = %q, want %q", got.ResetTime, tc.wantReset)
+			}
+			if got.Detail != tc.wantDetail {
+				t.Errorf("Detail = %q, want %q", got.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestParseBudgetMode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
