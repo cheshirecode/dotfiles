@@ -2793,6 +2793,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		}
 		last := s.lastDigest[lineageKey]
 		digestDue := !last.IsZero() && !now.Before(last.Add(s.digestInterval))
+		var batch []mail.Message
 		for _, m := range msgs {
 			// Acked mail is read; delivered mail was already pasted into the
 			// live session. Neither is ever re-sent: delivery is idempotent
@@ -2807,11 +2808,21 @@ func (s *Server) FlushPending(ctx context.Context) error {
 				}
 				continue
 			}
-			if _, err := s.hc.Deliver(ctx, p.Address, FormatNotice(m), hc.DeliverOptions{AllowNonFleet: true}); err != nil {
-				// Leave queued for the next flush tick.
-				continue
-			}
-			s.noteMailRing(lineageKey, now)
+			batch = append(batch, m)
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		notice := FormatNotice(batch[0])
+		if len(batch) > 1 {
+			notice = mail.FormatDigest(batch)
+		}
+		if _, err := s.hc.Deliver(ctx, p.Address, notice, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
+			// Leave queued for the next flush tick.
+			continue
+		}
+		s.noteMailRing(lineageKey, now)
+		for _, m := range batch {
 			_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
 			if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
 				s.lastDigest[lineageKey] = now
