@@ -64,16 +64,29 @@ FLEET_LS_JSON="${FLEET_LS_JSON:-}"
 
 BRIDGE_MAX_BYTES=3072
 
+# True when BRIDGE_LINEAGE names a primary fleet orchestrator coordinator
+# (orchestrator or fl<gen>-orchestrator-*). Non-orchestrator coordinators
+# (e.g. personal-tasks, worklog-orchestrator) carry their own domain headings
+# and are not bound to the five orchestrator.md headings.
+is_orchestrator_lineage() {
+  case "$BRIDGE_LINEAGE" in
+    orchestrator|fl[0-9]*-orchestrator-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Required section markers in the orchestrator bridge note. Derived from the
 # note's current `## <HEADING>` section headings; update both together when the
 # note evolves (registry-mirror honesty — this list is the second copy).
 required_markers() {
-  printf '%s\n' \
-    "COMMITS" \
-    "OWNER DIRECTIVE" \
-    "HANDBACK" \
-    "PERSONAL-TASKS" \
-    "WINDOWS"
+  if is_orchestrator_lineage; then
+    printf '%s\n' \
+      "COMMITS" \
+      "OWNER DIRECTIVE" \
+      "HANDBACK" \
+      "PERSONAL-TASKS" \
+      "WINDOWS"
+  fi
 }
 
 rc=0
@@ -173,7 +186,7 @@ check_bridge() {
     # (a live note under a different lineage id), so this is broken, not
     # absent. The literal file name is load-bearing: it is the observed
     # sibling note, not a glob.
-    if [ -f "$STATE_DIR/bridge/orchestrator.md" ]; then
+    if is_orchestrator_lineage && [ -f "$STATE_DIR/bridge/orchestrator.md" ]; then
       emit_broken "bridge note $BRIDGE_PATH missing but $STATE_DIR/bridge/orchestrator.md exists — the guard is pointed at a stale lineage id and verified nothing; repoint HANDBACK_BRIDGE_LINEAGE (or HANDBACK_BRIDGE_PATH) at the live note, de-tokenizing closed sessions from it first (report §5 step order: repoint without de-tokenize flips the handback to broken/STOP)"
       return 0
     fi
@@ -213,7 +226,11 @@ PY
     fi
   done < <(required_markers)
   if [ "$missing" -eq 0 ] && [ -n "$have_markers" ]; then
-    emit_ok "bridge note contains all required section markers ($(printf '%s\n' "$have_markers" | grep -c .) headings)"
+    if is_orchestrator_lineage; then
+      emit_ok "bridge note contains all required section markers ($(printf '%s\n' "$have_markers" | grep -c .) headings)"
+    else
+      emit_ok "bridge note for lineage $BRIDGE_LINEAGE uses non-orchestrator headings ($(printf '%s\n' "$have_markers" | grep -c .) headings)"
+    fi
   fi
 }
 

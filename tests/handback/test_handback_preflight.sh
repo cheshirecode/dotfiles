@@ -269,6 +269,41 @@ printf '%s\n' "$out" | grep -q '^broken: bridge note .*fl0-orchestrator-1\.md mi
 # at the configured path to cross-check); the drift line is what fails the run.
 rm -f "$TMP/state/bridge/orchestrator.md"
 
+# --- 13. non-orchestrator coordinator lineages (personal-tasks, worklog-orchestrator)
+# pass without hardcoded orchestrator.md headings, while still enforcing budget.
+for coord in personal-tasks worklog-orchestrator; do
+  coord_bridge="$TMP/state/bridge/$coord.md"
+  cat > "$coord_bridge" <<EOF
+# Bridge: $coord
+
+## CURRENT
+- live: t78, t80, t81
+
+## NEXT
+- keep going
+EOF
+  printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+  printf 'hand back to t78\n' > "$PROC"
+  out=$(FLEET_LS_JSON="$SESSIONS" HANDBACK_BRIDGE_LINEAGE="$coord" \
+    HANDBACK_BRIDGE_PATH="$coord_bridge" HANDBACK_PROCEDURE_FILE="$PROC" \
+    HC_AUTOMATIONS_JSON="$AUTOMATIONS" bash "$GUARD" 2>&1); rc=$?
+  [ "$rc" = 0 ] || note "non-orch ($coord): expected exit 0, got $rc: $out"
+  printf '%s\n' "$out" | grep -q '^broken:' && note "non-orch ($coord): unexpected broken line: $out"
+  printf '%s\n' "$out" | grep -q "^ok: bridge note for lineage $coord uses non-orchestrator headings" \
+    || note "non-orch ($coord): missing non-orchestrator headings ok line: $out"
+  rm -f "$coord_bridge"
+done
+
+# Non-orchestrator lineage still does not false-trigger orchestrator.md drift when absent.
+printf '# Bridge: orchestrator\n\n## COMMITS\n- live note\n' > "$TMP/state/bridge/orchestrator.md"
+out=$(FLEET_LS_JSON="$SESSIONS" HANDBACK_BRIDGE_LINEAGE="personal-tasks" \
+  HANDBACK_BRIDGE_PATH="$TMP/state/bridge/personal-tasks.md" \
+  HANDBACK_PROCEDURE_FILE="$PROC" HC_AUTOMATIONS_JSON="$AUTOMATIONS" bash "$GUARD" 2>&1); rc=$?
+[ "$rc" = 0 ] || note "non-orch absent: expected exit 0 even when orchestrator.md exists, got $rc: $out"
+printf '%s\n' "$out" | grep -q '^absent: no orchestrator bridge note' \
+  || note "non-orch absent: expected absent line: $out"
+rm -f "$TMP/state/bridge/orchestrator.md"
+
 if [ "$fails" -ne 0 ]; then
   echo "FAIL: $fails assertion(s) failed in handback-preflight fixtures"
   exit 1

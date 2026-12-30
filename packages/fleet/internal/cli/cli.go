@@ -664,6 +664,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if stationBroken {
 		rc = 1
 	}
+	spacesSummary, spacesBroken := doctorPinnedSpaces(ctx, deps, deps.Stdout)
+	if spacesBroken {
+		rc = 1
+	}
 
 	if rc == 0 {
 		ver := status.Version
@@ -674,7 +678,7 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary, routerLocalSummary, stationSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, routerSummary, routerLocalSummary, stationSummary, spacesSummary)
 	}
 	return rc
 }
@@ -1748,7 +1752,12 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	space := ""
 	if !opts.noSpace {
 		if opts.space != "" {
-			space = opts.space
+			resolved, sErr := hc.ResolveSpace(ctx, deps.Client, opts.space)
+			if sErr != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", sErr)
+				return 2
+			}
+			space = resolved
 		} else if !hasLabelKey(opts.labels, "herdr.space") {
 			space = parentSpace
 		}
@@ -2181,12 +2190,33 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 		return 0
 	}
 
+	spaceNames := map[string]string{}
+	if !jsonOut && deps.Client != nil {
+		if spaces, sErr := hc.ListSpaces(ctx, deps.Client); sErr == nil {
+			for _, sp := range spaces {
+				if name := strings.TrimSpace(sp.Name); name != "" {
+					spaceNames[sp.ID] = name
+				} else if folder := strings.TrimSpace(sp.Folder); folder != "" {
+					spaceNames[sp.ID] = filepath.Base(folder)
+				}
+			}
+		}
+	}
+
 	tw := tabwriter.NewWriter(deps.Stdout, 0, 0, 2, ' ', 0)
 	for _, t := range fleetTerms {
 		l := t.FleetLabels
+		spaceVal := ""
+		if sid := strings.TrimSpace(l["herdr.space"]); sid != "" {
+			if name, ok := spaceNames[sid]; ok {
+				spaceVal = name
+			} else {
+				spaceVal = sid
+			}
+		}
 		_, _ = fmt.Fprintf(
 			tw,
-			"%s%s\t%s\tgen %s\t%s\t%s\t%s\t%s\t%s\n",
+			"%s%s\t%s\tgen %s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			dashOr(t.Name),
 			lifecycleTag(t.Lifecycle),
 			dashOr(t.Address),
@@ -2195,6 +2225,7 @@ func cmdList(ctx context.Context, args []string, deps Deps) int {
 			dashOr(l["fleet.harness"]),
 			dashOr(l["fleet.model"]),
 			dashOr(t.State),
+			dashOr(spaceVal),
 			l["fleet.worktree"],
 		)
 	}
@@ -5056,11 +5087,12 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	rep, err := sweep.Run(sweep.Options{
-		DryRun:       dryRun,
-		BridgeDir:    filepath.Join(stateDir, "bridge"),
-		WorklogDir:   worklogDir,
-		StateDir:     stateDir,
-		LiveLineages: liveLineages,
+		DryRun:         dryRun,
+		BridgeDir:      filepath.Join(stateDir, "bridge"),
+		WorklogDir:     worklogDir,
+		StateDir:       stateDir,
+		LiveLineages:   liveLineages,
+		PinnedLineages: pinnedLineagesFromScript(deps),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: sweep: %v\n", err)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -125,7 +126,127 @@ var (
 	fleetNamePrefixRe = regexp.MustCompile(`^fl\d+-`)
 	fleetOrchPrefixRe = regexp.MustCompile(`^fl\d+-orchestrator`)
 	tabCounterRe      = regexp.MustCompile(`^(.*) #([1-9]\d*)$`)
+	rawSpaceIDRe      = regexp.MustCompile(`^sp[a-zA-Z0-9_-]+$`)
 )
+
+// SpaceInfo describes one space entry in the herdr-app layout document.
+type SpaceInfo struct {
+	ID     string
+	Name   string
+	Folder string
+}
+
+// IsRawSpaceID reports whether ref already looks like a raw herdr space ID
+// (e.g. "sp..." without whitespace or path separators).
+func IsRawSpaceID(ref string) bool {
+	return rawSpaceIDRe.MatchString(strings.TrimSpace(ref))
+}
+
+// ListSpacesDoc extracts all spaces from a herdr-app layout document.
+func ListSpacesDoc(docBytes []byte) ([]SpaceInfo, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(docBytes, &doc); err != nil {
+		return nil, fmt.Errorf("list spaces: parse doc: %w", err)
+	}
+	if doc == nil {
+		return nil, errors.New("list spaces: doc is null")
+	}
+	rawSpaces, ok := doc["spaces"]
+	if !ok {
+		return nil, errors.New("list spaces: missing spaces array")
+	}
+	spaces, ok := rawSpaces.([]any)
+	if !ok {
+		return nil, errors.New("list spaces: spaces is not an array")
+	}
+	out := make([]SpaceInfo, 0, len(spaces))
+	for _, raw := range spaces {
+		sp, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := sp["id"].(string)
+		name, _ := sp["name"].(string)
+		folder, _ := sp["folder"].(string)
+		out = append(out, SpaceInfo{
+			ID:     strings.TrimSpace(id),
+			Name:   strings.TrimSpace(name),
+			Folder: strings.TrimSpace(folder),
+		})
+	}
+	return out, nil
+}
+
+// ListSpaces reads the herdr-app layout doc via client.DocGet and returns all spaces.
+func ListSpaces(ctx context.Context, client *Client) ([]SpaceInfo, error) {
+	if client == nil {
+		return nil, errors.New("list spaces: nil client")
+	}
+	val, _, err := client.DocGet(ctx, herdrAppDocName)
+	if err != nil {
+		return nil, err
+	}
+	return ListSpacesDoc(val)
+}
+
+// ResolveSpaceID resolves ref to a unique space ID from spaces. Exact ID
+// matches win first; otherwise ref is matched against space name, or the
+// folder basename when name is empty (e.g. the dotfiles space). It fails
+// closed on zero matches or duplicate/ambiguous matches.
+func ResolveSpaceID(spaces []SpaceInfo, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", errors.New("resolve space: empty space reference")
+	}
+	var idMatches []string
+	for _, sp := range spaces {
+		if sp.ID != "" && sp.ID == ref {
+			idMatches = append(idMatches, sp.ID)
+		}
+	}
+	if len(idMatches) == 1 {
+		return idMatches[0], nil
+	}
+	if len(idMatches) > 1 {
+		return "", fmt.Errorf("resolve space: space id %q is ambiguous (%d matches)", ref, len(idMatches))
+	}
+
+	var nameMatches []string
+	for _, sp := range spaces {
+		if sp.ID == "" {
+			continue
+		}
+		if sp.Name == ref || (sp.Name == "" && sp.Folder != "" && filepath.Base(sp.Folder) == ref) {
+			nameMatches = append(nameMatches, sp.ID)
+		}
+	}
+	switch len(nameMatches) {
+	case 0:
+		return "", fmt.Errorf("resolve space: space %q not found in herdr layout doc", ref)
+	case 1:
+		return nameMatches[0], nil
+	default:
+		return "", fmt.Errorf("resolve space: space %q is ambiguous (%d matching spaces: %s)", ref, len(nameMatches), strings.Join(nameMatches, ", "))
+	}
+}
+
+// ResolveSpace returns ref directly when it is already a raw sp... ID;
+// otherwise it resolves ref against the herdr-app layout doc via client.DocGet
+// and fails closed on 0 or >1 matches.
+func ResolveSpace(ctx context.Context, client *Client, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", errors.New("resolve space: empty space reference")
+	}
+	if IsRawSpaceID(ref) {
+		return ref, nil
+	}
+	spaces, err := ListSpaces(ctx, client)
+	if err != nil {
+		return "", err
+	}
+	return ResolveSpaceID(spaces, ref)
+}
 
 // DefaultTabBaseName derives a human-readable Herdr tab base name for a fleet
 // session. Orchestrator lineages map to "coordinator" unless lineageID is a

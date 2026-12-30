@@ -46,6 +46,16 @@ const DefaultMailBodyAge = 30 * 24 * time.Hour
 // openWorkWords mark sections that may still be load-bearing.
 var openWorkWords = []string{"TODO", "FIXME", "BLOCKED", "reminder", "pending", "follow-up", "waiting"}
 
+// defaultPinnedLineages are the ongoing coordinator lineages whose bridge
+// notes are spared from false 30d stale_candidate warnings when no explicit
+// PinnedLineages map is supplied.
+var defaultPinnedLineages = map[string]bool{
+	"orchestrator":         true,
+	"personal-tasks":       true,
+	"worklog":              true,
+	"worklog-orchestrator": true,
+}
+
 var (
 	isoDateRe   = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
 	checkboxRe  = regexp.MustCompile(`^\s*[-*+]\s+\[ \]`)
@@ -70,6 +80,9 @@ type Options struct {
 	// LiveLineages names lineages considered live for stale detection;
 	// lineage records under <StateDir>/lineage/<stem>.json also count.
 	LiveLineages map[string]bool
+	// PinnedLineages names ongoing pinned lineages spared from false 30d
+	// stale_candidate warnings. When nil, defaultPinnedLineages is used.
+	PinnedLineages map[string]bool
 	// StaleAfter overrides DefaultStaleAfter.
 	StaleAfter time.Duration
 	// MailReadAge overrides DefaultMailReadAge for pruning acknowledged mail.
@@ -311,6 +324,13 @@ func staleCandidate(path, stem string, contents map[string]string, notePaths []s
 		return false, ageDays, 0
 	}
 	if opts.LiveLineages[stem] {
+		return false, ageDays, 0
+	}
+	if opts.PinnedLineages != nil {
+		if opts.PinnedLineages[stem] {
+			return false, ageDays, 0
+		}
+	} else if defaultPinnedLineages[stem] {
 		return false, ageDays, 0
 	}
 	if strings.TrimSpace(opts.StateDir) != "" {
