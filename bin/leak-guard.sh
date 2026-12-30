@@ -13,9 +13,11 @@
 #   --range <rev-list args>  scan each commit's added lines and identities
 #              (pre-push gate for a public remote, e.g. `A..B`), refuse any
 #              NEW blob over 5MiB (the size class autoland refuses), and
-#              scan binary blob content, which `git log -p` never shows, the size class autoland refuses
+#              scan binary blob content, which `git log -p` never shows
 #   --range-content <rev-list args>  the same minus identities (publish-public
-#              re-authors a commit whose content is clean)
+#              re-authors a commit whose content is clean), size refusal
+#              included: what --range refuses for size must not pass the
+#              re-author fallback
 #   --range-messages <rev-list args>  only agent attribution and session
 #              markers in commit messages (pre-push gate for every remote,
 #              private ones included)
@@ -277,7 +279,9 @@ elif MODE in ("--range", "--range-content", "--range-messages"):
         osha, _, oname = row.partition(" ")
         if osha:
             obj_paths[osha] = oname
-    if MODE == "--range" and obj_paths:
+    # The publish path re-authors through --range-content: what --range
+    # refused for size must not pass the fallback.
+    if MODE in ("--range", "--range-content") and obj_paths:
         checked = subprocess.run(
             ["git", "cat-file", "--batch-check"],
             input="\n".join(obj_paths) + "\n", capture_output=True, text=True)

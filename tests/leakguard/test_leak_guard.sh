@@ -425,5 +425,29 @@ bash bin/leak-guard.sh --range "$(git rev-parse HEAD~1)"..HEAD >/dev/null 2>&1 \
   || note "--range blocked a binary carrying only placeholder paths"
 
 
+
+# 21. --range-content, the mode publish-public re-authors a clean-content
+#     commit through, must refuse a NEW blob over 5MiB exactly as --range
+#     does. publish-public first scans with --range -- which refuses the
+#     oversized blob -- then retries --range-content; pre-fix, that retry
+#     is the door a big clean-content blob walks through onto the public
+#     repo. Same fixture as 19: zeros, public identity, so ONLY the size
+#     class can flag it.
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE4="$(git rev-parse HEAD)"
+{ printf "huge fixture\n"; head -c 5999987 /dev/zero; } > huge.bin
+git add huge.bin && git "${PUBID[@]}" commit -q -m huge-blob
+out="$(bash bin/leak-guard.sh --range-content "$BASE4"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 1 ] || note "--range-content passed a new 6MiB blob (rc=$rc)"
+printf '%s' "$out" | grep -q 'huge\.bin' \
+  || note "--range-content refused an oversized blob without naming it"
+# (b) once the remote holds the blob it is not NEW: the re-author fallback passes.
+git -c core.hooksPath=/dev/null push -q pub HEAD
+BASE5="$(git rev-parse HEAD)"
+git "${PUBID[@]}" commit -q --allow-empty -m after-huge
+out="$(bash bin/leak-guard.sh --range-content "$BASE5"..HEAD 2>&1)"; rc=$?
+[ "$rc" = 0 ] || note "--range-content refused work after the big blob was already published (rc=$rc)"
+
+
 [ "$fails" -eq 0 ] || exit 1
-echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass, and --range refuses a NEW blob over 5MiB and reads binary blob content"
+echo "ok: leak guard blocks identifiers, real home paths, local login names, and Drive file IDs in Drive contexts, allows placeholders and English/keyword uses, honours the bypass, and --range and --range-content refuse a NEW blob over 5MiB and read binary blob content"
