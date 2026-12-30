@@ -937,7 +937,7 @@ func defaultCloseFunc(ctx context.Context, addr string) error {
 // lane on the next spawn.
 const (
 	QuotaFailoverHarness = "opencode"
-	QuotaFailoverModel   = "openrouter/~z-ai/glm-flash-latest#low"
+	QuotaFailoverModel   = "openrouter/deepseek/deepseek-v4.1-flash#low"
 	// QuotaHandbackHarness is the harness the station hands the coordinator
 	// back to after Gemini refills and the preflight passes. The model is left
 	// empty so routeSpawn re-resolves it to the router default for the
@@ -1020,7 +1020,7 @@ func (s *Server) findOrchestratorPeer(ctx context.Context) (addr, harness string
 // failover/handback edges:
 //
 //   - Failover edge: state ok AND GeminiMinFraction <= 0.10 AND not already
-//     failed over -> cycle the orchestrator to opencode on the GLM Flash
+//     failed over -> cycle the orchestrator to opencode on the DeepSeek V4.1 Flash
 //     stand-in. Set the latch.
 //   - Handback edge: state ok AND GeminiMinFraction > 0.15 (5pt hysteresis)
 //     AND already failed over -> run bin/handback-preflight.sh; if it exits

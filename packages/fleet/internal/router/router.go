@@ -216,8 +216,8 @@ func DefaultModelsForHarness(harness string) []string {
 	}
 }
 
-// OpenCode effort ladder for the GLM Flash Latest default model
-// (openrouter/~z-ai/glm-flash-latest). The ladder is low / high / max and has
+// OpenCode effort ladder for the DeepSeek V4.1 Flash default model
+// (openrouter/deepseek/deepseek-v4.1-flash). The ladder is low / high / max and has
 // NO medium tier: lanes start LOW, hard coding/review keywords escalate to
 // HIGH, and only fleet-scale pressure work takes the top MAX budget. The
 // effort ladder applies only where the lane keeps the flash model (reviewer);
@@ -240,7 +240,7 @@ var ocHardKeywordsByLane = map[string][]string{
 // `model` entry, the small id is the `small_model` entry, and the heavy id is
 // the GLM flagship configured for heavy coding lanes.
 const (
-	ocFlashModel = "openrouter/~z-ai/glm-flash-latest"
+	ocFlashModel = "openrouter/deepseek/deepseek-v4.1-flash"
 	ocSmallModel = "openrouter/deepseek/deepseek-v4.1-flash"
 	ocHeavyModel = "openrouter/z-ai/glm-5.2"
 )
@@ -283,10 +283,10 @@ func OpenCodeVariantForTask(lane, task string) string {
 // OpenCodeModelForLane returns the OpenCode main-loop model reference for a
 // lane/task (ADR-0025 §2, directive B): the LANE determines the MODEL, not
 // just the effort variant. Light mechanical lanes ride the small_model
-// (openrouter/deepseek/deepseek-v4.1-flash); coordinators stay on GLM Flash
-// Latest at #low; heavy coding keywords escalate the coder lane to GLM 5.2
+// (openrouter/deepseek/deepseek-v4.1-flash); coordinators stay on DeepSeek V4.1 Flash
+// at #low; heavy coding keywords escalate the coder lane to GLM 5.2
 // (a model switch, replacing the effort step on the same id); the reviewer
-// lane keeps GLM Flash Latest and escalates effort (#low/#high/#max). Model
+// lane keeps DeepSeek V4.1 Flash and escalates effort (#low/#high/#max). Model
 // ids are verified against ~/.config/opencode/opencode.jsonc and `opencode
 // models`. Unknown lanes return "".
 func OpenCodeModelForLane(lane, task string) string {

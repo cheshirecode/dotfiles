@@ -410,7 +410,7 @@ func TestBuildCommand_OpencodeOmitsDashM(t *testing.T) {
 func TestExec_OpencodeAppliesModelViaSessionCreate(t *testing.T) {
 	t.Parallel()
 
-	ocReply := `{"data":{"id":"ses_abc123","model":{"id":"~z-ai/glm-flash-latest#low","providerID":"openrouter"}}}`
+	ocReply := `{"data":{"id":"ses_abc123","model":{"id":"deepseek/deepseek-v4.1-flash#low","providerID":"openrouter"}}}`
 
 	tests := []struct {
 		name       string
@@ -424,32 +424,32 @@ func TestExec_OpencodeAppliesModelViaSessionCreate(t *testing.T) {
 	}{
 		{
 			name:       "opencode with model creates session and launches with -s",
-			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/deepseek/deepseek-v4.1-flash#low"},
 			runCmdOut:  ocReply,
 			wantArgv:   []string{"opencode", "-s", "ses_abc123", "--extra"},
-			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash#low"}}`},
 		},
 		{
 			name:       "oc alias normalizes before session create",
-			resolved:   Resolved{Harness: "oc", Model: "openrouter/~z-ai/glm-flash-latest"},
+			resolved:   Resolved{Harness: "oc", Model: "openrouter/deepseek/deepseek-v4.1-flash"},
 			runCmdOut:  ocReply,
 			wantArgv:   []string{"opencode", "-s", "ses_abc123"},
-			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest"}}`},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash"}}`},
 		},
 		{
 			name:       "session.create failure falls back to plain launch with diagnostic",
-			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/deepseek/deepseek-v4.1-flash#low"},
 			runCmdErr:  errors.New("server down"),
 			wantArgv:   []string{"opencode"},
-			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash#low"}}`},
 			wantStderr: "model=ignored-for-opencode",
 		},
 		{
 			name:       "malformed reply falls back to plain launch with diagnostic",
-			resolved:   Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"},
+			resolved:   Resolved{Harness: "opencode", Model: "openrouter/deepseek/deepseek-v4.1-flash#low"},
 			runCmdOut:  "not json",
 			wantArgv:   []string{"opencode"},
-			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+			wantRunCmd: []string{"opencode", "api", "session.create", "--data", `{"model":{"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash#low"}}`},
 			wantStderr: "model=ignored-for-opencode",
 		},
 		{
@@ -523,7 +523,7 @@ func TestPrintCmdDiagnostic_OpencodeModelAppliedAtSpawn(t *testing.T) {
 		resolved Resolved
 		want     string
 	}{
-		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "openrouter/~z-ai/glm-flash-latest#low"}, want: "model=applied-via-opencode-session-create"},
+		{name: "opencode with model", resolved: Resolved{Harness: "opencode", Model: "openrouter/deepseek/deepseek-v4.1-flash#low"}, want: "model=applied-via-opencode-session-create"},
 		{name: "oc alias with model", resolved: Resolved{Harness: "oc", Model: "m-1"}, want: "model=applied-via-opencode-session-create"},
 		{name: "opencode without model", resolved: Resolved{Harness: "opencode", Model: ""}, want: ""},
 		{name: "claude with model", resolved: Resolved{Harness: "claude", Model: "m-1"}, want: ""},
@@ -546,7 +546,7 @@ func TestCreateOpencodeSession_ModelSplit(t *testing.T) {
 		wantData string
 		wantErr  bool
 	}{
-		{name: "provider with slashed model id and variant", model: "openrouter/~z-ai/glm-flash-latest#low", wantData: `{"model":{"providerID":"openrouter","id":"~z-ai/glm-flash-latest#low"}}`},
+		{name: "provider with slashed model id and variant", model: "openrouter/deepseek/deepseek-v4.1-flash#low", wantData: `{"model":{"providerID":"openrouter","id":"deepseek/deepseek-v4.1-flash#low"}}`},
 		{name: "plain provider/model", model: "anthropic/claude-x", wantData: `{"model":{"providerID":"anthropic","id":"claude-x"}}`},
 		{name: "no slash is malformed", model: "justamodel", wantErr: true},
 		{name: "empty provider is malformed", model: "/model", wantErr: true},

@@ -118,7 +118,7 @@ func TestCycle_CarriesRouterModelForOc(t *testing.T) {
 		t.Fatalf("got rc %d, stderr=%s", rc, stderr.String())
 	}
 	runArgs := strings.Join(mock.findCall("run"), " ")
-	if !strings.Contains(runArgs, "--label fleet.model=openrouter/~z-ai/glm-flash-latest#low") {
+	if !strings.Contains(runArgs, "--label fleet.model=openrouter/deepseek/deepseek-v4.1-flash#low") {
 		t.Errorf("run args %q missing router-resolved oc model label", runArgs)
 	}
 }

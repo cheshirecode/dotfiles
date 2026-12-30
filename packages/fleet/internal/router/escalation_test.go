@@ -122,19 +122,19 @@ func TestOpenCodeVariantForTask(t *testing.T) {
 // through Resolve when the harness settles to opencode without an explicit
 // model: light lanes ride the small model, coordinators stay flash #low,
 // hard coding escalates to GLM 5.2, and the reviewer escalates effort on
-// GLM Flash Latest.
+// DeepSeek V4.1 Flash.
 func TestResolveOpenCodeEffortTiering(t *testing.T) {
 	tests := []struct {
 		name      string
 		req       Request
 		wantModel string
 	}{
-		{"coordinator lane starts low", Request{Lane: "orchestrator", Harness: "oc"}, "openrouter/~z-ai/glm-flash-latest#low"},
+		{"coordinator lane starts low", Request{Lane: "orchestrator", Harness: "oc"}, "openrouter/deepseek/deepseek-v4.1-flash#low"},
 		{"mechanic rides the small model", Request{Lane: "mechanic", Harness: "oc"}, "openrouter/deepseek/deepseek-v4.1-flash"},
-		{"plain coder stays low", Request{Lane: "coder", Harness: "oc", Task: "fix the typo"}, "openrouter/~z-ai/glm-flash-latest#low"},
+		{"plain coder stays low", Request{Lane: "coder", Harness: "oc", Task: "fix the typo"}, "openrouter/deepseek/deepseek-v4.1-flash#low"},
 		{"hard coder escalates to glm 5.2", Request{Lane: "coder", Harness: "oc", Task: "refactor the router package"}, "openrouter/z-ai/glm-5.2"},
-		{"reviewer starts low, escalates on deep keywords", Request{Lane: "reviewer", Harness: "oc", Task: "security audit of the auth path"}, "openrouter/~z-ai/glm-flash-latest#high"},
-		{"coordinator pressure task stays low", Request{Lane: "orchestrator", Harness: "oc", Task: "incident storm"}, "openrouter/~z-ai/glm-flash-latest#low"},
+		{"reviewer starts low, escalates on deep keywords", Request{Lane: "reviewer", Harness: "oc", Task: "security audit of the auth path"}, "openrouter/deepseek/deepseek-v4.1-flash#high"},
+		{"coordinator pressure task stays low", Request{Lane: "orchestrator", Harness: "oc", Task: "incident storm"}, "openrouter/deepseek/deepseek-v4.1-flash#low"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,8 +164,8 @@ func TestResolveOpenCodeFallbackLadder(t *testing.T) {
 	if res.Harness != "opencode" {
 		t.Fatalf("harness = %q, want opencode", res.Harness)
 	}
-	if res.Model != "openrouter/~z-ai/glm-flash-latest#low" {
-		t.Errorf("fallback model = %q, want openrouter/~z-ai/glm-flash-latest#low", res.Model)
+	if res.Model != "openrouter/deepseek/deepseek-v4.1-flash#low" {
+		t.Errorf("fallback model = %q, want openrouter/deepseek/deepseek-v4.1-flash#low", res.Model)
 	}
 
 	env = testEnv(
@@ -211,11 +211,11 @@ func TestOpenCodeVariantForTaskCoordinatorClamp(t *testing.T) {
 
 // TestOpenCodeModelForLane pins the lane-to-model mapping (verified against
 // ~/.config/opencode/opencode.jsonc and `opencode models`): light lanes ride
-// the small model, coordinators stay GLM Flash Latest #low, heavy coding
-// keywords escalate to GLM 5.2, and the reviewer keeps the GLM Flash effort
+// the small model, coordinators stay DeepSeek V4.1 Flash #low, heavy coding
+// keywords escalate to GLM 5.2, and the reviewer keeps the DeepSeek V4.1 Flash effort
 // ladder.
 func TestOpenCodeModelForLane(t *testing.T) {
-	const flash = "openrouter/~z-ai/glm-flash-latest"
+	const flash = "openrouter/deepseek/deepseek-v4.1-flash"
 	const small = "openrouter/deepseek/deepseek-v4.1-flash"
 	const heavy = "openrouter/z-ai/glm-5.2"
 
@@ -238,5 +238,24 @@ func TestOpenCodeModelForLane(t *testing.T) {
 		if got := OpenCodeModelForLane(tt.lane, tt.task); got != tt.want {
 			t.Errorf("OpenCodeModelForLane(%q, %q) = %q, want %q", tt.lane, tt.task, got, tt.want)
 		}
+	}
+}
+
+// TestOpenCodeModelForLane_NoRetiredFlashLatest guards against reintroducing
+// the unavailable floating alias ~z-ai/glm-flash-latest in any lane default or
+// task escalation.
+func TestOpenCodeModelForLane_NoRetiredFlashLatest(t *testing.T) {
+	lanes := []string{"orchestrator", "mechanic", "coder", "reviewer"}
+	tasks := []string{"", "fix typo", "refactor parser", "security audit", "incident storm"}
+	for _, lane := range lanes {
+		for _, task := range tasks {
+			got := OpenCodeModelForLane(lane, task)
+			if strings.Contains(got, "glm-flash-latest") {
+				t.Errorf("OpenCodeModelForLane(%q, %q) = %q uses retired alias glm-flash-latest", lane, task, got)
+			}
+		}
+	}
+	if got := OpenCodeModelForLane("orchestrator", ""); got != "openrouter/deepseek/deepseek-v4.1-flash#low" {
+		t.Errorf("orchestrator default = %q, want openrouter/deepseek/deepseek-v4.1-flash#low", got)
 	}
 }

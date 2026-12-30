@@ -278,7 +278,7 @@ func PrintCmdDiagnostic(resolved Resolved) string {
 // model via `opencode api session.create` and returns the new session id.
 // The model string is `providerID/modelID[#variant]`; the provider is the
 // first segment before the first slash (model ids may themselves contain
-// slashes, e.g. `openrouter/~z-ai/glm-flash-latest#low`).
+// slashes, e.g. `openrouter/deepseek/deepseek-v4.1-flash#low`).
 func createOpencodeSession(ctx context.Context, model string, env Env) (string, error) {
 	provider, id, ok := strings.Cut(model, "/")
 	if !ok || provider == "" || id == "" {

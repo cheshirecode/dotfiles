@@ -392,3 +392,14 @@ type quotaCycleCall struct {
 }
 
 var errPreflight = errors.New("preflight failed")
+
+// TestQuotaFailoverModel_NotRetiredFlashLatest guards against reintroducing
+// the unavailable floating alias ~z-ai/glm-flash-latest as the failover model.
+func TestQuotaFailoverModel_NotRetiredFlashLatest(t *testing.T) {
+	if strings.Contains(QuotaFailoverModel, "glm-flash-latest") {
+		t.Fatalf("QuotaFailoverModel = %q uses retired alias glm-flash-latest", QuotaFailoverModel)
+	}
+	if QuotaFailoverModel != "openrouter/deepseek/deepseek-v4.1-flash#low" {
+		t.Fatalf("QuotaFailoverModel = %q, want openrouter/deepseek/deepseek-v4.1-flash#low", QuotaFailoverModel)
+	}
+}
