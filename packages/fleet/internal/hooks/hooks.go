@@ -80,6 +80,8 @@ func Evaluate(ctx context.Context, in Input, env PolicyEnv) Decision {
 	switch classifyTool(in.Tool) {
 	case kindEdit:
 		return evaluateEdit(in.Args)
+	case kindRead:
+		return evaluateRead(in.Args)
 	case kindShell:
 		return evaluateShell(in.Args)
 	case kindWeb:
@@ -107,6 +109,7 @@ type toolKind int
 const (
 	kindEdit toolKind = iota
 	kindShell
+	kindRead // B1: read tools — path-scoped so coordinators delegate codebase reads
 	kindWeb
 	kindOther
 	kindUnknownTool
@@ -132,6 +135,22 @@ var shellTools = map[string]bool{
 	"run_shell_command": true,
 }
 
+// readTools are LLM-level read tools that a coordinator must not point at repo
+// source files or huge transcripts. evaluateRead reuses pathAllowed (the same
+// scratch allowlist as edits) so reads are symmetric with edits: only /tmp,
+// fleet state, and Antigravity brain are directly readable.
+var readTools = map[string]bool{
+	"read_file":  true,
+	"read":       true,
+	"readfile":   true,
+	"view_file":  true,
+	"view":       true,
+	"cat_file":   true,
+	"grep":       true,
+	"glob":       true,
+	"search":     true,
+}
+
 var webTools = map[string]bool{
 	"search_web":       true,
 	"websearch":        true,
@@ -151,6 +170,8 @@ func classifyTool(tool string) toolKind {
 		return kindEdit
 	case shellTools[name]:
 		return kindShell
+	case readTools[name]:
+		return kindRead
 	case webTools[name]:
 		return kindWeb
 	default:
@@ -177,8 +198,31 @@ func evaluateEdit(args map[string]any) Decision {
 	}
 }
 
-// pathAllowed reports whether an edit target is in a permitted scratch area:
-// /tmp, the fleet state directory, or an Antigravity brain directory.
+// evaluateRead applies the orchestrator guard to LLM-level read tools
+// (read_file, grep, glob, search, ...). It reuses pathAllowed so reads are
+// symmetric with edits: a coordinator may read scratch (/tmp, fleet state,
+// Antigravity brain) but must delegate reads of repo source files or huge
+// .jsonl transcripts to a worker lane.
+func evaluateRead(args map[string]any) Decision {
+	path := argPath(args)
+	if path == "" {
+		// Tool can't reveal its target — fail closed.
+		return Decision{
+			Decision: DecisionDeny,
+			Reason:   "fleet-orchestrator guard: could not determine the target path of this read; failing closed. " + delegationHint(),
+		}
+	}
+	if pathAllowed(path) {
+		return Decision{Decision: DecisionAllow}
+	}
+	return Decision{
+		Decision: DecisionDeny,
+		Reason: fmt.Sprintf("fleet-orchestrator guard: direct read of %q is blocked; delegate codebase reads to a worker lane. %s", path, delegationHint()),
+	}
+}
+
+// pathAllowed reports whether an edit or read target is in a permitted scratch
+// area: /tmp, the fleet state directory, or an Antigravity brain directory.
 func pathAllowed(path string) bool {
 	p := filepath.Clean(path)
 	if p == "/tmp" || strings.HasPrefix(p, "/tmp/") {
@@ -306,11 +350,23 @@ func argCommand(args map[string]any) string {
 	return ""
 }
 
+// approvedStandalone are non-mutating, non-reading shell commands a coordinator
+// may run directly. Read tools (cat, head, tail, wc, grep, rg, zg, find) were
+// removed in B1 so a coordinator cannot bypass kindRead via the shell; they are
+// instead path-scoped via shellReadTools so scratch/fleet-state/brain reads
+// remain allowed while repo-source reads are denied.
 var approvedStandalone = map[string]bool{
-	"ls": true, "cat": true, "head": true, "tail": true, "wc": true,
-	"find": true, "grep": true, "rg": true, "zg": true, "which": true,
+	"ls": true, "which": true,
 	"pwd": true, "stat": true, "file": true, "test": true, "[": true,
 	"echo": true, "printf": true, "true": true, "false": true,
+}
+
+// shellReadTools are shell commands that read file contents; they are path-
+// scoped so a coordinator may read scratch (/tmp, fleet state, brain) but
+// must delegate repo-source reads to a worker.
+var shellReadTools = map[string]bool{
+	"cat": true, "head": true, "tail": true, "wc": true,
+	"grep": true, "rg": true, "zg": true, "find": true,
 }
 
 var knownDenials = map[string]string{
@@ -351,6 +407,8 @@ var fleetOrchestratorAllowed = map[string]bool{
 	"telemetry": true, "who": true, "discover": true, "gen": true,
 	"mail": true, "report": true, "busy": true, "bridge": true,
 	"ready-to-cycle": true, "doctor": true, "sweep": true, "layout": true,
+	"route":   true, // B1: ADR-0025 §4 zero-LLM deterministic router probe
+	"station": true, // Owner directive: allow orchestrators to manage/reload station daemon
 }
 
 var fleetOrchestratorDenials = map[string]string{
@@ -358,7 +416,6 @@ var fleetOrchestratorDenials = map[string]string{
 	"await":      "fleet await blocks the coordinator turn; dispatch async with fleet new/send and yield the turn so fleet report wakes you",
 	"agent-exec": "fleet agent-exec starts an interactive agent session directly; delegate with fleet new instead",
 	"setup":      "fleet setup mutates harness configuration and is not allowed in orchestrator sessions",
-	"station":    "fleet station manages the daemon lifecycle and is not allowed in orchestrator sessions",
 	"hook":       "fleet hook is an internal hook handler and is not an orchestrator control command",
 }
 
@@ -480,6 +537,10 @@ func segmentAllowed(seg string) (bool, string) {
 		if follow, flag := tailHasFollow(args); follow {
 			return false, fmt.Sprintf("tail %s blocks the coordinator turn — dispatch async via fleet new/send and yield the turn", flag)
 		}
+		// B1: path-scope file args so a coordinator cannot read repo source.
+		if allowed, reason := shellReadPathAllowed("tail", args); !allowed {
+			return false, reason
+		}
 		return true, ""
 	case "git":
 		if len(args) == 0 {
@@ -491,6 +552,22 @@ func segmentAllowed(seg string) (bool, string) {
 		if args[0] == "branch" {
 			if allowed, reason := gitBranchAllowed(args[1:]); !allowed {
 				return false, reason
+			}
+		}
+		// B1: deny show/diff/log when an arg names a repo path outside
+		// scratch. A bare rev (HEAD, HEAD~1, sha) is not path-like and stays
+		// allowed; only path-shaped args (contains "/", ends in a source
+		// extension, or is "."/"..") are blocked.
+		if args[0] == "show" || args[0] == "diff" || args[0] == "log" {
+			for _, a := range args[1:] {
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				if looksLikePath(a) && !pathAllowed(a) {
+					return false, fmt.Sprintf(
+						"git %s with path arg %q reads repo code; delegate to a worker lane. %s",
+						args[0], a, delegationHint())
+				}
 			}
 		}
 		return true, ""
@@ -509,6 +586,17 @@ func segmentAllowed(seg string) (bool, string) {
 				return false, fmt.Sprintf("find primary %q mutates the filesystem", a)
 			}
 		}
+		// B1: path-scope the search root so repo-wide finds are delegated.
+		if allowed, reason := findRootAllowed(args); !allowed {
+			return false, reason
+		}
+		return true, ""
+	case "cat", "head", "wc", "grep", "rg", "zg":
+		// B1: shell read tools — path-scope so a coordinator cannot bypass
+		// kindRead via cat/grep/rg/etc. of repo source files.
+		if allowed, reason := shellReadPathAllowed(name, args); !allowed {
+			return false, reason
+		}
 		return true, ""
 	}
 	if approvedStandalone[name] {
@@ -518,6 +606,96 @@ func segmentAllowed(seg string) (bool, string) {
 		return false, fmt.Sprintf("command %q is not allowed: %s", name, hint)
 	}
 	return false, fmt.Sprintf("command %q is not on the orchestrator read-only allowlist", name)
+}
+
+// isEnvAssignment field helper — see shellReadPathAllowed for the B1 path
+// scoping that reuses pathAllowed so coordinators delegate codebase reads.
+
+// sourceExts are file extensions that mark a bare token as a repo source path
+// (used by looksLikePath). The list is intentionally short: the goal is to
+// catch path-like args, not to enumerate every possible file.
+var sourceExts = []string{
+	".go", ".jsonl", ".md", ".sh", ".toml", ".json",
+	".yaml", ".yml", ".txt", ".ts", ".tsx", ".js", ".jsx",
+	".py", ".rs", ".c", ".h", ".cpp", ".hpp",
+}
+
+// looksLikePath reports whether a shell token resembles a filesystem path: it
+// contains "/", is "."/"..", is a "./" or "../" relative path, or ends with a
+// known source extension. Bare words like "TODO" or a regex pattern like
+// ".pattern" do not match.
+func looksLikePath(s string) bool {
+	if strings.Contains(s, "/") {
+		return true
+	}
+	if s == "." || s == ".." {
+		return true
+	}
+	if strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") {
+		return true
+	}
+	for _, ext := range sourceExts {
+		if strings.HasSuffix(s, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellReadPathAllowed checks a shell read command's non-flag args: any arg
+// that looks like a path must be in pathAllowed (scratch / fleet state /
+// brain). A repo-source path or a huge .jsonl transcript outside those roots
+// is denied so the coordinator delegates the read to a worker lane. Redirect
+// operators and their targets are skipped — checkRedirect already validated
+// them.
+func shellReadPathAllowed(name string, args []string) (bool, string) {
+	skipNext := false
+	for _, a := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if strings.ContainsAny(a, "<>") {
+			// Redirect operator or fd-dup token; the target is either
+			// attached (2>/dev/null) or the next bare field (2> /dev/null).
+			// checkRedirect already validated the target path.
+			if strings.HasSuffix(a, ">") || strings.HasSuffix(a, "<") {
+				skipNext = true
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if !looksLikePath(a) {
+			continue
+		}
+		if pathAllowed(a) {
+			continue
+		}
+		return false, fmt.Sprintf(
+			"%s of repo path %q is blocked; delegate codebase reads to a worker lane. %s",
+			name, a, delegationHint())
+	}
+	return true, ""
+}
+
+// findRootAllowed checks a find command's search roots (the non-flag args
+// before the first expression primary). A root outside pathAllowed is denied
+// so the coordinator delegates repo-wide searches to a worker.
+func findRootAllowed(args []string) (bool, string) {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			break // expression starts; roots are settled
+		}
+		if pathAllowed(a) {
+			continue
+		}
+		return false, fmt.Sprintf(
+			"find of repo path %q is blocked; delegate codebase searches to a worker lane. %s",
+			a, delegationHint())
+	}
+	return true, ""
 }
 
 func isEnvAssignment(field string) bool {

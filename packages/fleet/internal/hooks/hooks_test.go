@@ -216,7 +216,9 @@ func TestEvaluate_Passthrough(t *testing.T) {
 	t.Run("non-guarded tool in orchestrator passes", func(t *testing.T) {
 		t.Parallel()
 		env := map[string]string{EnvLane: LaneOrchestrator}
-		d := evalWith(t, Input{Tool: "read", Args: map[string]any{"file_path": "/etc/passwd"}}, env, nil)
+		// A genuinely unclassified tool (not edit/shell/read/web) passes through
+		// as kindOther. read_file is now kindRead (B1) and is path-scoped.
+		d := evalWith(t, Input{Tool: "some_unknown_info_tool", Args: map[string]any{"query": "x"}}, env, nil)
 		if d.Decision != DecisionAllow {
 			t.Fatalf("decision = %+v, want allow", d)
 		}
@@ -304,11 +306,11 @@ func TestEvaluate_OrchestratorShell(t *testing.T) {
 		{name: "docker rm denied", command: "docker rm fl0", allow: false},
 		{name: "fleet orchestration allowed", command: "fleet new --role coder -- go fix it", allow: true},
 		{name: "fleet + git chain", command: "fleet ls --all; git branch -a", allow: true},
-		{name: "read-only pipe", command: "cat /etc/os-release | wc -l", allow: true},
-		{name: "grep pipe", command: "grep -r TODO . | head -3", allow: true},
+		{name: "read-only pipe", command: "cat /tmp/os-release | wc -l", allow: true},
+		{name: "grep pipe", command: "grep -r TODO /tmp/scratch | head -3", allow: true},
 		{name: "redirect to tmp", command: "git diff > /tmp/diff.txt", allow: true},
 		{name: "append to tmp", command: "ls >> /tmp/list.txt", allow: true},
-		{name: "redirect to devnull", command: "cat /etc/os-release > /dev/null", allow: true},
+		{name: "redirect to devnull", command: "cat /tmp/os-release > /dev/null", allow: true},
 		{name: "redirect outside tmp denied", command: "git diff > /repo/diff.txt", allow: false},
 		{name: "second redirect denied", command: "git diff > /tmp/a.txt && git status > /repo/b.txt", allow: false},
 		{name: "or-chain mutation denied", command: "git status || rm -rf /tmp/x", allow: false},
@@ -648,7 +650,7 @@ func TestEvaluate_OrchestratorShellParsing(t *testing.T) {
 			"ls 1>&2",
 			"ls >&2",
 			"git diff > /tmp/d.txt 2>&1",
-			"cat /etc/os-release 2>/dev/null 1>&2",
+			"cat /tmp/os-release 2>/dev/null 1>&2",
 			"ls /tmp &> /tmp/both.txt",
 			"ls /tmp &>> /tmp/both.txt",
 		} {
@@ -930,10 +932,9 @@ func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
 			wantSubstr: "not allowed",
 		},
 		{
-			name:       "fleet station serve denied",
-			command:    "fleet station serve",
-			allow:      false,
-			wantSubstr: "not allowed",
+			name:    "fleet station serve allowed",
+			command: "fleet station serve",
+			allow:   true,
 		},
 		{
 			name:       "fleet hook denied",
@@ -1080,12 +1081,214 @@ func TestEvaluate_OrchestratorWebResearchTools(t *testing.T) {
 		}
 	})
 
-	t.Run("fleet_run_and_station_remain_blocked", func(t *testing.T) {
+	t.Run("fleet_station_allowed_while_run_and_git_commit_remain_blocked", func(t *testing.T) {
 		t.Parallel()
-		for _, cmd := range []string{"fleet run -- echo hi", "fleet station reload", "fleet station serve"} {
+		for _, cmd := range []string{"fleet station reload", "fleet station serve", "fleet station status"} {
+			if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, orchEnv, nil); d.Decision != DecisionAllow {
+				t.Fatalf("command %q: decision = %+v, want allow", cmd, d)
+			}
+		}
+		for _, cmd := range []string{"fleet run -- echo hi", "git commit -m test"} {
 			if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, orchEnv, nil); d.Decision != DecisionDeny {
 				t.Fatalf("command %q: decision = %+v, want deny", cmd, d)
 			}
 		}
 	})
+}
+
+// ---- B1: kindRead + shell read scoping + route + git path-arg guard ----
+
+func TestEvaluate_OrchestratorReads(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+
+	t.Run("kindRead denies repo source reads", func(t *testing.T) {
+		t.Parallel()
+		tools := []string{"read_file", "read", "readfile", "grep", "glob", "search", "view_file", "view", "cat_file"}
+		for _, tool := range tools {
+			t.Run(tool, func(t *testing.T) {
+				t.Parallel()
+				in := Input{Tool: tool, Args: map[string]any{"file_path": "/srv/repo/main.go"}}
+				d := evalWith(t, in, env, nil)
+				if d.Decision != DecisionDeny {
+					t.Fatalf("tool %q repo read: %+v, want deny", tool, d)
+				}
+				if !strings.Contains(d.Reason, "delegate") && !strings.Contains(d.Reason, "FLEET_ALLOW_DIRECT") {
+					t.Fatalf("tool %q deny reason %q missing delegation hint", tool, d.Reason)
+				}
+			})
+		}
+	})
+
+	t.Run("kindRead allows scratch / fleet state / brain reads", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, tool, path string
+		}{
+			{"tmp", "read_file", "/tmp/scratch/notes.md"},
+			{"tmp opencode", "read_file", "/tmp/opencode/brief.md"},
+			{"fleet state", "read", "/srv/x/.local/state/herdr-fleet/bridge/lin.md"},
+			{"brain", "read_file", "/srv/x/.gemini/antigravity-1/brain/notes.md"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				in := Input{Tool: tc.tool, Args: map[string]any{"file_path": tc.path}}
+				d := evalWith(t, in, env, nil)
+				if d.Decision != DecisionAllow {
+					t.Fatalf("scratch read %q %q: %+v, want allow", tc.tool, tc.path, d)
+				}
+			})
+		}
+	})
+
+	t.Run("kindRead fails closed on missing path", func(t *testing.T) {
+		t.Parallel()
+		in := Input{Tool: "read_file", Args: map[string]any{"query": "x"}}
+		d := evalWith(t, in, env, nil)
+		if d.Decision != DecisionDeny {
+			t.Fatalf("missing path: %+v, want deny", d)
+		}
+	})
+}
+
+func TestEvaluate_OrchestratorShellReadScoping(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	eval := func(command string) Decision {
+		return evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": command}}, env, nil)
+	}
+
+	t.Run("shell read tools deny repo paths", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, cmd string
+		}{
+			{"cat repo file", "cat /srv/repo/main.go"},
+			{"rg repo dir", "rg TODO /srv/repo/packages/"},
+			{"zg repo dir", "zg TODO /srv/repo/"},
+			{"grep repo dir", "grep -r TODO /srv/repo/"},
+			{"head repo file", "head -5 /srv/repo/main.go"},
+			{"tail repo file", "tail -n 20 /srv/repo/main.go"},
+			{"wc repo file", "wc -l /srv/repo/main.go"},
+			{"find repo dir", "find /srv/repo -name '*.go'"},
+			{"find dot", "find . -name '*.go'"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if d := eval(tc.cmd); d.Decision != DecisionDeny {
+					t.Fatalf("%q: %+v, want deny", tc.cmd, d)
+				}
+			})
+		}
+	})
+
+	t.Run("shell read tools allow scratch paths", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, cmd string
+		}{
+			{"cat tmp", "cat /tmp/scratch/x.md"},
+			{"cat fleet state", "cat /srv/x/.local/state/herdr-fleet/bridge/lin.md"},
+			{"rg tmp", "rg TODO /tmp/scratch/"},
+			{"find tmp", "find /tmp -name '*.go'"},
+			{"grep tmp", "grep TODO /tmp/scratch/file"},
+			{"head tmp", "head -5 /tmp/scratch/file"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if d := eval(tc.cmd); d.Decision != DecisionAllow {
+					t.Fatalf("%q: %+v, want allow", tc.cmd, d)
+				}
+			})
+		}
+	})
+}
+
+func TestEvaluate_OrchestratorGitPathArgs(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	eval := func(command string) Decision {
+		return evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": command}}, env, nil)
+	}
+
+	t.Run("git show/diff/log deny repo path args", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, cmd string
+		}{
+			{"git show colon path", "git show HEAD:bin/leak-guard.sh"},
+			{"git show repo file", "git show HEAD:packages/fleet/internal/hooks/hooks.go"},
+			{"git diff path", "git diff HEAD~1 -- packages/"},
+			{"git log path", "git log -- packages/"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if d := eval(tc.cmd); d.Decision != DecisionDeny {
+					t.Fatalf("%q: %+v, want deny", tc.cmd, d)
+				}
+			})
+		}
+	})
+
+	t.Run("git bare revs still allowed", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, cmd string
+		}{
+			{"git show rev", "git show HEAD"},
+			{"git log oneline", "git log --oneline -5"},
+			{"git diff", "git diff"},
+			{"git status", "git status"},
+			{"git branch -a", "git branch -a"},
+			{"git diff stat", "git diff --stat"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if d := eval(tc.cmd); d.Decision != DecisionAllow {
+					t.Fatalf("%q: %+v, want allow", tc.cmd, d)
+				}
+			})
+		}
+	})
+}
+
+func TestEvaluate_OrchestratorFleetRoute(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	cases := []string{
+		"fleet route --lane coder",
+		"fleet route --lane coder --task 'refactor it'",
+		"fleet route --lane mechanic",
+		"fleet route --lane coder --json",
+	}
+	for _, cmd := range cases {
+		t.Run(cmd, func(t *testing.T) {
+			t.Parallel()
+			d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, env, nil)
+			if d.Decision != DecisionAllow {
+				t.Fatalf("%q: %+v, want allow", cmd, d)
+			}
+		})
+	}
+}
+
+func TestEvaluate_WorkerLanes_UnrestrictedReads(t *testing.T) {
+	t.Parallel()
+	workerLanes := []string{"fleet-coder", "fleet-mechanic", "fleet-reviewer"}
+	for _, lane := range workerLanes {
+		t.Run(lane, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{EnvLane: lane}
+			in := Input{Tool: "read_file", Args: map[string]any{"file_path": "/srv/repo/main.go"}}
+			d := evalWith(t, in, env, nil)
+			if d.Decision != DecisionAllow {
+				t.Fatalf("worker lane %q read_file: %+v, want allow", lane, d)
+			}
+		})
+	}
 }
