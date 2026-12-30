@@ -667,3 +667,139 @@ func TestProbeTerminalOpenCodeTurnCap(t *testing.T) {
 		})
 	}
 }
+
+// TestProbeTerminalOpenCodeDBWiring proves ProbeTerminal prefers OpenCodeTurnCount
+// when opencode.db + sqlite3 are available (ok), falls back to term.Turn on
+// absent/unknown, and does not mask broken.
+func TestProbeTerminalOpenCodeDBWiring(t *testing.T) {
+	footer := "18.0K (2%) · $0.00 · 98% cache\n"
+	client := hc.New(stubRunner{stdout: footer})
+
+	writeFakeSQLite := func(t *testing.T, dir, script string) {
+		t.Helper()
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatalf("mkdir bin: %v", err)
+		}
+		path := filepath.Join(binDir, "sqlite3")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatalf("write fake sqlite3: %v", err)
+		}
+		t.Setenv("PATH", binDir)
+	}
+
+	writeDummyDB := func(t *testing.T, xdgData string) {
+		t.Helper()
+		dbDir := filepath.Join(xdgData, "opencode")
+		if err := os.MkdirAll(dbDir, 0o700); err != nil {
+			t.Fatalf("mkdir opencode: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dbDir, "opencode.db"), []byte{}, 0o600); err != nil {
+			t.Fatalf("write opencode.db: %v", err)
+		}
+	}
+
+	t.Run("ok prefers opencode.db count over term.Turn", func(t *testing.T) {
+		dir := t.TempDir()
+		writeDummyDB(t, dir)
+		writeFakeSQLite(t, dir, "echo 27")
+		getenv := func(k string) string {
+			if k == "XDG_DATA_HOME" {
+				return dir
+			}
+			return ""
+		}
+		term := hc.Terminal{
+			Address: "t1",
+			Turn:    3,
+			Labels: map[string]string{
+				"fleet.harness": "opencode",
+				"fleet.session": "ses_real_27",
+			},
+		}
+		got := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 150000, Turns: 25}, getenv)
+		if got.State != "ok" {
+			t.Fatalf("State = %q, want ok (detail=%q)", got.State, got.Detail)
+		}
+		if got.Turns != 27 || !got.HasTurns {
+			t.Fatalf("Turns = %d HasTurns = %v, want 27/true (got=%+v)", got.Turns, got.HasTurns, got)
+		}
+		if !got.NeedsCycle || got.Reason != "turns" {
+			t.Fatalf("NeedsCycle = %v Reason = %q, want true/turns", got.NeedsCycle, got.Reason)
+		}
+	})
+
+	t.Run("absent db falls back to term.Turn", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeSQLite(t, dir, "echo 99")
+		getenv := func(k string) string {
+			if k == "XDG_DATA_HOME" {
+				return dir
+			}
+			return ""
+		}
+		term := hc.Terminal{
+			Address: "t1",
+			Turn:    6,
+			Labels: map[string]string{
+				"fleet.harness": "opencode",
+				"fleet.session": "ses_missing_db",
+			},
+		}
+		got := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 150000, Turns: 25}, getenv)
+		if got.State != "ok" || got.Turns != 6 || !got.HasTurns || got.NeedsCycle {
+			t.Fatalf("absent fallback got %+v, want ok/turns=6/has=true/cycle=false", got)
+		}
+	})
+
+	t.Run("unknown empty session id falls back to term.Turn", func(t *testing.T) {
+		dir := t.TempDir()
+		writeDummyDB(t, dir)
+		writeFakeSQLite(t, dir, "echo 99")
+		getenv := func(k string) string {
+			if k == "XDG_DATA_HOME" {
+				return dir
+			}
+			return ""
+		}
+		term := hc.Terminal{
+			Address: "t1",
+			Turn:    4,
+			Labels:  map[string]string{"fleet.harness": "opencode"},
+		}
+		got := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 150000, Turns: 25}, getenv)
+		if got.State != "ok" || got.Turns != 4 || !got.HasTurns || got.NeedsCycle {
+			t.Fatalf("unknown fallback got %+v, want ok/turns=4/has=true/cycle=false", got)
+		}
+	})
+
+	t.Run("broken sqlite query is not masked by term.Turn", func(t *testing.T) {
+		dir := t.TempDir()
+		writeDummyDB(t, dir)
+		writeFakeSQLite(t, dir, "echo 'Error: corrupt' >&2; exit 1")
+		getenv := func(k string) string {
+			if k == "XDG_DATA_HOME" {
+				return dir
+			}
+			return ""
+		}
+		term := hc.Terminal{
+			Address: "t1",
+			Turn:    2,
+			Labels: map[string]string{
+				"fleet.harness": "opencode",
+				"fleet.session": "ses_broken",
+			},
+		}
+		got := ProbeTerminal(context.Background(), client, term, Caps{Tokens: 150000, Turns: 25}, getenv)
+		if got.State != "broken" {
+			t.Fatalf("State = %q, want broken (must not mask broken probe; got=%+v)", got.State, got)
+		}
+		if got.HasTurns || got.Turns != 0 {
+			t.Fatalf("Turns = %d HasTurns = %v, want 0/false on broken probe", got.Turns, got.HasTurns)
+		}
+		if !strings.Contains(got.Detail, "sqlite3") {
+			t.Fatalf("Detail = %q, want mention of sqlite3 failure", got.Detail)
+		}
+	})
+}

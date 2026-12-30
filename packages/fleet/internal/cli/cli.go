@@ -2588,15 +2588,26 @@ func cmdTelemetry(ctx context.Context, args []string, deps Deps) int {
 	if res.HasTokens {
 		tok = strconv.Itoa(res.Tokens)
 	}
+	turns := "unknown"
+	if res.HasTurns {
+		turns = strconv.Itoa(res.Turns)
+	}
+	steps := "unknown"
+	if res.HasSteps {
+		steps = strconv.Itoa(res.Steps)
+	}
 	_, _ = fmt.Fprintf(
 		deps.Stdout,
-		"%s harness=%s state=%s tokens=%s threshold=%d needs_cycle=%t source=%s\n",
+		"%s harness=%s state=%s tokens=%s threshold=%d needs_cycle=%t reason=%s turns=%s steps=%s source=%s\n",
 		target,
 		dashOr(res.Harness),
 		res.State,
 		tok,
 		res.Threshold,
 		res.NeedsCycle,
+		dashOr(res.Reason),
+		turns,
+		steps,
 		res.Source,
 	)
 	return 0
