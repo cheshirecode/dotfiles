@@ -166,6 +166,9 @@ alias docker-cleanup='docker container prune -f; docker image prune -f; docker r
 # Claude Code alias
 alias claude-yolo='claude --dangerously-skip-permissions'
 
+# Antigravity CLI alias
+alias agy-yolo='agy --dangerously-skip-permissions'
+
 #------------------------------------------////
 ## ENVIRONMENT VARIABLES
 #------------------------------------------////
