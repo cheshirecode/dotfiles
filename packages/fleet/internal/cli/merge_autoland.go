@@ -13,6 +13,7 @@ import (
 type mergeEnqueueOptions struct {
 	target  string
 	base    string
+	cardID  string
 	jsonOut bool
 	commit  bool
 	message string
@@ -34,6 +35,14 @@ func parseMergeEnqueueArgs(args []string) (mergeEnqueueOptions, error) {
 			opts.base, i = v, next
 		case strings.HasPrefix(arg, "--base="):
 			opts.base = strings.TrimPrefix(arg, "--base=")
+		case arg == "--card":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				return opts, err
+			}
+			opts.cardID, i = v, next
+		case strings.HasPrefix(arg, "--card="):
+			opts.cardID = strings.TrimPrefix(arg, "--card=")
 		case arg == "--message" || arg == "-m":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
@@ -75,7 +84,7 @@ func runMergeEnqueueWithAutoland(ctx context.Context, args []string, deps Deps) 
 	stateDir := config.StateDir(deps.Getenv)
 
 	if opts.commit {
-		res, err := merge.CommitAndEnqueue(ctx, stateDir, opts.target, opts.base, opts.message, merge.CommitOptions{})
+		res, err := merge.CommitAndEnqueue(ctx, stateDir, opts.target, opts.base, opts.message, merge.CommitOptions{CardID: opts.cardID})
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
 			return 1
@@ -94,7 +103,7 @@ func runMergeEnqueueWithAutoland(ctx context.Context, args []string, deps Deps) 
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: getwd: %v\n", err)
 		return 1
 	}
-	item, err := merge.Enqueue(ctx, repoDir, stateDir, opts.target, opts.base)
+	item, err := merge.EnqueueWithCard(ctx, repoDir, stateDir, opts.target, opts.base, opts.cardID)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: merge enqueue: %v\n", err)
 		return 1

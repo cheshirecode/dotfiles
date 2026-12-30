@@ -51,6 +51,9 @@ func formatMergeEscalationBody(space string, iso merge.IsolatedItem) string {
 	if iso.ID != "" {
 		fmt.Fprintf(&b, " id=%s", iso.ID)
 	}
+	if iso.CardID != "" {
+		fmt.Fprintf(&b, " card_id=%s", iso.CardID)
+	}
 	if iso.BaseSHA != "" {
 		fmt.Fprintf(&b, "\nbase_sha: %s", iso.BaseSHA)
 	}

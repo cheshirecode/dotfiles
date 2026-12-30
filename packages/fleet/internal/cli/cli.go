@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cheshirecode/fleet/internal/agent"
+	"github.com/cheshirecode/fleet/internal/board"
 	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/brief"
 	"github.com/cheshirecode/fleet/internal/config"
@@ -5976,6 +5977,7 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 	checkCmd := ""
 	notifyLineage := ""
 	space := ""
+	pruneWorktree := false
 	dryRun := false
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
@@ -6017,6 +6019,8 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 			space, i = v, next
 		case strings.HasPrefix(arg, "--space="):
 			space = strings.TrimPrefix(arg, "--space=")
+		case arg == "--prune-worktree":
+			pruneWorktree = true
 		case arg == "--dry-run":
 			dryRun = true
 		case arg == "--json":
@@ -6044,6 +6048,11 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if !dryRun {
+		stateDir := config.StateDir(deps.Getenv)
+		syncBoardCardsAfterMerge(stateDir, res.MergedItems, res.Isolated, deps.Stderr)
+		if pruneWorktree && len(res.MergedItems) > 0 {
+			pruneMergedWorktrees(ctx, repoDir, res.MergedItems, deps.Stderr)
+		}
 		targetLineage := resolveMergeNotifyLineage(notifyLineage, deps.Getenv)
 		if targetLineage != "" && len(res.Isolated) > 0 {
 			escalateIsolatedItems(ctx, targetLineage, resolveMergeSpace(repoDir, space), res.Isolated, deps)
@@ -6087,6 +6096,127 @@ func cmdMergeRun(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	return rc
+}
+
+func syncBoardCardsAfterMerge(stateDir string, merged []merge.Item, isolated []merge.IsolatedItem, stderr io.Writer) {
+	hasCard := false
+	for _, it := range merged {
+		if strings.TrimSpace(it.CardID) != "" {
+			hasCard = true
+			break
+		}
+	}
+	if !hasCard {
+		for _, iso := range isolated {
+			if strings.TrimSpace(iso.CardID) != "" {
+				hasCard = true
+				break
+			}
+		}
+	}
+	if !hasCard {
+		return
+	}
+
+	logExists := false
+	if _, err := os.Stat(filepath.Join(stateDir, board.LogFilename)); err == nil {
+		logExists = true
+	}
+	snapExists := false
+	if _, err := os.Stat(filepath.Join(stateDir, board.SnapshotFilename)); err == nil {
+		snapExists = true
+	}
+	if !logExists && !snapExists {
+		_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: board not found in %s; skipping card status updates\n", stateDir)
+		return
+	}
+
+	b, err := board.Open(stateDir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: open board in %s failed: %v\n", stateDir, err)
+		return
+	}
+	for _, it := range merged {
+		cardID := strings.TrimSpace(it.CardID)
+		if cardID == "" {
+			continue
+		}
+		if _, err := b.Move(cardID, board.ColumnDone); err != nil {
+			_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: move board card %s to %s failed: %v\n", cardID, board.ColumnDone, err)
+		}
+	}
+	for _, iso := range isolated {
+		cardID := strings.TrimSpace(iso.CardID)
+		if cardID == "" {
+			continue
+		}
+		if _, err := b.Move(cardID, board.ColumnBlocked); err != nil {
+			_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: move board card %s to %s failed: %v\n", cardID, board.ColumnBlocked, err)
+		}
+	}
+}
+
+func resolveMainWorktree(ctx context.Context, repoDir string) string {
+	cmd := exec.CommandContext(ctx, "git", "worktree", "list", "--porcelain")
+	cmd.Dir = repoDir
+	out, err := cmd.Output()
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "worktree ") {
+				wt := strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+				if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+					return resolved
+				}
+				return filepath.Clean(wt)
+			}
+		}
+	}
+	clean := filepath.Clean(repoDir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	return clean
+}
+
+func pruneMergedWorktrees(ctx context.Context, repoDir string, merged []merge.Item, stderr io.Writer) {
+	if len(merged) == 0 {
+		return
+	}
+	mainWT := resolveMainWorktree(ctx, repoDir)
+	seen := map[string]bool{}
+	for _, it := range merged {
+		wt := strings.TrimSpace(it.Worktree)
+		if wt == "" {
+			continue
+		}
+		info, err := os.Stat(wt)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: stat worktree %s failed: %v\n", wt, err)
+			}
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+		resolved := filepath.Clean(wt)
+		if r, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = r
+		}
+		if resolved == mainWT {
+			continue
+		}
+		if seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		cmd := exec.CommandContext(ctx, "git", "worktree", "remove", resolved)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "fleet: merge run: warning: git worktree remove %s failed: %v: %s\n", resolved, err, strings.TrimSpace(string(out)))
+		}
+	}
 }
 
 func cmdMergeDrop(args []string, deps Deps) int {

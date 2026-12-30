@@ -49,6 +49,8 @@ type CommitOptions struct {
 	LeakGuardPath string
 	// SkipLeakGuard disables running the leak-guard check.
 	SkipLeakGuard bool
+	// CardID optionally links the enqueued item to a board card ID.
+	CardID string
 }
 
 // CommitResult summarizes the outcome of CommitWorktree.
@@ -261,7 +263,7 @@ func CommitAndEnqueue(ctx context.Context, queueDir, worktreePath, base, message
 	if err != nil {
 		return CommitAndEnqueueResult{Commit: cr}, err
 	}
-	item, err := Enqueue(ctx, worktreePath, queueDir, worktreePath, base)
+	item, err := EnqueueWithCard(ctx, worktreePath, queueDir, worktreePath, base, opts.CardID)
 	if err != nil {
 		return CommitAndEnqueueResult{Commit: cr}, err
 	}

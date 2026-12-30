@@ -72,9 +72,9 @@ brief, lineage, worktree, gen-cap, max-tabs, ...).`
 	usageBridgeRead  = "usage: fleet bridge read [--lineage ID]"
 	usageBridgeCheck = "usage: fleet bridge check [--lineage ID | --all | --path FILE] [--max-bytes 3072] [--json]"
 
-	usageMergeEnqueue = "usage: fleet merge enqueue <branch|worktree> [--base main] [--commit] [--message MSG] [--json]"
+	usageMergeEnqueue = "usage: fleet merge enqueue <branch|worktree> [--base main] [--card ID] [--commit] [--message MSG] [--json]"
 	usageMergeList    = "usage: fleet merge list [--json]"
-	usageMergeRun     = "usage: fleet merge run [--base main] [--check CMD] [--notify LINEAGE] [--space NAME] [--dry-run] [--json]"
+	usageMergeRun     = "usage: fleet merge run [--base main] [--check CMD] [--notify LINEAGE] [--space NAME] [--prune-worktree] [--dry-run] [--json]"
 	usageMergeDrop    = "usage: fleet merge drop <id> [--json]"
 )
 
