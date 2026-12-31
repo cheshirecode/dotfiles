@@ -3892,8 +3892,10 @@ func (s *Server) runFlushLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.notifyCh:
-			now := s.nowFunc().UTC()
-			window := s.pendingCoalesceWindow(now)
+			// Keep monotonic clock reading for coalesce deadline math;
+			// Time.UTC() strips it and exposes maxHold to wall-clock steps.
+			now := s.nowFunc()
+			window := s.pendingCoalesceWindow(now.UTC())
 			delay := cs.schedule(now, window, maxHold)
 			clearTimer()
 			if delay <= 0 {
