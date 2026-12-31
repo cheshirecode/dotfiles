@@ -1,6 +1,6 @@
 # 0028: Generic provider quota and balance-aware routing and respawn
 
-Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; `BUDGET_AWARE_HEURISTIC` wired into `station GET /quota` + `fleet doctor` in `9b809a0`; shadow-mode soak pending).
+Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; `BUDGET_AWARE_HEURISTIC` wired into `station GET /quota` + `fleet doctor` in `9b809a0`; `SnapshotToProviderBudget`, `router.Resolve`, and `cmdRoute`/`routeSpawn` wiring shipped in `75b8047`/`94d240f`/`caa9cdc`; shadow-mode soak pending).
 
 ## Context
 
@@ -66,7 +66,7 @@ Two separate edges per provider bound flapping to at most one transition per ref
 
 Thresholds are latched in station state under `config.StateDir` (replacing in-memory-only `quotaFailedOver`) so restarts preserve active failover.
 
-### 3. Shared heuristic across routing and respawn *(`EvaluateBudgetSwitch` shipped `78f4571`; caller wiring planned)*
+### 3. Shared heuristic across routing and respawn *(`EvaluateBudgetSwitch` shipped `78f4571`; `SnapshotToProviderBudget` `75b8047`, `router.Resolve` `94d240f`, `cmdRoute`/`routeSpawn` `caa9cdc`; `cmdCycle`/auto-respawn wiring planned)*
 
 One pure, deterministic decision function over cached snapshots (zero LLM calls, zero live subprocess blocking in `router.Resolve`):
 
@@ -113,4 +113,7 @@ Keep `BUDGET_AWARE_HEURISTIC=0` by default until:
 - 2026-12-30 (`aa4166a`): derived `QuotaFailoverModel` from `router.OpenCodeModelForLane("orchestrator", "")`, fixed `handbackPreflightScript` resolution, and aligned `config.DefaultHarnessOrder` with `router.DefaultHarnessOrder` for dynamic cross-harness failover.
 - 2026-12-30 (`78f4571`, `b-0006`): added `packages/fleet/internal/quota/heuristic.go` with `ProviderBudgetSnapshot`, `BudgetModeOff`/`BudgetModeShadow`/`BudgetModeEnforce`, `ParseBudgetMode`, `BudgetDecision`, and `EvaluateBudgetSwitch`; remains `Proposed` until shadow-mode soak finishes.
 - 2026-12-30 (`9b809a0`): wired `BUDGET_AWARE_HEURISTIC` into `station GET /quota` and `fleet doctor`.
+- 2026-12-30 (`75b8047`): added `SnapshotToProviderBudget` adapter helper in `internal/quota/heuristic.go`.
+- 2026-12-30 (`94d240f`): wired opt-in ADR-0028 budget heuristic into `router.Resolve`.
+- 2026-12-30 (`caa9cdc`): wired ADR-0028 budget snapshots into `cmdRoute` and `routeSpawn` via cached station `GET /quota` (`Status` remains `Proposed` pending shadow-mode soak).
 - Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md), [ADR-0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md).
