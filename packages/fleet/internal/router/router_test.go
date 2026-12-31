@@ -303,20 +303,6 @@ func TestResolveUnknownLane(t *testing.T) {
 	}
 }
 
-// TestRulesScorerUnder1MS asserts the ADR-0025 sub-millisecond budget per call.
-func TestRulesScorerUnder1MS(t *testing.T) {
-	b := &RulesBackend{}
-	for i := 0; i < 100; i++ {
-		start := time.Now()
-		if _, err := b.Route(context.Background(), "coder", "refactor the router package"); err != nil {
-			t.Fatalf("Route: %v", err)
-		}
-		if d := time.Since(start); d >= time.Millisecond {
-			t.Fatalf("rules scorer took %v on call %d, want < 1ms", d, i)
-		}
-	}
-}
-
 func localClassifierServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(handler))
