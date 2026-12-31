@@ -82,6 +82,12 @@ type Deps struct {
 	// runner resolved via LookPath so a test that mocks agy off PATH sees
 	// StateAbsent without the host binary leaking in.
 	QuotaRunner quota.Runner
+	// FetchBudgetSnapshots, when non-nil, overrides the cached station
+	// GET /quota lookup performed by cmdRoute and routeSpawn when
+	// BUDGET_AWARE_HEURISTIC is shadow or enforce (1/true/on). Nil queries
+	// the running station Unix socket with a short timeout and never runs a
+	// live ProbeGeminiQuota subprocess.
+	FetchBudgetSnapshots func(ctx context.Context) map[string]quota.ProviderBudgetSnapshot
 }
 
 func defaultExecCmd(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
@@ -4162,10 +4168,17 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 		return routeFail(deps, jsonOut, "unknown", 1, fmt.Sprintf("load config: %v", err))
 	}
 
+	budgetMode := quota.ParseBudgetMode(deps.Getenv("BUDGET_AWARE_HEURISTIC"))
+	var budgetSnaps map[string]quota.ProviderBudgetSnapshot
+	if budgetMode == quota.BudgetModeShadow || budgetMode == quota.BudgetModeEnforce {
+		budgetSnaps = fetchStationBudgetSnapshots(ctx, deps, budgetMode)
+	}
 	env := router.Env{
-		Getenv:   deps.Getenv,
-		LookPath: deps.LookPath,
-		Config:   cfg,
+		Getenv:          deps.Getenv,
+		LookPath:        deps.LookPath,
+		Config:          cfg,
+		BudgetMode:      budgetMode,
+		BudgetSnapshots: budgetSnaps,
 		GetLabels: func(ctx context.Context, termID string) (map[string]string, error) {
 			term, _, err := deps.Client.Get(ctx, termID)
 			if err != nil {
@@ -4210,6 +4223,15 @@ func cmdRoute(ctx context.Context, args []string, deps Deps) int {
 	if res.FallbackReason != "" {
 		_, _ = fmt.Fprintf(deps.Stdout, "fallback_reason: %s\n", res.FallbackReason)
 	}
+	if res.BudgetProvider != "" || res.BudgetState != "" || res.BudgetProbeState != "" || res.BudgetAction != "" {
+		_, _ = fmt.Fprintf(deps.Stdout, "budget_provider: %s\nbudget_probe_state: %s\n", res.BudgetProvider, res.BudgetProbeState)
+		if res.BudgetState != "" {
+			_, _ = fmt.Fprintf(deps.Stdout, "budget_state: %s\n", res.BudgetState)
+		}
+		if res.BudgetAction != "" {
+			_, _ = fmt.Fprintf(deps.Stdout, "budget_action: %s\n", res.BudgetAction)
+		}
+	}
 	if refreshCatalog {
 		_, _ = fmt.Fprintf(deps.Stdout, "catalog: %s (hit=%t, models=%d, source=%s)\n", catalogPath, catalogHit, catalogModels, catalogSource)
 	}
@@ -4234,6 +4256,54 @@ func routeFail(deps Deps, jsonOut bool, state string, rc int, detail string) int
 	return rc
 }
 
+// budgetFetchTimeout caps the cached station GET /quota lookup in routing
+// callers so a slow or hung station never stalls spawn or `fleet route`.
+const budgetFetchTimeout = 200 * time.Millisecond
+
+// budgetSnapshotMaxAge bounds how old a cached station quota snapshot may be
+// before routing ignores it rather than acting on stale data.
+const budgetSnapshotMaxAge = 5 * time.Minute
+
+// fetchStationBudgetSnapshots returns cached provider budget snapshots keyed
+// by canonical harness name when mode is shadow or enforce. It never runs a
+// live ProbeGeminiQuota subprocess and returns nil safely when mode is off,
+// the station is unreachable, or the cached snapshot is missing/stale.
+func fetchStationBudgetSnapshots(ctx context.Context, deps Deps, mode quota.BudgetMode) map[string]quota.ProviderBudgetSnapshot {
+	if mode != quota.BudgetModeShadow && mode != quota.BudgetModeEnforce {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, budgetFetchTimeout)
+	defer cancel()
+	if deps.FetchBudgetSnapshots != nil {
+		return deps.FetchBudgetSnapshots(cctx)
+	}
+	resp, err := station.NewClient(station.SocketPath(deps.Getenv)).Quota(cctx)
+	if err != nil {
+		return nil
+	}
+	return stationQuotaToBudgetSnapshots(resp, time.Now())
+}
+
+// stationQuotaToBudgetSnapshots converts a station QuotaResponse into the
+// harness-keyed map consumed by router.Env.BudgetSnapshots via
+// quota.SnapshotToProviderBudget. Non-ok probe states are preserved verbatim
+// (never collapsed into ok); snapshots older than budgetSnapshotMaxAge are
+// dropped so routing passes through safely.
+func stationQuotaToBudgetSnapshots(resp station.QuotaResponse, now time.Time) map[string]quota.ProviderBudgetSnapshot {
+	if resp.Gemini == nil {
+		return nil
+	}
+	if !resp.Gemini.When.IsZero() && now.Sub(resp.Gemini.When) > budgetSnapshotMaxAge {
+		return nil
+	}
+	pb := quota.SnapshotToProviderBudget(*resp.Gemini)
+	key := router.NormalizeHarness(pb.Harness)
+	if key == "" {
+		return nil
+	}
+	return map[string]quota.ProviderBudgetSnapshot{key: pb}
+}
+
 // routeSpawn consults router.Resolve (ADR-0025 §1 level 5) for the spawn
 // path when harness or model are otherwise unset, and carries the resolved
 // decision: the fleet.model terminal label (fleet new / fleet cycle) or
@@ -4246,15 +4316,25 @@ func routeSpawn(ctx context.Context, lane, task, harness, model string, cfg *con
 	if harness != "" && model != "" {
 		return harness, model
 	}
+	budgetMode := quota.ParseBudgetMode(deps.Getenv("BUDGET_AWARE_HEURISTIC"))
+	var budgetSnaps map[string]quota.ProviderBudgetSnapshot
+	if budgetMode == quota.BudgetModeShadow || budgetMode == quota.BudgetModeEnforce {
+		budgetSnaps = fetchStationBudgetSnapshots(ctx, deps, budgetMode)
+	}
 	env := router.Env{
-		Getenv:   deps.Getenv,
-		LookPath: deps.LookPath,
-		Config:   cfg,
+		Getenv:          deps.Getenv,
+		LookPath:        deps.LookPath,
+		Config:          cfg,
+		BudgetMode:      budgetMode,
+		BudgetSnapshots: budgetSnaps,
 	}
 	res, err := router.Resolve(ctx, router.Request{Lane: lane, Task: task, Harness: harness, Model: model}, env)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: router: %v (falling back to flags/labels/config/env)\n", err)
 		return harness, model
+	}
+	if res.BudgetAction == quota.ActionShadowSwitch {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: budget shadow: %s\n", res.Reason)
 	}
 	if harness == "" {
 		harness = res.Harness
