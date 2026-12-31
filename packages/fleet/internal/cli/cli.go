@@ -1861,6 +1861,18 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 
+	appendTrackEvent(deps, "new", trackRecord{
+		Event:   "start",
+		Lineage: lineage,
+		Addr:    term.Address,
+		Target:  name,
+		Lane:    lane,
+		Gen:     nextGen,
+		Harness: harness,
+		Model:   model,
+		Parent:  parentLineage,
+	})
+
 	if opts.jsonOut {
 		rec := struct {
 			Address  string `json:"address"`
@@ -3992,6 +4004,55 @@ func cmdStop(ctx context.Context, args []string, deps Deps) int {
 	return 0
 }
 
+type trackRecord struct {
+	TS      string `json:"ts"`
+	Event   string `json:"event"`
+	Lineage string `json:"lineage,omitempty"`
+	Addr    string `json:"addr,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Lane    string `json:"lane,omitempty"`
+	Gen     int    `json:"gen,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Parent  string `json:"parent,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+}
+
+// appendTrackEvent appends one ADR-0019 §3 lifecycle event to track.jsonl.
+// Writes are best-effort/non-fatal and secret-guarded with RedactSecrets and
+// CheckSecrets so no credential material is ever persisted to the log.
+func appendTrackEvent(deps Deps, warnCmd string, rec trackRecord) {
+	stateDir := config.StateDir(deps.Getenv)
+	if strings.TrimSpace(stateDir) == "" || !filepath.IsAbs(stateDir) {
+		return
+	}
+	if rec.TS == "" {
+		rec.TS = time.Now().UTC().Format(time.RFC3339)
+	}
+	rec.Lineage = hooks.RedactSecrets(rec.Lineage)
+	rec.Addr = hooks.RedactSecrets(rec.Addr)
+	rec.Target = hooks.RedactSecrets(rec.Target)
+	rec.Lane = hooks.RedactSecrets(rec.Lane)
+	rec.Harness = hooks.RedactSecrets(rec.Harness)
+	rec.Model = hooks.RedactSecrets(rec.Model)
+	rec.Parent = hooks.RedactSecrets(rec.Parent)
+	rec.Status = hooks.RedactSecrets(rec.Status)
+	rec.Kind = hooks.RedactSecrets(rec.Kind)
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	if findings := hooks.CheckSecrets(string(line)); len(findings) > 0 {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: %s: warning: track event refused by secret guard\n", warnCmd)
+		return
+	}
+	trackPath := filepath.Join(stateDir, "track.jsonl")
+	if err := sweep.AppendTrack(trackPath, line); err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: %s: warning: append track: %v\n", warnCmd, err)
+	}
+}
+
 func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageClose)
@@ -4098,27 +4159,12 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	// ADR-0019 §3: best-effort lifecycle log append on close.
-	if strings.TrimSpace(stateDir) != "" && filepath.IsAbs(stateDir) {
-		rec := struct {
-			TS      string `json:"ts"`
-			Event   string `json:"event"`
-			Lineage string `json:"lineage,omitempty"`
-			Addr    string `json:"addr,omitempty"`
-			Target  string `json:"target,omitempty"`
-		}{
-			TS:      time.Now().UTC().Format(time.RFC3339),
-			Event:   "end",
-			Lineage: targetLineage,
-			Addr:    targetAddr,
-			Target:  target,
-		}
-		if line, err := json.Marshal(rec); err == nil {
-			trackPath := filepath.Join(stateDir, "track.jsonl")
-			if err := sweep.AppendTrack(trackPath, line); err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: warning: append track: %v\n", err)
-			}
-		}
-	}
+	appendTrackEvent(deps, "close", trackRecord{
+		Event:   "end",
+		Lineage: targetLineage,
+		Addr:    targetAddr,
+		Target:  target,
+	})
 	return 0
 }
 
@@ -4170,6 +4216,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	msgKind := "status"
+	reportVerb := ""
 	var msgBody string
 	if fileSet {
 		if strings.TrimSpace(filePath) == "" {
@@ -4206,6 +4253,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 			switch pos[0] {
 			case "progress", "blocked", "done", "failed":
 				verb := pos[0]
+				reportVerb = verb
 				text := strings.TrimSpace(strings.Join(pos[1:], " "))
 				if text == "" {
 					_, _ = fmt.Fprintln(deps.Stderr, usage)
@@ -4250,17 +4298,32 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		deliverBody = fmt.Sprintf("[%s] %s", addr, msgBody)
 	}
 	target := term.Parent
+	reportLineage := term.Labels["fleet.lineage"]
+	if reportLineage == "" {
+		reportLineage = term.Name
+	}
+	if reportLineage == "" {
+		reportLineage = termID
+	}
+	reportAddr := term.Address
+	if reportAddr == "" {
+		reportAddr = termID
+	}
+	recordReport := func(parent string) {
+		appendTrackEvent(deps, "report", trackRecord{
+			Event:   "report",
+			Lineage: reportLineage,
+			Addr:    reportAddr,
+			Parent:  parent,
+			Status:  reportVerb,
+			Kind:    msgKind,
+		})
+	}
 	isBound := station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound"
 	// ADR-0014 §2 / ADR-0022: bound sessions resolve term.Parent first, falling
 	// back to two-phase lineage delivery only when term.Parent is empty.
 	if parentLin := term.Labels["fleet.parent_lineage"]; parentLin != "" && (!isBound || target == "") {
-		fromLin := term.Labels["fleet.lineage"]
-		if fromLin == "" {
-			fromLin = term.Name
-		}
-		if fromLin == "" {
-			fromLin = termID
-		}
+		fromLin := reportLineage
 		stateDir := config.StateDir(deps.Getenv)
 		inlineBody, bodyRef, bodyErr := prepareMailBody(stateDir, msgBody)
 		if bodyErr != nil {
@@ -4308,10 +4371,12 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 				if ackErr := mail.Ack(stateDir, parentLin, msg.ID); ackErr != nil {
 					_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: warning: ack %s: %v\n", msg.ID, ackErr)
 				}
+				recordReport(parentLin)
 				return 0
 			} else {
 				notifyMailBestEffort(ctx, station.NewClient(station.SocketPath(deps.Getenv)))
 				_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; deliver failed: %v)\n", parentLin, msg.ID, deliverErr)
+				recordReport(parentLin)
 				return 0
 			}
 		}
@@ -4323,6 +4388,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		}
 		notifyMailBestEffort(ctx, station.NewClient(station.SocketPath(deps.Getenv)))
 		_, _ = fmt.Fprintf(deps.Stderr, "report: queued in mailbox for lineage %s (id=%s; %s)\n", parentLin, msg.ID, reason)
+		recordReport(parentLin)
 		return 0
 	}
 	if target == "" {
@@ -4333,6 +4399,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 1
 	}
+	recordReport(target)
 	return 0
 }
 
