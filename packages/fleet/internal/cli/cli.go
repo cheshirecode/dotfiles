@@ -3259,6 +3259,33 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 3
 	}
 
+	// ADR-0028 §3: when BUDGET_AWARE_HEURISTIC=enforce, defer cleanly on
+	// provider_budget_exhausted:<provider> when current provider is exhausted
+	// and no qualifying fallback exists above HandbackThreshold. Default off
+	// and shadow modes leave cmdCycle behavior unchanged.
+	if !opts.force {
+		if budgetMode := quota.ParseBudgetMode(deps.Getenv("BUDGET_AWARE_HEURISTIC")); budgetMode == quota.BudgetModeEnforce {
+			if snaps := fetchStationBudgetSnapshots(ctx, deps, budgetMode); len(snaps) > 0 {
+				if curHarness := router.NormalizeHarness(harness); curHarness != "" {
+					order := cfg.HarnessOrder()
+					if envOrder := strings.Fields(deps.Getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
+						order = envOrder
+					}
+					now := time.Now().UTC()
+					decision := quota.EvaluateBudgetSwitchAt(order, curHarness, snaps, budgetMode, now)
+					if exhaustedReason, exhausted := quota.BudgetExhaustedReason(decision, snaps, now); exhausted {
+						_, _ = fmt.Fprintf(
+							deps.Stderr,
+							"cycle: deferred: %s (no qualifying fallback above handback threshold; pass --force to override)\n",
+							exhaustedReason,
+						)
+						return 3
+					}
+				}
+			}
+		}
+	}
+
 	reason := "threshold"
 	if !probeRes.NeedsCycle {
 		reason = "forced"
@@ -4398,6 +4425,7 @@ func stationQuotaToBudgetSnapshots(resp station.QuotaResponse, now time.Time) ma
 		return nil
 	}
 	pb := quota.SnapshotToProviderBudget(*resp.Gemini)
+	pb.MaxAge = budgetSnapshotMaxAge
 	key := router.NormalizeHarness(pb.Harness)
 	if key == "" {
 		return nil

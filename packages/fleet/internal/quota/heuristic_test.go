@@ -1,6 +1,9 @@
 package quota
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestSnapshotToProviderBudget(t *testing.T) {
 	t.Parallel()
@@ -320,5 +323,148 @@ func TestEvaluateBudgetSwitch_HysteresisSequence(t *testing.T) {
 		if got.ToHarness != "agy" {
 			t.Errorf("step %d (frac=%v): ToHarness = %q, want agy", i, frac, got.ToHarness)
 		}
+	}
+}
+
+func TestProviderBudgetSnapshot_Staleness(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	order := []string{"opencode", "agy", "claude"}
+
+	t.Run("snapshot without CheckedAt or MaxAge is never stale", func(t *testing.T) {
+		t.Parallel()
+		if (ProviderBudgetSnapshot{State: StateOK, RemainingFraction: 0.02}).IsStale(now) {
+			t.Fatal("unset CheckedAt/MaxAge must not be stale")
+		}
+		if (ProviderBudgetSnapshot{State: StateOK, CheckedAt: now.Add(-time.Hour)}).IsStale(now) {
+			t.Fatal("unset MaxAge must not be stale")
+		}
+		if (ProviderBudgetSnapshot{State: StateOK, MaxAge: time.Minute}).IsStale(now) {
+			t.Fatal("unset CheckedAt must not be stale")
+		}
+	})
+
+	t.Run("stale current snapshot treated as unknown and never switches or defers", func(t *testing.T) {
+		t.Parallel()
+		snaps := map[string]ProviderBudgetSnapshot{
+			"agy": {
+				Provider:          "gemini",
+				Harness:           "agy",
+				State:             StateOK,
+				RemainingFraction: 0.01,
+				CheckedAt:         now.Add(-6 * time.Minute),
+				MaxAge:            5 * time.Minute,
+			},
+			"opencode": {
+				Provider:          "openrouter",
+				Harness:           "opencode",
+				State:             StateOK,
+				RemainingFraction: 0.90,
+				CheckedAt:         now.Add(-time.Minute),
+				MaxAge:            5 * time.Minute,
+			},
+		}
+		dec := EvaluateBudgetSwitchAt(order, "agy", snaps, BudgetModeEnforce, now)
+		if dec.Action != ActionHold || dec.ToHarness != "agy" {
+			t.Fatalf("stale current must hold, got %+v", dec)
+		}
+		if reason, exhausted := BudgetExhaustedReason(dec, snaps, now); exhausted {
+			t.Fatalf("stale current must not report exhausted, got %q", reason)
+		}
+	})
+
+	t.Run("stale fallback candidate is skipped as unknown", func(t *testing.T) {
+		t.Parallel()
+		snaps := map[string]ProviderBudgetSnapshot{
+			"agy": {
+				Provider:          "gemini",
+				Harness:           "agy",
+				State:             StateOK,
+				RemainingFraction: 0.02,
+				CheckedAt:         now.Add(-time.Minute),
+				MaxAge:            5 * time.Minute,
+			},
+			"opencode": {
+				Provider:          "openrouter",
+				Harness:           "opencode",
+				State:             StateOK,
+				RemainingFraction: 0.95,
+				CheckedAt:         now.Add(-10 * time.Minute),
+				MaxAge:            5 * time.Minute,
+			},
+			"claude": {
+				Provider:          "anthropic",
+				Harness:           "claude",
+				State:             StateOK,
+				RemainingFraction: 0.50,
+				CheckedAt:         now.Add(-time.Minute),
+				MaxAge:            5 * time.Minute,
+			},
+		}
+		dec := EvaluateBudgetSwitchAt(order, "agy", snaps, BudgetModeEnforce, now)
+		if dec.Action != ActionSwitch || dec.ToHarness != "claude" {
+			t.Fatalf("expected skip of stale opencode and switch to claude, got %+v", dec)
+		}
+	})
+
+	t.Run("SnapshotToProviderBudget carries CheckedAt from When", func(t *testing.T) {
+		t.Parallel()
+		ts := now.Add(-30 * time.Second)
+		got := SnapshotToProviderBudget(QuotaSnapshot{When: ts, State: StateOK, GeminiMinFraction: 0.5})
+		if !got.CheckedAt.Equal(ts) {
+			t.Fatalf("CheckedAt = %v, want %v", got.CheckedAt, ts)
+		}
+	})
+}
+
+func TestBudgetExhaustedReason(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	order := []string{"agy", "opencode"}
+
+	exhaustedSnaps := map[string]ProviderBudgetSnapshot{
+		"agy": {
+			Provider:          "gemini",
+			Harness:           "agy",
+			State:             StateOK,
+			RemainingFraction: 0.02,
+			CheckedAt:         now,
+			MaxAge:            5 * time.Minute,
+		},
+		"opencode": {
+			Provider:          "openrouter",
+			Harness:           "opencode",
+			State:             StateOK,
+			RemainingFraction: 0.05,
+			CheckedAt:         now,
+			MaxAge:            5 * time.Minute,
+		},
+	}
+
+	if r, ok := BudgetExhaustedReason(EvaluateBudgetSwitchAt(order, "agy", exhaustedSnaps, BudgetModeOff, now), exhaustedSnaps, now); ok {
+		t.Fatalf("off mode must not report exhausted, got %q", r)
+	}
+	if r, ok := BudgetExhaustedReason(EvaluateBudgetSwitchAt(order, "agy", exhaustedSnaps, BudgetModeShadow, now), exhaustedSnaps, now); ok {
+		t.Fatalf("shadow mode must not report exhausted, got %q", r)
+	}
+	dec := EvaluateBudgetSwitchAt(order, "agy", exhaustedSnaps, BudgetModeEnforce, now)
+	if r, ok := BudgetExhaustedReason(dec, exhaustedSnaps, now); !ok || r != "provider_budget_exhausted:gemini" {
+		t.Fatalf("enforce exhausted with no fallback = (%q, %v), want (provider_budget_exhausted:gemini, true)", r, ok)
+	}
+
+	withFallback := map[string]ProviderBudgetSnapshot{
+		"agy": exhaustedSnaps["agy"],
+		"opencode": {
+			Provider:          "openrouter",
+			Harness:           "opencode",
+			State:             StateOK,
+			RemainingFraction: 0.80,
+		},
+	}
+	decSwitch := EvaluateBudgetSwitchAt(order, "agy", withFallback, BudgetModeEnforce, now)
+	if r, ok := BudgetExhaustedReason(decSwitch, withFallback, now); ok {
+		t.Fatalf("switch decision must not report exhausted, got %q", r)
 	}
 }

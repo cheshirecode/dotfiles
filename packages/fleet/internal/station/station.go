@@ -2740,6 +2740,13 @@ func (s *Server) canStartAutoCycle(ctx context.Context, addr, key string, now ti
 		s.recordAutoCycleHold(addr, key, why)
 		return false, false, why
 	}
+	// ADR-0028 §3: when BUDGET_AWARE_HEURISTIC=enforce, defer auto-cycling on
+	// provider_budget_exhausted:<provider> without advancing backoff or
+	// tripping StormGuard. Default off and shadow modes are unaffected.
+	if why := s.providerBudgetHold(ctx, addr, now, ts); why != "" {
+		s.recordAutoCycleHold(addr, key, why)
+		return false, false, why
+	}
 	// Storm guard: a lineage that hit the sliding-window respawn limit is
 	// stopped and never auto-expires until an explicit ClearStorm waiver.
 	if s.storm != nil && !s.storm.Allow(key) {
@@ -3405,19 +3412,57 @@ func (s *Server) budgetMode() quota.BudgetMode {
 	return quota.ParseBudgetMode(s.getenv("BUDGET_AWARE_HEURISTIC"))
 }
 
+const defaultQuotaSnapshotMaxAge = 5 * time.Minute
+
+func (s *Server) providerBudgetHold(ctx context.Context, addr string, now time.Time, ts *tickSnapshot) string {
+	if s.budgetMode() != quota.BudgetModeEnforce {
+		return ""
+	}
+	var snaps map[string]quota.ProviderBudgetSnapshot
+	if s.budgetSnapsFunc != nil {
+		snaps = s.budgetSnapsFunc(ctx)
+	} else {
+		s.quotaMu.Lock()
+		cached := s.quotaSnapshot
+		s.quotaMu.Unlock()
+		if cached == nil {
+			return ""
+		}
+		pb := quota.SnapshotToProviderBudget(*cached)
+		pb.MaxAge = defaultQuotaSnapshotMaxAge
+		snaps = map[string]quota.ProviderBudgetSnapshot{pb.Harness: pb}
+	}
+	if len(snaps) == 0 {
+		return ""
+	}
+	harness := ""
+	if ts != nil {
+		if term, ok := ts.byAddr[addr]; ok {
+			harness = strings.ToLower(strings.TrimSpace(telemetry.InferHarness(term)))
+		}
+	}
+	if harness == "" {
+		return ""
+	}
+	order := quotaHarnessOrder()
+	if s.getenv != nil {
+		if envOrder := strings.Fields(s.getenv("HERDR_HARNESS_ORDER")); len(envOrder) > 0 {
+			order = envOrder
+		}
+	}
+	decision := quota.EvaluateBudgetSwitchAt(order, harness, snaps, quota.BudgetModeEnforce, now)
+	if reason, exhausted := quota.BudgetExhaustedReason(decision, snaps, now); exhausted {
+		return reason
+	}
+	return ""
+}
+
 func (s *Server) budgetSnapshots(ctx context.Context, snap quota.QuotaSnapshot) map[string]quota.ProviderBudgetSnapshot {
 	if s.budgetSnapsFunc != nil {
 		return s.budgetSnapsFunc(ctx)
 	}
-	return map[string]quota.ProviderBudgetSnapshot{
-		"agy": {
-			Provider:          "gemini",
-			Harness:           "agy",
-			State:             snap.State,
-			RemainingFraction: snap.GeminiMinFraction,
-			Detail:            snap.Detail,
-		},
-	}
+	pb := quota.SnapshotToProviderBudget(snap)
+	return map[string]quota.ProviderBudgetSnapshot{pb.Harness: pb}
 }
 
 func (s *Server) quotaResponse() QuotaResponse {
