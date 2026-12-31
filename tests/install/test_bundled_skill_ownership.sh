@@ -6,13 +6,15 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 skill="$REPO/skills/council"
+yaml_site="$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).resolve().parents[1])')"
 
 in_home() {
   local dest="$1"
   shift
   env HOME="$dest" CLAUDE_SKILLS_DIR="$dest/.claude/skills" \
     AGENT_SKILLS_DIR="$dest/.agents/skills" CURSOR_SKILLS_DIR="$dest/.cursor/skills" \
-    CLAUDE_AGENT_CACHE="$dest/cache" PROJECTS_DIR="$dest/projects" "$@"
+    CLAUDE_AGENT_CACHE="$dest/cache" PROJECTS_DIR="$dest/projects" \
+    PYTHONPATH="$yaml_site${PYTHONPATH:+:$PYTHONPATH}" "$@"
 }
 
 dest="$scratch/identical"
