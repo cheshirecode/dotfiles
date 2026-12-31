@@ -91,7 +91,7 @@ func TestDoctorStationBuildIDStates(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatch fails doctor and names fleet station reload", func(t *testing.T) {
+	t.Run("mismatch fails doctor and names fleet station restart", func(t *testing.T) {
 		BuildID = "new1111"
 		var sockPath string
 		rtDir, sp := startStubStation(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +115,8 @@ func TestDoctorStationBuildIDStates(t *testing.T) {
 		if !strings.Contains(got, "station: mismatch") {
 			t.Fatalf("expected station: mismatch, got %s", got)
 		}
-		if !strings.Contains(got, "fleet station reload") {
-			t.Fatalf("expected warning naming 'fleet station reload', got %s", got)
+		if !strings.Contains(got, "fleet station restart") {
+			t.Fatalf("expected warning naming 'fleet station restart', got %s", got)
 		}
 	})
 
@@ -142,8 +142,8 @@ func TestDoctorStationBuildIDStates(t *testing.T) {
 		if !strings.Contains(got, "station: unknown") {
 			t.Fatalf("expected station: unknown, got %s", got)
 		}
-		if !strings.Contains(got, "fleet station reload") {
-			t.Fatalf("expected warning naming 'fleet station reload', got %s", got)
+		if !strings.Contains(got, "fleet station restart") {
+			t.Fatalf("expected warning naming 'fleet station restart', got %s", got)
 		}
 	})
 }

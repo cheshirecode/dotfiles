@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Atomic installer for fleet (Linux & macOS).
 # Builds ./cmd/fleet to a sibling temp file next to FLEET_INSTALL_BIN,
-# chmods 0755, atomically mv's it into place, reloads/restarts station
+# chmods 0755, atomically mv's it into place, restarts station
 # if it is running, and finishes with `fleet doctor`.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,11 +49,11 @@ if "${TARGET_BIN}" station status >/dev/null 2>&1; then
 fi
 
 if ((station_running == 1)); then
-    echo "Station is running; reloading..."
-    if "${TARGET_BIN}" station reload >/dev/null 2>&1; then
-        echo "Station reloaded."
+    echo "Station is running; restarting..."
+    if "${TARGET_BIN}" station restart >/dev/null 2>&1; then
+        echo "Station restarted."
     else
-        echo "Reload not supported; restarting station..."
+        echo "Restart failed; stopping and starting station..."
         "${TARGET_BIN}" station stop
         "${TARGET_BIN}" station start
     fi

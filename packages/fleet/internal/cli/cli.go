@@ -698,10 +698,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 // states:
 //   - ok:       station is running and build_id matches CLI BuildID
 //   - mismatch: station is running with a different build_id (fails doctor,
-//     names `fleet station reload`)
+//     names `fleet station restart`)
 //   - absent:   station is stopped (missing socket or unavailable/stale socket)
 //   - unknown:  station omits build_id (older daemon) or returns a health error
-//     (fails doctor; omitted build_id names `fleet station reload`)
+//     (fails doctor; omitted build_id names `fleet station restart`)
 func doctorStationBuildID(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
 	cliBuildID := strings.TrimSpace(BuildID)
 	if cliBuildID == "" {
@@ -725,11 +725,11 @@ func doctorStationBuildID(ctx context.Context, deps Deps, out io.Writer) (string
 	}
 	stationBuildID := strings.TrimSpace(h.BuildID)
 	if stationBuildID == "" {
-		_, _ = fmt.Fprintf(out, "station: unknown (build_id omitted by running station; cli=%s; run fleet station reload)\n", cliBuildID)
+		_, _ = fmt.Fprintf(out, "station: unknown (build_id omitted by running station; cli=%s; run fleet station restart)\n", cliBuildID)
 		return "; station: unknown", true
 	}
 	if stationBuildID != cliBuildID {
-		_, _ = fmt.Fprintf(out, "station: mismatch (cli build_id=%s, station build_id=%s; run fleet station reload)\n", cliBuildID, stationBuildID)
+		_, _ = fmt.Fprintf(out, "station: mismatch (cli build_id=%s, station build_id=%s; run fleet station restart)\n", cliBuildID, stationBuildID)
 		return "; station: mismatch", true
 	}
 	return fmt.Sprintf("; station: ok (build_id %s)", stationBuildID), false
