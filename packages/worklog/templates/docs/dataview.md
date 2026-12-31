@@ -7,7 +7,7 @@ The vault's frontmatter is the schema:
 | Field | Values | Used by |
 |---|---|---|
 | `slug` | filename (kebab) | every query — join key |
-| `status` | `draft`, `in-progress`, `in-review`, `blocked`, `shipping`, `archived` | "What am I working on?" |
+| `status` | `draft`, `ready`, `in-progress`, `in-review`, `blocked`, `shipping`, `archived` | "What am I working on?" |
 | `kind` | `impl`, `proposal`, `design`, `review`, `debug`, `bugfix`, … | scope filtering |
 | `project` | lowercase-kebab or `none` | per-project rollups |
 | `last_updated` | `YYYY-MM-DD` | freshness sort |
@@ -23,7 +23,7 @@ All snippets scope to the `people/` folder so derived/protocol docs aren't pulle
 ```dataview
 TABLE WITHOUT ID file.link AS Task, status, project, last_updated, next_action
 FROM "people"
-WHERE status = "in-progress" OR status = "draft"
+WHERE status = "in-progress" OR status = "ready" OR status = "draft"
 SORT last_updated DESC
 ```
 
@@ -115,4 +115,4 @@ SORT status ASC, last_updated DESC
 - Always anchor with `FROM "people"`. Other paths (`docs/`, `bin/`) lack worklog frontmatter and will return junk rows.
 - `WITHOUT ID` removes Obsidian's auto-prepended file column (we already include `file.link`).
 - Filter by `archived` via `WHERE status != "archived"` rather than `WHERE !contains(file.folder, "archive")` when you want non-archived state regardless of folder.
-- For graph-style queries (relations across multiple slugs), Dataview's `LIST FROM [[<slug>]]` works once body wikilinks are in place (see `bin/auto-slug-link.py`).
+- For graph-style queries (relations across multiple slugs), Dataview's `LIST FROM [[<slug>]]` works once body wikilinks are in place (see `packages/worklog/bin/auto-slug-link.py`).

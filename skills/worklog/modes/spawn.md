@@ -10,7 +10,7 @@ Emit a self-contained handoff prompt for the selected host. The receiving sessio
 
 1. Parse the free-form task from the argument verbatim. Everything after `spawn` is the task description.
 2. Resolve `$PROJECTS_DIR` using the same rules as the preamble: `dirname "$(git rev-parse --show-toplevel)"` → first existing of `~/Documents/projects` `~/projects` `~/code` `~/src` `~/dev` `~/repos` → ask. Do not clone or pull.
-3. Infer which repos and skill files the task touches (keyword match on the description — e.g. `cheshirecode/<repo>` / `cheshirecode/<repo>` / `cheshirecode/<repo>`, or skill names from `.claude/skills/`). Include only what's relevant; don't dump everything.
+3. Infer which repos and skill files the task touches (keyword match on the description — e.g. `<owner>/<repo-a>` / `<owner>/<repo-b>`, or skill names from `.claude/skills/`). Include only what's relevant; don't dump everything.
 4. Render the handoff prompt inside a fenced code block. Do **not** execute it.
 
 ## Prompt template

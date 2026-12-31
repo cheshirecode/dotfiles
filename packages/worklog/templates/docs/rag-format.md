@@ -15,7 +15,7 @@ The worklog is an agent-consumed knowledge store: across sessions, across machin
 - **Markdown body** — prose sections with fixed headings (`## Context`, `## Invariants`, `## Next`). Agents read these directly.
 - **YAML frontmatter** — coarse filter: `slug`, `status`, `kind`, `repos`, `linear`, `project`, `last_updated`, `parent_slug`, `related`. `grep`/`rg` on these fields is the retrieval primitive.
 - **Stable slugs** — content-addressable: `people/<ldap>/active/<slug>.md`. Cross-references are bare slugs; any grep joins without path-parsing.
-- **JSON manifests on demand** — `bin/init-scan.sh --format=json`, `bin/status.sh --format=json`, `bin/context.sh --format=json` emit computed views. Never committed.
+- **JSON manifests on demand** — `worklog init-scan --format=json`, `worklog status --format=json`, `worklog context --format=json` emit computed views. Never committed.
 
 This is Zettelkasten plus frontmatter. The primary retrieval engine is ripgrep — fast, deterministic, no model dependency, no drift between what's on disk and what's "indexed."
 
@@ -49,7 +49,7 @@ Works for every agent (Claude, Codex, Cursor) with zero setup. Available on ever
 When you know the task shape, match a fixed Markdown heading such as
 `rg -n -A5 '^## Invariants' people/*/active/`. Read the whole section if it
 extends past the preview. To find the `## Next` block for implementation tasks,
-narrow the files with `bin/search.sh --list --kind=impl` first.
+narrow the files with `worklog search --list --kind=impl` first.
 
 ### Tier 3 — local gitignored semantic index, escape hatch
 
@@ -60,9 +60,9 @@ Use when tiers 1-2 miss concept queries repeatedly:
 
 Current implementation:
 
-1. `bin/embed.sh` — reads `.cache/index.jsonl`, emits `.cache/index.embeddings.jsonl` (gitignored). One embedding record per task body, frontmatter stripped. `--refresh` rebuilds the index first and re-embeds all records.
-2. `bin/search.sh "<query>" --semantic [--top=N]` — cosine search over `.cache/index.embeddings.jsonl`, filtered through the same frontmatter index as ordinary search. It warns when embeddings are missing or older than source files.
-3. Works alongside tiers 1-2, doesn't replace them: agent keeps reaching for `rg` first, falls to `search.sh --semantic` only when concept match matters.
+1. `worklog embed` — reads `.cache/index.jsonl`, emits `.cache/index.embeddings.jsonl` (gitignored). One embedding record per task body, frontmatter stripped. `--refresh` rebuilds the index first and re-embeds all records.
+2. `worklog search "<query>" --semantic [--top=N]` — cosine search over `.cache/index.embeddings.jsonl`, filtered through the same frontmatter index as ordinary search. It warns when embeddings are missing or older than source files.
+3. Works alongside tiers 1-2, doesn't replace them: agent keeps reaching for `rg` first, falls to `worklog search --semantic` only when concept match matters.
 4. Future work, not current behavior: section-level chunking, BM25+dense hybrid scoring, contextual chunk prefixes, and cross-encoder reranking.
 
 **Do not commit the cache.** `.cache/` stays gitignored. The source text is in git; embeddings are a derivative. Every machine rebuilds its own cache.

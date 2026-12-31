@@ -12,12 +12,12 @@ checkpoints. Pure export.
 
 ## Steps
 
-1. Run `worklog export-setup` (no args). It collects `AGENTS.md`,
-   `README.md`, `docs/*.md`, `bin/*` (scripts only), both local worklog
+1. Run `worklog export-setup` (no args). It collects `.gitignore`,
+   `AGENTS.md`, `README.md`, `docs/*.md`, both local worklog
    skill roots plus their `modes/*.md` and `references/*.md`, and the advisory agent settings/config surfaces
    (`~/.claude/settings*.json`, `~/.codex/config.toml`). Secrets get
    masked; org identifiers (org name, email domain, repo names, namespace,
-   `/Users/<name>/`) get replaced with `<your-*>` placeholders.
+   `/Users/<name>/`, `/home/<name>/`) get replaced with `<your-*>` placeholders.
 
 2. **Memory distillation** (3 passes — judgment work, script skips it).
    Memory files under `~/.claude/projects/-Users-*-_worklog/memory/`

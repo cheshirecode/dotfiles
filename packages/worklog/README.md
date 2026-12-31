@@ -42,6 +42,12 @@ package helpers where they need the script or hook interface. This preserves
 the existing read, write and dry-run semantics and supports existing vaults
 without rewriting their files.
 
+In this monorepo, `packages/worklog/SKILL.md` and `packages/worklog/references`
+are symlinks to `../../skills/worklog/` so legacy skill-root relative paths
+keep resolving. If you copy `packages/worklog/` standalone outside the
+monorepo, those two symlinks dangle unless `skills/worklog/` is copied
+alongside or resolved from an installed skill root.
+
 Run `bash tests/run.sh fixtures` for routine regressions and
 `bash tests/run.sh worklog-skill` for disposable vault bootstrap and E2E
 checks. Run `bash packages/worklog/tests/run.sh` for the full shell fixture
