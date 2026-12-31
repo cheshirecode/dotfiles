@@ -244,6 +244,9 @@ if __name__ == "__main__":
     except Refusal as exc:
         print(f"refactor: {exc}", file=sys.stderr)
         sys.exit(2)
-    except (OSError, ValueError, YAMLError, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print(f"refactor: git {exc.cmd[1]} failed (exit {exc.returncode})", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, ValueError, YAMLError) as exc:
         print(f"refactor: {exc}", file=sys.stderr)
         sys.exit(1)
