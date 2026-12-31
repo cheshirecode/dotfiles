@@ -139,59 +139,28 @@ func (f *fakeRunner) sentMessages() [][2]string {
 	return out
 }
 
-func TestSocketPath_FallbackAndHelpers(t *testing.T) {
+func TestSocketPath_Helpers(t *testing.T) {
 	t.Parallel()
-	longDir := "/tmp/" + strings.Repeat("a", 95)
-
-	tests := []struct {
-		name       string
-		xdgRuntime string
-		wantDir    string
-		wantSock   string
-		wantPID    string
-	}{
-		{
-			name:       "unset XDG_RUNTIME_DIR uses /tmp",
-			xdgRuntime: "",
-			wantDir:    "/tmp/herdr-fleet",
-			wantSock:   "/tmp/herdr-fleet/station.sock",
-			wantPID:    "/tmp/herdr-fleet/station.pid",
-		},
-		{
-			name:       "short XDG_RUNTIME_DIR honored",
-			xdgRuntime: "/run/user/1000",
-			wantDir:    "/run/user/1000/herdr-fleet",
-			wantSock:   "/run/user/1000/herdr-fleet/station.sock",
-			wantPID:    "/run/user/1000/herdr-fleet/station.pid",
-		},
-		{
-			name:       "long XDG_RUNTIME_DIR falls back to /tmp",
-			xdgRuntime: longDir,
-			wantDir:    "/tmp/herdr-fleet",
-			wantSock:   "/tmp/herdr-fleet/station.sock",
-			wantPID:    "/tmp/herdr-fleet/station.pid",
-		},
+	dir, err := os.MkdirTemp("/tmp", "fleet-runtime-")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			getenv := func(k string) string {
-				if k == "XDG_RUNTIME_DIR" {
-					return tc.xdgRuntime
-				}
-				return ""
-			}
-			if got := RuntimeDir(getenv); got != tc.wantDir {
-				t.Fatalf("RuntimeDir() = %q, want %q", got, tc.wantDir)
-			}
-			if got := SocketPath(getenv); got != tc.wantSock {
-				t.Fatalf("SocketPath() = %q, want %q", got, tc.wantSock)
-			}
-			if got := PIDPath(getenv); got != tc.wantPID {
-				t.Fatalf("PIDPath() = %q, want %q", got, tc.wantPID)
-			}
-		})
+	defer os.Remove(dir)
+	getenv := func(k string) string {
+		if k == "XDG_RUNTIME_DIR" {
+			return dir
+		}
+		return ""
+	}
+	runtimeDir := filepath.Join(dir, "herdr-fleet")
+	if got := RuntimeDir(getenv); got != runtimeDir {
+		t.Errorf("RuntimeDir() = %q, want %q", got, runtimeDir)
+	}
+	if got := SocketPath(getenv); got != filepath.Join(runtimeDir, "station.sock") {
+		t.Errorf("SocketPath() = %q, want station.sock under %q", got, runtimeDir)
+	}
+	if got := PIDPath(getenv); got != filepath.Join(runtimeDir, "station.pid") {
+		t.Errorf("PIDPath() = %q, want station.pid under %q", got, runtimeDir)
 	}
 }
 

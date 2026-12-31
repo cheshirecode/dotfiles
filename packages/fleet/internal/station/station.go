@@ -4,6 +4,7 @@ package station
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -430,21 +431,39 @@ type PeersOptions struct {
 	Query     string
 }
 
-// RuntimeDir returns ${XDG_RUNTIME_DIR:-/tmp}/herdr-fleet, falling back to
-// /tmp/herdr-fleet if the resulting socket path would be >= 100 bytes.
+// RuntimeDir uses the explicit runtime directory where possible. The short
+// fallback is scoped to the user and Fleet state directory.
 func RuntimeDir(getenv func(string) string) string {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	base := strings.TrimSpace(getenv("XDG_RUNTIME_DIR"))
-	if base == "" {
-		base = "/tmp"
+	if base := strings.TrimSpace(getenv("XDG_RUNTIME_DIR")); filepath.IsAbs(base) {
+		dir := filepath.Join(base, dirName)
+		if len(filepath.Join(dir, socketFilename)) < MaxSocketPathLen && usableRuntimeDir(dir) {
+			return dir
+		}
 	}
-	dir := filepath.Join(base, dirName)
-	if len(filepath.Join(dir, socketFilename)) >= MaxSocketPathLen {
-		return filepath.Join("/tmp", dirName)
+	state := config.StateDir(getenv)
+	if absolute, err := filepath.Abs(state); err == nil {
+		state = absolute
 	}
-	return dir
+	sum := sha256.Sum256([]byte(state))
+	return filepath.Join("/tmp", fmt.Sprintf("%s-%d-%x", dirName, os.Geteuid(), sum[:16]))
+}
+
+// The runtime directory may be created by station start. Check the first
+// existing ancestor without creating paths in commands that only read mail.
+func usableRuntimeDir(dir string) bool {
+	for {
+		info, err := os.Stat(dir)
+		if err == nil {
+			return info.IsDir() && syscall.Access(dir, 3) == nil // write and search
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // SocketPath returns the Unix socket path inside RuntimeDir.
