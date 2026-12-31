@@ -322,6 +322,8 @@ type BudgetSnapshot struct {
 	Name          string `json:"name"`
 	Lineage       string `json:"lineage,omitempty"`
 	ParentLineage string `json:"parent_lineage,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	Space         string `json:"space,omitempty"`
 	Lifecycle     string `json:"lifecycle,omitempty"`
 	// State mirrors the hc terminal state ("live"/"exited"), distinct from
 	// the agent Status (ADR-0029 §1.3 wake guard reads it). Additive;
@@ -2031,6 +2033,8 @@ func (s *Server) collectBudgetsFromSnapshot(ctx context.Context, ts *tickSnapsho
 			Name:           detail.Name,
 			Lineage:        detail.Labels["fleet.lineage"],
 			ParentLineage:  detail.Labels["fleet.parent_lineage"],
+			Scope:          detail.Labels["fleet.scope"],
+			Space:          detail.Labels["herdr.space"],
 			Lifecycle:      ts.lifecycles[detail.Address],
 			State:          detail.State,
 			Status:         status,
@@ -3321,6 +3325,9 @@ func (s *Server) checkIdleCoordinators(snaps []BudgetSnapshot, now time.Time) {
 			Name:         snap.Name,
 			Lineage:      snap.Lineage,
 			Lane:         snap.Lane,
+			Scope:        snap.Scope,
+			Space:        snap.Space,
+			Cwd:          snap.Cwd,
 			State:        snap.State,
 			Status:       snap.Status,
 			LiveChildren: liveChildrenByLineage[linKey],
