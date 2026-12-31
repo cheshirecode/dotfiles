@@ -26,14 +26,15 @@ sequenceDiagram
   H->>C: milestone / status flip (per-slug)
   C->>C: pull_before_edit -> edit -> okf -> claim tick -> slug-link -> lint -> push
   H->>P: fresh / post-compact session
-  P->>P: rebuild .cache/compact-kernels if >1h, emit top-15 roster (offline)
+  P->>P: refresh missing/stale/mismatched kernels in minimal/full mode
+  P->>P: emit top-15 roster from fresh kernels or raw tasks
 ```
 
 1. **Two-layer durability.**
    - **Durability layer (`autosave.sh` + `autosave-flush.sh`):** slugless hook snapshot staging `people/$LDAP/` (`WORKLOG_AUTOSAVE_WIDE=1` for full tree), emitting `Worklog-Trigger:` + `Worklog-Paths:`, amending consecutive unpushed `autosave:` commits (`autosave_can_amend_head`), and debouncing pushes within 10 s (`.cache/autosave-push-pending`).
    - **Audit-trail layer (`checkpoint.sh` + `checkpoint-batch.sh`):** per-slug (or atomic multi-slug JSON-stdin) commit running `okf.py`, `_claim.py tick`, `auto-slug-link.py`, `_integrity.py`, `lint.sh`, trailers, and `push_with_retry`.
 2. **One-shot preamble (`preamble.sh`).** Emits `KEY=VAL` + top-15 `### roster` (`--minimal`/`--light` offline; `--full` adds 5-min `.cache/preamble-pull-stamp` pull + `detect_dirty_worklog`).
-3. **On-demand resume kernels (`.cache/compact-kernels.{md,json}`).** Single ~300 ms Python pass (`compact-kernels.sh`, replacing ~2.86 s per-slug loop). Removed from hooks on 2026-12-13 (saved ~0.55 s/hook); `preamble.sh` rebuilds when >1h stale and falls back to raw Markdown if absent.
+3. **On-demand resume kernels (`.cache/compact-kernels.{md,json}`).** Single ~300 ms Python pass (`compact-kernels.sh`, replacing ~2.86 s per-slug loop). Removed from hooks on 2026-12-13 (saved ~0.55 s/hook). The `--minimal` and `--full` preambles attempt a rebuild when kernels are missing, stale, or mismatched. The roster falls back to raw Markdown when usable kernels are unavailable.
 4. **Offline recovery context.** `context.sh --for=compact` (`worklog-context/v1`) stays local. Resume and review may query GitHub for linked PRs when a repository resolves. The local task and commit context remains available if enrichment fails. The separate `verify-refs.sh` check is opt-in and network-bound (`!NNNN` / `KEY-NNNN`), exiting `3` on stale refs and degrading to `unchecked` (exit `0`) without tokens.
 5. **Watermark transcript capture (`_dump_transcript.py`).** Appends only Claude JSONL messages newer than `mtime(transcripts/<slug>.md)` on status flip or archive.
 
