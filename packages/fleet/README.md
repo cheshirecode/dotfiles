@@ -53,6 +53,7 @@ packages/fleet/
 │   ├── quota/         # Quota tracking and backoff helpers
 │   ├── router/        # Deterministic harness/model routing and catalog cache
 │   ├── serve/         # Event-driven read-only live fleet dashboard
+│   ├── servicehb/     # Per-service heartbeat freshness records (ADR-0018 §5)
 │   ├── startqueue/    # FIFO start queue backed by atomic JSON files
 │   ├── station/       # Mail daemon, cutover, and process probes
 │   ├── sweep/         # Bounded storage sweep and cleanup
