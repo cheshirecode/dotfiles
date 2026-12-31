@@ -902,7 +902,13 @@ type Server struct {
 	closeLastGen   map[string]string
 	// mailRings records, per lineage key, the last time the station delivered
 	// (rang) a mail notice to that lineage (ADR-0016 mail_in_flight hold).
-	mailRings             map[string]time.Time
+	mailRings map[string]time.Time
+	// sendInFlight records, per lineage key, the last active send timestamp
+	// (ADR-0016 send_in_flight hold).
+	sendInFlight map[string]time.Time
+	// longTurnTracker tracks continuous "working" turns per key (ADR-0016
+	// long_turn hold).
+	longTurnTracker       *LongTurnTracker
 	wakeDebounceWindow    time.Duration
 	wakeStates            map[string]wakeTrack
 	cmdDeadlineWarned     map[string]int64
@@ -1072,6 +1078,8 @@ func NewServer(cfg ServerConfig) *Server {
 		closeIdleSince:     map[string]time.Time{},
 		closeLastGen:       map[string]string{},
 		mailRings:          map[string]time.Time{},
+		sendInFlight:       map[string]time.Time{},
+		longTurnTracker:    NewLongTurnTracker(DefaultLongTurnThreshold),
 		wakeDebounceWindow: wakeDebounceWindow,
 		wakeStates:         map[string]wakeTrack{},
 		cmdDeadlineWarned:  map[string]int64{},
@@ -2090,6 +2098,8 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	// ADR-0018 §4: emit one debounced advisory per edge when a live child stays
 	// continuously working (20m) or blocked (15m) past threshold.
 	s.checkChildSupervision(snaps, now)
+	// ADR-0018 §6: advisory-only mechanical auto-close and orphaned-ask checks.
+	s.checkCoordinatorMechAdvisories(snaps, now)
 	// Opt-in (IDLE_COORDINATOR_NUDGE=1): emit debounced advisory nudges to live
 	// coordinators that stay idle/done with zero live children and pending work.
 	s.checkIdleCoordinators(snaps, now)
@@ -2098,6 +2108,7 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 			continue
 		}
 		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		longTurnHeld, longTurnWhy := s.longTurnHeld(key, snap.Status, now)
 		s.maybeNotifyPeerState(snap, key, now)
 		// ADR-0014: bound sub-agents and peers with unknown lifecycle (hc get
 		// error) are never auto-cycled.
@@ -2142,6 +2153,10 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 		}
 		s.budgetMu.Unlock()
 
+		if longTurnHeld {
+			s.recordAutoCycleHold(snap.Address, key, longTurnWhy)
+			continue
+		}
 		if leased || !isIdleStatus(snap.Status) {
 			s.warnOverBudget(snap, key, now)
 			s.advanceBackoffIfDue(key, now)
@@ -2796,6 +2811,19 @@ func (s *Server) canStartAutoCycle(ctx context.Context, addr, key string, now ti
 		s.recordAutoCycleHold(addr, key, why)
 		return false, false, why
 	}
+	// ADR-0016 send_in_flight hold: an active send within
+	// DefaultSendInFlightWindow holds auto-respawn so a replacement cannot
+	// interrupt an in-progress delivery.
+	if held, why := s.sendInFlightHeld(key, now); held {
+		s.recordAutoCycleHold(addr, key, why)
+		return false, false, why
+	}
+	// ADR-0016 long_turn hold: if the key is tracked in a continuous working
+	// turn at or past threshold, hold without advancing backoff.
+	if held, why := s.longTurnHeldIfActive(key, now); held {
+		s.recordAutoCycleHold(addr, key, why)
+		return false, false, why
+	}
 	// ADR-0028 §3: when BUDGET_AWARE_HEURISTIC=enforce, defer auto-cycling on
 	// provider_budget_exhausted:<provider> without advancing backoff or
 	// tripping StormGuard. Default off and shadow modes are unaffected.
@@ -2896,6 +2924,61 @@ func (s *Server) noteMailRing(key string, at time.Time) {
 	s.budgetMu.Lock()
 	s.mailRings[key] = at
 	s.budgetMu.Unlock()
+}
+
+// noteSendInFlight records that a send to the lineage key started at at,
+// arming the ADR-0016 send_in_flight hold.
+func (s *Server) noteSendInFlight(key string, at time.Time) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	s.budgetMu.Lock()
+	if s.sendInFlight == nil {
+		s.sendInFlight = map[string]time.Time{}
+	}
+	s.sendInFlight[key] = at
+	s.budgetMu.Unlock()
+}
+
+// sendInFlightHeld reports the ADR-0016 send_in_flight hold for key using
+// CheckSendInFlightAt.
+func (s *Server) sendInFlightHeld(key string, now time.Time) (bool, string) {
+	s.budgetMu.Lock()
+	lastSend, ok := s.sendInFlight[key]
+	s.budgetMu.Unlock()
+	if !ok {
+		return false, ""
+	}
+	return CheckSendInFlightAt(lastSend, now, DefaultSendInFlightWindow)
+}
+
+// longTurnHeld updates and queries the ADR-0016 LongTurnTracker for key.
+func (s *Server) longTurnHeld(key, status string, now time.Time) (bool, string) {
+	s.budgetMu.Lock()
+	if s.longTurnTracker == nil {
+		s.longTurnTracker = NewLongTurnTracker(DefaultLongTurnThreshold)
+	}
+	held, why := s.longTurnTracker.Observe(key, status, now)
+	s.budgetMu.Unlock()
+	return held, why
+}
+
+// longTurnHeldIfActive checks whether key currently has an active tracked
+// working turn at or past the long_turn threshold without mutating state.
+func (s *Server) longTurnHeldIfActive(key string, now time.Time) (bool, string) {
+	s.budgetMu.Lock()
+	t := s.longTurnTracker
+	if t == nil {
+		s.budgetMu.Unlock()
+		return false, ""
+	}
+	start, ok := t.startedAt[key]
+	threshold := t.threshold
+	s.budgetMu.Unlock()
+	if !ok {
+		return false, ""
+	}
+	return CheckLongTurn("working", start, now, threshold)
 }
 
 // mailInFlight reports the ADR-0016 mail_in_flight hold: a ring delivered to
@@ -3136,6 +3219,77 @@ func (s *Server) checkCmdDeadlines(ts *tickSnapshot, now time.Time) {
 	}
 	if notified {
 		s.triggerMailNotify()
+	}
+}
+
+// checkCoordinatorMechAdvisories evaluates ADR-0018 §6 mechanical auto-close
+// and orphaned-ask helpers in advisory/log-only mode during CheckBudgets. It
+// never closes terminals or mutates mail.
+func (s *Server) checkCoordinatorMechAdvisories(snaps []BudgetSnapshot, now time.Time) {
+	candidates := make([]ChildCloseCandidate, 0, len(snaps))
+	liveAddrs := make(map[string]bool, len(snaps))
+	lineages := make(map[string]bool, len(snaps))
+
+	s.budgetMu.Lock()
+	for _, snap := range snaps {
+		if snap.Address == "" {
+			continue
+		}
+		if !s.peerAbsentForWake(snap) {
+			liveAddrs[snap.Address] = true
+		}
+		if lin := strings.TrimSpace(snap.Lineage); lin != "" {
+			lineages[lin] = true
+		}
+		if parent := strings.TrimSpace(snap.ParentLineage); parent != "" {
+			lineages[parent] = true
+		}
+		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		st := s.respawnStates[key]
+		keepHeld := st.BusyUntil != nil && now.Before(*st.BusyUntil)
+		reported := strings.EqualFold(strings.TrimSpace(snap.Status), "done")
+		candidates = append(candidates, ChildCloseCandidate{
+			Addr:          snap.Address,
+			Name:          snap.Name,
+			ParentLineage: snap.ParentLineage,
+			State:         snap.State,
+			Status:        snap.Status,
+			Reported:      reported,
+			KeepHeld:      keepHeld,
+		})
+	}
+	s.budgetMu.Unlock()
+
+	for _, d := range EligibleAutoClose(candidates) {
+		_, _ = fmt.Fprintf(os.Stderr, "station: advisory auto-close eligible %s (%s): %s\n", d.Addr, d.Name, d.Reason)
+	}
+
+	if strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	var asks []AskEntry
+	for lin := range lineages {
+		msgs, err := mail.Inbox(s.stateDir, lin, true)
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if !strings.EqualFold(strings.TrimSpace(m.Kind), "ask") {
+				continue
+			}
+			target := strings.TrimSpace(m.PeerRef)
+			if target == "" {
+				continue
+			}
+			asks = append(asks, AskEntry{
+				ID:         m.ID,
+				TargetAddr: target,
+				SenderAddr: m.From,
+			})
+		}
+	}
+	for _, o := range FindOrphanedAsks(asks, liveAddrs) {
+		_, _ = fmt.Fprintf(os.Stderr, "station: advisory orphaned ask %s target=%s sender=%s: %s\n", o.ID, o.TargetAddr, o.SenderAddr, o.Reason)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -964,4 +965,46 @@ func FormatOutput(harness string, d Decision) string {
 		b, _ := json.Marshal(d)
 		return string(b)
 	}
+}
+
+// PromptEnv supplies lookups and callbacks for evaluating a prompt hook event
+// (ADR-0017 §6). All fields are optional; errors degrade silently so a human
+// prompt is never blocked.
+type PromptEnv struct {
+	Getenv       func(string) string
+	LabelsLookup func(ctx context.Context, termID string) (map[string]string, error)
+	SendSteer    func(ctx context.Context, notice SteerNotice) error
+	Now          func() time.Time
+}
+
+// EvaluatePrompt runs best-effort prompt hook processing for human steer
+// notices (ADR-0017 §6). It calls EvaluateSteerNotice and delivers the notice
+// via env.SendSteer when applicable. It always returns DecisionAllow and never
+// blocks a human prompt, even if label lookup or notice delivery fails.
+func EvaluatePrompt(ctx context.Context, prompt string, env PromptEnv) Decision {
+	if env.SendSteer == nil {
+		return Decision{Decision: DecisionAllow}
+	}
+	getenv := env.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	termID := strings.TrimSpace(getenv(EnvTerminalID))
+	if termID == "" || env.LabelsLookup == nil {
+		return Decision{Decision: DecisionAllow}
+	}
+	labels, err := env.LabelsLookup(ctx, termID)
+	if err != nil {
+		return Decision{Decision: DecisionAllow}
+	}
+	now := time.Now().UTC()
+	if env.Now != nil {
+		now = env.Now().UTC()
+	}
+	notice := EvaluateSteerNotice(prompt, labels, now)
+	if !notice.Send {
+		return Decision{Decision: DecisionAllow}
+	}
+	_ = env.SendSteer(ctx, notice)
+	return Decision{Decision: DecisionAllow}
 }
