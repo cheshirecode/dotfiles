@@ -41,7 +41,8 @@ TOKENS=(
 # Slash-command names. Every skill in this repo is a leakable command name, and
 # tests/test_leak_scan.sh fails if a sibling skill directory is missing here --
 # so adding a skill without extending this list is caught at the moment the
-# skill is added, not the next time a leak ships.
+# skill is added, not the next time a leak ships. Retired names stay covered
+# because old copied skills and prompts may still contain them.
 SKILL_COMMANDS=(
   adr-research agentic-dev architecture-advisor artifact-gate brainstorm browser-use-setup council evidence-gate
   example-led-instructions fast-crawl job-application job-search

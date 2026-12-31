@@ -308,6 +308,20 @@ def install_git(entry):
         link_or_copy(skill_dir, dst, name, source_info)
     return True
 
+# Migrate the retired bundled entry without touching local copies or links
+# owned by another checkout. The old manifest wrote an absolute source link.
+retired_source = repo_root.resolve() / "skills" / "agentic-dev"
+if not single and not retired_source.exists():
+    roots = [pathlib.Path("~/.claude/skills").expanduser(), shared_skills_dir, cursor_skills_dir]
+    for root in dict.fromkeys(roots):
+        stale = root / retired_source.name
+        if stale.is_symlink() and os.readlink(stale) == str(retired_source):
+            if dry:
+                print(f"  [dry-run] remove retired skill link: {stale}")
+            else:
+                stale.unlink(missing_ok=True)
+                print(f"  removed retired skill link: {stale}")
+
 installed = 0
 skipped = len(skipped_optional) if not single else 0
 for entry in entries:

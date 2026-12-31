@@ -1,9 +1,14 @@
 # Set up development skills
 
-Follow the [quick start](README.md#try-one-skill). The manifest installer
-needs Python 3 with PyYAML. Check it with `python3 -c 'import yaml'`.
-Use a virtual environment if the system Python blocks package installs.
-On WSL run the installer from the Linux checkout with Linux tools.
+[Prerequisites](#prerequisites) · [Verify](#check-the-installation) · [Upgrade](#upgrade)
+
+## Prerequisites
+
+Clone to a stable path and use Bash, Python 3 and PyYAML. On WSL use the
+Linux checkout and Linux tools. For both installers' previews run
+`python3 -c 'import yaml'`. If PyYAML is missing, install it with your
+package manager or into an active Python virtual environment. A dry run
+skips dependency installation. For one skill follow the [quick start](README.md#try-one-skill).
 
 ## Check the installation
 
@@ -11,14 +16,14 @@ Run these checks from this repository.
 
 ```bash
 for root in ~/.claude/skills ~/.agents/skills ~/.cursor/skills; do
-  cmp skills/agentic-dev/SKILL.md "$root/agentic-dev/SKILL.md" || exit 1
+  cmp skills/karpathy-guidelines/SKILL.md "$root/karpathy-guidelines/SKILL.md" || exit 1
 done
 ```
 
-In Claude Code select agentic-dev from the skill menu. In Codex request
-`$agentic-dev`. In OpenCode ask the agent to load agentic-dev with the skill
-tool. Ask for a read-only plan and verify that it names a project check.
-A matching file alone proves only the installation.
+In Claude Code select karpathy-guidelines from the skill menu. In Codex request
+`$karpathy-guidelines`. In OpenCode ask the agent to load karpathy-guidelines with the skill
+tool. Ask for a scoped code-change plan and verify that it names a check.
+This tests discovery beyond comparing the installed files.
 
 If the skill is missing, check for a project override or a disabled skill.
 Inspect links with `ls -ld` before replacing anything. Preserve user-owned
@@ -28,3 +33,13 @@ Use `bin/doctor.sh` to inspect the full environment.
 [OpenCode agents](.config/opencode/agents/) are separate from skills.
 Use `bin/install-opencode.sh` for those agents. Keep provider settings local.
 For additional tools see [MCP setup](docs/mcp-servers.md).
+
+
+## Upgrade
+
+Pull in the same checkout and rerun the installer you used. The normal host
+install removes the retired `agentic-dev` symlink when it is dangling and points to this
+checkout. Coder prunes dangling links into its checkout. Both preserve
+separate copies and links to other locations. If you intentionally kept a
+copy, it stays discoverable until you move it out of the host's skill roots
+or disable it in the host. Use `karpathy-guidelines` for new development work.

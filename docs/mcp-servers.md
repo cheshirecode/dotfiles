@@ -1,7 +1,6 @@
 # Optional MCP servers
 
-The agentic-dev workflow works with the repository and a shell. Add a server
-only when a task needs its tools.
+Add an MCP server when a task needs its tools.
 
 - For symbol search see [source search](search-tooling.md).
 - For vault memory see [worklog-memory-mcp](../packages/worklog-memory-mcp/).

@@ -1,9 +1,8 @@
 # Agentic development and dotfiles
 
-Use one set of skills in Claude Code, Codex and OpenCode. Start with
-[agentic-dev](skills/agentic-dev/SKILL.md) for a task that needs a plan,
-a change and evidence. For a specific job, choose a skill directly from
-[the manifest](manifest/skills.yaml).
+Use the same skills across Claude Code, Codex, Cursor and OpenCode. For
+non-trivial code changes start with [karpathy-guidelines](skills/karpathy-guidelines/SKILL.md).
+For a specific workflow choose from [the manifest](manifest/skills.yaml).
 
 [Quick start](#try-one-skill) · [Install](#install-the-environment) · [Contribute](#contribute) · [Repository layout](#ecosystem) · [Guides](#documentation)
 
@@ -12,13 +11,12 @@ a change and evidence. For a specific job, choose a skill directly from
 Use Bash and Python 3 with PyYAML. From a stable checkout, run
 
 ```bash
-bin/install-skills.sh --dry-run agentic-dev
-bin/install-skills.sh agentic-dev
+bin/install-skills.sh --dry-run karpathy-guidelines
+bin/install-skills.sh karpathy-guidelines
 ```
 
-Start a fresh session and ask agentic-dev to trace a failing test, propose
-a regression check, and stop before editing. For implementation, specify
-the requested change and constraints. Publishing requires separate permission.
+Start a fresh session and ask for a scoped code-change plan using
+karpathy-guidelines. State the constraints and the check the change must pass.
 
 | Host | User skill directory |
 | --- | --- |
@@ -31,9 +29,13 @@ Keep the checkout in place. For discovery checks see [cross-host skill setup](SE
 
 ## Install the environment
 
-Back up local configuration first. Review `bin/install.sh --dry-run`, then
-run `bin/install.sh` for the supported setup with runtime dependencies,
-default skills, hooks, OpenCode agents and diagnostics. Keep credentials
+Back up local configuration. From the checkout root, use Bash and check
+[the Python and PyYAML prerequisite](SETUP-CLAUDE.md#prerequisites) before
+`bin/install.sh --dry-run`. Run `bin/install.sh` to install dependencies,
+default skills, OpenCode agents and Fleet hooks. Go 1.24 or newer is needed
+to build Worklog and Fleet. Install and start [herdr-core](https://herdr.dev/core/)
+before the full Fleet setup. On a fresh shell, put `$HOME/.local/bin` on PATH
+if your shell profile has not added it. Keep credentials
 [local](docs/machine-local-secrets.md).
 
 Use `bin/install-skills.sh` alone for default manifest skills. Name an
@@ -44,11 +46,12 @@ Build the Worklog CLI with `bin/install-worklog.sh --cli-only`. See the
 
 Coder workspaces invoke the root `./install.sh` to install home dotfiles and
 app configuration. It links every bundled skill, including optional ones,
-and removes dangling links into this checkout's `skills/`.
+and removes dangling links into this checkout's `skills/`. For upgrades and
+local skill overrides see [skill setup](SETUP-CLAUDE.md#upgrade).
 
 ## Contribute
 
-Read [the repo rules](CLAUDE.md). Add a skill under `skills/<name>/SKILL.md`
+Read [the repo rules](AGENTS.md). Add a skill under `skills/<name>/SKILL.md`
 with matching name and description in the manifest. Keep the trigger and
 success criteria in the skill. Move task-specific detail to references.
 Add a regression test, run `tests/run.sh all` and check `bin/leak-guard.sh --tree`.
