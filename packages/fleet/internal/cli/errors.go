@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/cheshirecode/fleet/internal/brief"
@@ -123,6 +124,38 @@ func JSONError(code ErrorCode, message string) ErrorEnvelope {
 // WriteJSONError writes an ADR-0015 §1 error envelope as a single JSON line to w.
 func WriteJSONError(w io.Writer, code ErrorCode, message string) error {
 	return json.NewEncoder(w).Encode(JSONError(code, message))
+}
+
+// hasJSONFlag reports whether args contain --json before "--".
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--json" {
+			return true
+		}
+	}
+	return false
+}
+
+// errorCodeOrDefault returns ErrorCodeFor(err) when known, else fallback.
+func errorCodeOrDefault(err error, fallback ErrorCode) ErrorCode {
+	if code, ok := ErrorCodeFor(err); ok {
+		return code
+	}
+	return fallback
+}
+
+// emitCmdError writes a canonical JSONError envelope on stdout when jsonOut is
+// true, or msg verbatim on stderr otherwise, returning exitCode in both cases.
+func emitCmdError(deps Deps, jsonOut bool, code ErrorCode, msg string, exitCode int) int {
+	if jsonOut {
+		_ = WriteJSONError(deps.Stdout, code, msg)
+		return exitCode
+	}
+	_, _ = fmt.Fprintln(deps.Stderr, msg)
+	return exitCode
 }
 
 // ExitCodeFor returns the ADR-0015 §1 exit code registered for code, defaulting

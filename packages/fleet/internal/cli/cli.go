@@ -2436,6 +2436,7 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageSend)
 	}
+	jsonOut := hasJSONFlag(args)
 	var (
 		waitTurn    bool
 		waitTimeout = 30 * time.Second
@@ -2448,26 +2449,25 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 			break
 		}
 		switch {
+		case arg == "--json":
+			jsonOut = true
 		case arg == "--wait-turn":
 			waitTurn = true
 		case arg == "--wait-timeout":
 			if i+1 >= len(args) {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: send: --wait-timeout requires a duration")
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: send: --wait-timeout requires a duration", 2)
 			}
 			i++
 			d, err := time.ParseDuration(args[i])
 			if err != nil || d <= 0 {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: invalid --wait-timeout %q\n", args[i])
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: send: invalid --wait-timeout %q", args[i]), 2)
 			}
 			waitTimeout = d
 		case strings.HasPrefix(arg, "--wait-timeout="):
 			raw := strings.TrimPrefix(arg, "--wait-timeout=")
 			d, err := time.ParseDuration(raw)
 			if err != nil || d <= 0 {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: invalid --wait-timeout %q\n", raw)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: send: invalid --wait-timeout %q", raw), 2)
 			}
 			waitTimeout = d
 		default:
@@ -2475,54 +2475,52 @@ func cmdSend(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if len(rest) < 2 {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %s\n", usageSend)
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: send: %s", usageSend), 2)
 	}
 	target := rest[0]
 	msg := strings.Join(rest[1:], " ")
 	if findings := hooks.CheckSecrets(msg); len(findings) > 0 {
-		printSecretRefusal(deps.Stderr, "send", findings)
-		return 3
+		return emitCmdError(deps, jsonOut, ErrCodeSecretDetected, secretRefusalMessage("send", findings), 3)
 	}
 	if err := checkCallerScopeReach(ctx, "send", target, deps); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
-		return 3
+		return emitCmdError(deps, jsonOut, ErrCodeScopeDenied, err.Error(), 3)
 	}
 	res, err := deps.Client.Deliver(ctx, target, msg, hc.DeliverOptions{})
 	if err != nil {
 		if errors.Is(err, hc.ErrTargetBlocked) || errors.Is(err, hc.ErrNotAnAgent) {
-			_, _ = fmt.Fprintf(deps.Stderr, "send: refused: %v\n", err)
-			return 3
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeTargetBlocked), fmt.Sprintf("send: refused: %v", err), 3)
 		}
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: %v\n", err)
-		return 1
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: send: %v", err), 1)
 	}
 	if waitTurn {
 		waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
 		defer cancel()
 		if _, err := hc.WaitForTurn(waitCtx, deps.Client, target, res.BaselineTurn, hc.DefaultWaitInterval); err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: send: wait-turn: %v\n", err)
-			return 1
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: send: wait-turn: %v", err), 1)
 		}
 	}
 	return 0
 }
 
-func printSecretRefusal(w io.Writer, cmd string, findings []hooks.SecretFinding) {
+func secretRefusalMessage(cmd string, findings []hooks.SecretFinding) string {
 	parts := make([]string, 0, len(findings))
 	for _, f := range findings {
 		parts = append(parts, f.Detail)
 	}
-	_, _ = fmt.Fprintf(w, "%s: refused: possible secret exposure: %s\n", cmd, strings.Join(parts, "; "))
+	return fmt.Sprintf("%s: refused: possible secret exposure: %s", cmd, strings.Join(parts, "; "))
+}
+
+func printSecretRefusal(w io.Writer, cmd string, findings []hooks.SecretFinding) {
+	_, _ = fmt.Fprintln(w, secretRefusalMessage(cmd, findings))
 }
 
 func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageAwait)
 	}
+	jsonOut := hasJSONFlag(args)
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: "+usageAwait)
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: await: "+usageAwait, 2)
 	}
 	var (
 		prNum, runID, repo string
@@ -2533,40 +2531,40 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		isGH               bool
 		cond               string
 		rest               []string
+		waitArgs           []string
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			rest = append(rest, args[i+1:]...)
+			waitArgs = append(waitArgs, args[i:]...)
 			break
 		}
 		switch {
+		case arg == "--json":
+			jsonOut = true
 		case arg == "--pr":
 			v, next, err := needValue(args, i, "--pr")
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: %v", err), 2)
 			}
 			prNum, i, isGH = v, next, true
 		case arg == "--run":
 			v, next, err := needValue(args, i, "--run")
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: %v", err), 2)
 			}
 			runID, i, isGH = v, next, true
 		case arg == "--repo":
 			v, next, err := needValue(args, i, "--repo")
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: %v", err), 2)
 			}
 			repo, i = v, next
 		case arg == "--then-send":
 			v, next, err := needValue(args, i, "--then-send")
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: %v", err), 2)
 			}
 			thenSend, hasThenSend, i = v, true, next
 		case strings.HasPrefix(arg, "--then-send="):
@@ -2575,14 +2573,14 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		case arg == "--timeout":
 			v, next, err := needValue(args, i, "--timeout")
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: %v", err), 2)
 			}
 			timeoutRaw, hasTimeout, i = v, true, next
 		case strings.HasPrefix(arg, "--timeout="):
 			timeoutRaw = strings.TrimPrefix(arg, "--timeout=")
 			hasTimeout = true
 		default:
+			waitArgs = append(waitArgs, arg)
 			if cond == "" && isAwaitCondition(arg) {
 				cond = arg
 			} else {
@@ -2593,12 +2591,10 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 
 	if isGH {
 		if cond != "" || hasThenSend {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: --pr/--run cannot be combined with conditions or --then-send")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: await: --pr/--run cannot be combined with conditions or --then-send", 2)
 		}
 		if prNum != "" && runID != "" {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: pass either --pr or --run, not both")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: await: pass either --pr or --run, not both", 2)
 		}
 		var ghArgs []string
 		if prNum != "" {
@@ -2625,42 +2621,35 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 			_, _ = deps.Stderr.Write(stderr)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-			return 1
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: await: %v", err), 1)
 		}
 		return code
 	}
 
 	if cond != "" || hasThenSend {
 		if cond == "" {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: --then-send requires an idle:<addr> or report:<addr> condition")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: await: --then-send requires an idle:<addr> or report:<addr> condition", 2)
 		}
 		if len(rest) > 0 {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: unexpected arguments: %s\n", strings.Join(rest, " "))
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: unexpected arguments: %s", strings.Join(rest, " ")), 2)
 		}
 		kind, addr, ok := parseAwaitCondition(cond)
 		if !ok {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: invalid condition %q\n", cond)
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: invalid condition %q", cond), 2)
 		}
 		if hasThenSend {
 			if findings := hooks.CheckSecrets(thenSend); len(findings) > 0 {
-				printSecretRefusal(deps.Stderr, "await", findings)
-				return 3
+				return emitCmdError(deps, jsonOut, ErrCodeSecretDetected, secretRefusalMessage("await", findings), 3)
 			}
 			if err := checkCallerScopeReach(ctx, "await", addr, deps); err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
-				return 3
+				return emitCmdError(deps, jsonOut, ErrCodeScopeDenied, err.Error(), 3)
 			}
 		}
 		timeout := 30 * time.Second
 		if hasTimeout {
 			d, err := time.ParseDuration(timeoutRaw)
 			if err != nil || d <= 0 {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: invalid --timeout %q\n", timeoutRaw)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: await: invalid --timeout %q", timeoutRaw), 2)
 			}
 			timeout = d
 		}
@@ -2675,17 +2664,14 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 			summary, err = awaitReportCondition(waitCtx, deps, addr, hc.DefaultWaitInterval)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %s: %v\n", cond, err)
-			return 1
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: await: %s: %v", cond, err), 1)
 		}
 		if hasThenSend {
 			if _, err := deps.Client.Deliver(waitCtx, addr, thenSend, hc.DeliverOptions{}); err != nil {
 				if errors.Is(err, hc.ErrTargetBlocked) || errors.Is(err, hc.ErrNotAnAgent) {
-					_, _ = fmt.Fprintf(deps.Stderr, "await: then-send: refused: %v\n", err)
-					return 3
+					return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeTargetBlocked), fmt.Sprintf("await: then-send: refused: %v", err), 3)
 				}
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: then-send: %v\n", err)
-				return 1
+				return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: await: then-send: %v", err), 1)
 			}
 		}
 		if summary != "" {
@@ -2694,10 +2680,12 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		return 0
 	}
 
-	out, err := deps.Client.Wait(ctx, args...)
+	if !jsonOut {
+		waitArgs = args
+	}
+	out, err := deps.Client.Wait(ctx, waitArgs...)
 	if err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
-		return 1
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: await: %v", err), 1)
 	}
 	_, _ = io.WriteString(deps.Stdout, out)
 	return 0
@@ -4338,7 +4326,7 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	cascade := false
 	force := false
 	dryRun := false
-	jsonOut := false
+	jsonOut := hasJSONFlag(args)
 	stateFilter := ""
 	stateSet := false
 	pos := make([]string, 0, len(args))
@@ -4356,46 +4344,38 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		case arg == "--state":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: close: %v", err), 2)
 			}
 			if stateSet {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state may only be specified once")
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: close: --state may only be specified once", 2)
 			}
 			stateFilter, stateSet, i = v, true, next
 		case strings.HasPrefix(arg, "--state="):
 			if stateSet {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state may only be specified once")
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: close: --state may only be specified once", 2)
 			}
 			stateFilter = strings.TrimPrefix(arg, "--state=")
 			stateSet = true
 		case strings.HasPrefix(arg, "-"):
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: unknown option %s\n", arg)
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: close: unknown option %s", arg), 2)
 		default:
 			pos = append(pos, arg)
 		}
 	}
 	if stateSet {
 		if strings.TrimSpace(stateFilter) == "" {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state requires a non-empty state value")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: close: --state requires a non-empty state value", 2)
 		}
 		if len(pos) > 0 {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state cannot be combined with a target name")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: close: --state cannot be combined with a target name", 2)
 		}
 		return closeByState(ctx, stateFilter, cascade, force, dryRun, jsonOut, deps)
 	}
-	if dryRun || jsonOut {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --dry-run and --json are only supported with --state")
-		return 2
+	if dryRun {
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: close: --dry-run and --json are only supported with --state", 2)
 	}
 	if len(pos) != 1 {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %s\n", usageClose)
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: close: %s", usageClose), 2)
 	}
 	target := pos[0]
 	targetAddr := target
@@ -4403,8 +4383,7 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	detail, _, getErr := deps.Client.Get(ctx, target)
 	if getErr != nil {
 		if !cascade {
-			_, _ = fmt.Fprintf(deps.Stderr, "close: refused: cannot inspect %s to verify die_with_parent dependents: %v (pass --cascade to override)\n", target, getErr)
-			return 3
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(getErr, ErrCodeTargetBlocked), fmt.Sprintf("close: refused: cannot inspect %s to verify die_with_parent dependents: %v (pass --cascade to override)", target, getErr), 3)
 		}
 	} else {
 		if detail.Address != "" {
@@ -4417,37 +4396,43 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		// ADR-0015 §4: refuse closing non-fleet terminals unless --force is passed.
 		// Non-LLM command tabs spawned by `fleet run` carry fleet.kind=cmd instead of fleet=1.
 		if !force && !isFleetOwnedLabels(detail.Labels) {
-			_, _ = fmt.Fprintf(
-				deps.Stderr,
-				"close: refused: %s is not fleet-owned (missing fleet=1 or fleet.kind=cmd label); running: %s (pass --force to close it)\n",
-				targetAddr,
-				describeTerminalCommand(detail),
+			return emitCmdError(
+				deps,
+				jsonOut,
+				ErrCodeTargetBlocked,
+				fmt.Sprintf(
+					"close: refused: %s is not fleet-owned (missing fleet=1 or fleet.kind=cmd label); running: %s (pass --force to close it)",
+					targetAddr,
+					describeTerminalCommand(detail),
+				),
+				3,
 			)
-			return 3
 		}
 	}
 	liveTerms, listErr := deps.Client.List(ctx, false)
 	var boundChildren []hc.Terminal
 	if listErr != nil {
 		if !cascade {
-			_, _ = fmt.Fprintf(deps.Stderr, "close: refused: cannot list live terminals to verify die_with_parent dependents of %s: %v (pass --cascade to override)\n", targetAddr, listErr)
-			return 3
+			return emitCmdError(deps, jsonOut, errorCodeOrDefault(listErr, ErrCodeTargetBlocked), fmt.Sprintf("close: refused: cannot list live terminals to verify die_with_parent dependents of %s: %v (pass --cascade to override)", targetAddr, listErr), 3)
 		}
 	} else {
 		boundDeps, legacyDeps, depErr := dieWithParentChildren(ctx, liveTerms, targetAddr, "", deps)
 		if !cascade {
 			if depErr != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "close: refused: %v (pass --cascade to override)\n", depErr)
-				return 3
+				return emitCmdError(deps, jsonOut, errorCodeOrDefault(depErr, ErrCodeTargetBlocked), fmt.Sprintf("close: refused: %v (pass --cascade to override)", depErr), 3)
 			}
 			if len(legacyDeps) > 0 {
-				_, _ = fmt.Fprintf(
-					deps.Stderr,
-					"close: refused: %s has live die_with_parent children: %s (pass --cascade to terminate them too)\n",
-					targetAddr,
-					formatTermList(legacyDeps),
+				return emitCmdError(
+					deps,
+					jsonOut,
+					ErrCodeTargetBlocked,
+					fmt.Sprintf(
+						"close: refused: %s has live die_with_parent children: %s (pass --cascade to terminate them too)",
+						targetAddr,
+						formatTermList(legacyDeps),
+					),
+					3,
 				)
-				return 3
 			}
 		}
 		boundChildren = boundDeps
@@ -4475,12 +4460,10 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if err := deps.Client.Kill(ctx, target); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
-		return 1
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: close: %v", err), 1)
 	}
 	if err := deps.Client.Remove(ctx, target); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
-		return 1
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: close: %v", err), 1)
 	}
 	// ADR-0014 §4: prune ephemeral mailboxes of closed bound sessions.
 	stateDir := config.StateDir(deps.Getenv)
@@ -4504,6 +4487,7 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 
 func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	const usage = "fleet: report: usage: fleet report [progress|blocked|done|failed] MSG... | --file PATH|-"
+	jsonOut := hasJSONFlag(args)
 	filePath := ""
 	fileSet := false
 	var pos []string
@@ -4514,21 +4498,20 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 			break
 		}
 		switch {
+		case arg == "--json":
+			jsonOut = true
 		case arg == "--file":
 			v, next, err := needValue(args, i, arg)
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: report: %v", err), 2)
 			}
 			if fileSet {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file may only be specified once")
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: --file may only be specified once", 2)
 			}
 			filePath, fileSet, i = v, true, next
 		case strings.HasPrefix(arg, "--file="):
 			if fileSet {
-				_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file may only be specified once")
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: --file may only be specified once", 2)
 			}
 			filePath = strings.TrimPrefix(arg, "--file=")
 			fileSet = true
@@ -4541,12 +4524,10 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if fileSet && len(pos) > 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file and positional message arguments cannot be combined")
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: --file and positional message arguments cannot be combined", 2)
 	}
 	if !fileSet && len(pos) == 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, usage)
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, usage, 2)
 	}
 
 	msgKind := "status"
@@ -4554,32 +4535,27 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 	var msgBody string
 	if fileSet {
 		if strings.TrimSpace(filePath) == "" {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: --file requires a path or '-' for stdin")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: --file requires a path or '-' for stdin", 2)
 		}
 		var raw []byte
 		var err error
 		if filePath == "-" {
 			raw, err = io.ReadAll(io.LimitReader(deps.Stdin, 1<<20))
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: read stdin: %v\n", err)
-				return 1
+				return emitCmdError(deps, jsonOut, ErrCodeInternal, fmt.Sprintf("fleet: report: read stdin: %v", err), 1)
 			}
 		} else {
 			raw, err = os.ReadFile(filePath)
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: read %s: %v\n", filePath, err)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: report: read %s: %v", filePath, err), 2)
 			}
 		}
 		msgBody = strings.TrimRight(string(raw), "\r\n")
 		if strings.TrimSpace(msgBody) == "" {
-			_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: message from --file is empty")
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: message from --file is empty", 2)
 		}
 		if n := utf8.RuneCountInString(msgBody); n > 300 {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message from --file exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
-			return 2
+			return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: report: message from --file exceeds 300 characters (%d); write long findings to a file and send its path", n), 2)
 		}
 	} else {
 		msgBody = strings.Join(pos, " ")
@@ -4590,12 +4566,10 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 				reportVerb = verb
 				text := strings.TrimSpace(strings.Join(pos[1:], " "))
 				if text == "" {
-					_, _ = fmt.Fprintln(deps.Stderr, usage)
-					return 2
+					return emitCmdError(deps, jsonOut, ErrCodeUsage, usage, 2)
 				}
 				if n := utf8.RuneCountInString(text); n > 300 {
-					_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: message exceeds 300 characters (%d); write long findings to a file and send its path\n", n)
-					return 2
+					return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: report: message exceeds 300 characters (%d); write long findings to a file and send its path", n), 2)
 				}
 				msgBody = fmt.Sprintf("[%s] %s", verb, text)
 				switch verb {
@@ -4610,18 +4584,15 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if findings := hooks.CheckSecrets(msgBody); len(findings) > 0 {
-		printSecretRefusal(deps.Stderr, "report", findings)
-		return 3
+		return emitCmdError(deps, jsonOut, ErrCodeSecretDetected, secretRefusalMessage("report", findings), 3)
 	}
 	termID := deps.Getenv("HC_TERMINAL_ID")
 	if termID == "" {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: report: HC_TERMINAL_ID unset — am I running inside a herdr terminal?")
-		return 2
+		return emitCmdError(deps, jsonOut, ErrCodeUsage, "fleet: report: HC_TERMINAL_ID unset — am I running inside a herdr terminal?", 2)
 	}
 	term, _, err := deps.Client.Get(ctx, termID)
 	if err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
-		return 3
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeTargetBlocked), fmt.Sprintf("fleet: report: %v", err), 3)
 	}
 	deliverBody := msgBody
 	if term.Labels["fleet.kind"] == "cmd" {
@@ -4662,11 +4633,9 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		inlineBody, bodyRef, bodyErr := prepareMailBody(stateDir, msgBody)
 		if bodyErr != nil {
 			if len(msgBody) > mail.MaxBodySize {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", bodyErr)
-				return 2
+				return emitCmdError(deps, jsonOut, ErrCodeUsage, fmt.Sprintf("fleet: report: %v", bodyErr), 2)
 			}
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", bodyErr)
-			return 1
+			return emitCmdError(deps, jsonOut, ErrCodeInternal, fmt.Sprintf("fleet: report: %v", bodyErr), 1)
 		}
 		// Phase 1: durably enqueue into recipient lineage mailbox before delivery.
 		msg, appendErr := mail.Append(stateDir, parentLin, mail.Message{
@@ -4677,8 +4646,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 			Kind:    msgKind,
 		})
 		if appendErr != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", appendErr)
-			return 1
+			return emitCmdError(deps, jsonOut, ErrCodeInternal, fmt.Sprintf("fleet: report: %v", appendErr), 1)
 		}
 		// Phase 2: attempt live delivery to the unambiguous active generation.
 		liveTerms, listErr := deps.Client.List(ctx, false)
@@ -4726,12 +4694,10 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		return 0
 	}
 	if target == "" {
-		_, _ = fmt.Fprintln(deps.Stderr, "report: no parent terminal to receive it — write findings to a file instead")
-		return 3
+		return emitCmdError(deps, jsonOut, ErrCodeTargetBlocked, "report: no parent terminal to receive it — write findings to a file instead", 3)
 	}
 	if _, err := deps.Client.Deliver(ctx, target, deliverBody, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
-		return 1
+		return emitCmdError(deps, jsonOut, errorCodeOrDefault(err, ErrCodeInternal), fmt.Sprintf("fleet: report: %v", err), 1)
 	}
 	recordReport(target)
 	return 0
