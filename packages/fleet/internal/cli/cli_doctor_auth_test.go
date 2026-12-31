@@ -405,6 +405,23 @@ func TestDoctor_GHAuthStates(t *testing.T) {
 		}
 	})
 
+	t.Run("gh installed without an account is absent", func(t *testing.T) {
+		t.Parallel()
+		deps, out, errOut := doctorAuthTestDeps(t, map[string]string{"HOME": t.TempDir()}, map[string]bool{"hc": true, "claude": true, "gh": true})
+		deps.ExecCmd = func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			return nil, []byte("You are not logged into any GitHub hosts. To log in, run: gh auth login\n" + sentinel), 1, nil
+		}
+		if rc := Run(context.Background(), []string{"doctor"}, deps); rc != 0 {
+			t.Fatalf("rc=%d, want 0 (out=%s)", rc, out.String())
+		}
+		if !strings.Contains(out.String(), "; gh-auth: absent (no account configured)") {
+			t.Fatalf("expected gh-auth: absent, got %s", out.String())
+		}
+		if strings.Contains(out.String(), sentinel) || strings.Contains(errOut.String(), sentinel) {
+			t.Fatalf("gh auth output leaked")
+		}
+	})
+
 	t.Run("gh auth status nonzero is broken and never prints output", func(t *testing.T) {
 		t.Parallel()
 		deps, out, errOut := doctorAuthTestDeps(t, map[string]string{"HOME": t.TempDir()}, map[string]bool{"hc": true, "claude": true, "gh": true})

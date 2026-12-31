@@ -207,16 +207,19 @@ func doctorAgyAuth(deps Deps, out io.Writer) (string, bool) {
 	return "; agy-auth: ok", false
 }
 
-// doctorGHAuth checks `gh auth status` when gh is on PATH. Stdout and stderr
-// are discarded so token output can never leak into doctor output.
+// doctorGHAuth checks `gh auth status` when gh is on PATH. Classify its
+// no-account diagnostic without printing the command's output.
 func doctorGHAuth(ctx context.Context, deps Deps, out io.Writer) (string, bool) {
 	if _, err := deps.LookPath("gh"); err != nil {
 		return "; gh-auth: absent", false
 	}
-	_, _, exitCode, err := deps.ExecCmd(ctx, "gh", "auth", "status")
+	_, stderr, exitCode, err := deps.ExecCmd(ctx, "gh", "auth", "status")
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "gh-auth: unknown (exec error: %v)\n", err)
 		return "; gh-auth: unknown", true
+	}
+	if exitCode == 1 && strings.HasPrefix(strings.TrimSpace(string(stderr)), "You are not logged into any GitHub hosts.") {
+		return "; gh-auth: absent (no account configured)", false
 	}
 	if exitCode != 0 {
 		_, _ = fmt.Fprintf(out, "gh-auth: broken (gh auth status exited %d; run gh auth login)\n", exitCode)
