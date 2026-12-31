@@ -9,16 +9,20 @@ Git is the single source of truth for `_worklog`, so every derived index or summ
 
 ## Decision
 
-1. **Gitignored `.cache/` regeneration contract.** All derived files live under `.cache/` (gitignored), are written atomically (`temp + mv -f`), and are never committed:
-   - `.cache/index.jsonl` (`index.sh` / `_index.py`): one JSON record per task file (slug, file, state, ldap, kind, status, project, linear, pr, repos, last_updated).
-   - `.cache/index.embeddings.jsonl` (`embed.sh` / `_embed.py`): `{slug, file, embedding}` over body text (frontmatter stripped) using `fastembed` (`BAAI/bge-small-en-v1.5`, 384-dim).
-   - `.cache/compact-kernels.{md,json}` (`compact-kernels.sh`): active-task resume kernels (1h advisory freshness).
-   - `.cache/claims/` & `.cache/sessions/` (`_claim.py`, `_lib.sh`): local claim/session metadata.
-   - `.cache/queries/<slug>/<name>.json` (`sql.sh`): cached query outputs.
-2. **On-demand index freshness (`_query.sh::ensure_index()`).** `search.sh` and `audit.sh` check `.cache/index.jsonl` against `WORKLOG_INDEX_MAX_AGE` (default 300 s) and missing-file staleness, rebuilding via `index.sh` when expired or `--refresh` is passed.
-3. **`rg`-first body search with frontmatter filtering (`search.sh`).** Combines `.cache/index.jsonl` filtering (`--active`, `--archive`, `--kind=`, `--status=`, `--project=`, `--linear=`, `--pr=`, `--repo=`, `--ldap=`) with `rg --no-heading --color=never --line-number` (falling back to POSIX `grep` when `rg` is absent; `zg` is optional and not required on fleet hosts). Supports `--list` (slugs only) and `--json`. Subprocess overhead was reduced in `9bfdbbb`.
-4. **Opt-in semantic search (`embed.sh` + `search.sh --semantic` + `_semantic_search.py`).** `embed.sh` embeds incrementally by comparing source file mtime against `.cache/index.embeddings.jsonl` (`--all` or `--refresh` forces full rebuild). `search.sh --semantic [--top=N]` passes frontmatter-filtered candidate paths to `_semantic_search.py` for cosine ranking.
-5. **Explicit multi-state semantic diagnostics.** Callers (notably `packages/worklog-memory-mcp/server.js`) never collapse semantic search failures into "zero hits", separating five distinct states: `ok`, `stale`, `absent` (missing index or `fastembed` unimportable), `broken` (unreadable JSONL), and `unknown` (unclassified non-zero exit).
+```mermaid
+flowchart LR
+  MD["people/*/{active,archive}/*.md (Git SoT)"] --> Idx["index.sh -> .cache/index.jsonl (300s TTL)"]
+  Idx --> RG["search.sh (rg / grep + frontmatter filters)"]
+  Idx --> Emb["embed.sh -> .cache/index.embeddings.jsonl (bge-small-en-v1.5)"]
+  Emb --> Sem["_semantic_search.py (cosine)"]
+  Sem --> States["5 explicit states: ok | stale | absent | broken | unknown"]
+```
+
+1. **Gitignored `.cache/` regeneration contract.** All derived files live under `.cache/` (atomic `temp + mv -f`, never committed): `index.jsonl`, `index.embeddings.jsonl`, `compact-kernels.{md,json}`, `claims/`, `sessions/`, and `queries/<slug>/<name>.json`.
+2. **On-demand index freshness (`_query.sh::ensure_index()`).** Rebuilds `.cache/index.jsonl` via `index.sh` when older than `WORKLOG_INDEX_MAX_AGE` (300 s), when indexed paths vanish, or on `--refresh`.
+3. **`rg`-first body search with frontmatter filters (`search.sh`).** Combines `.cache/index.jsonl` filtering (`--active`/`--archive`, `--kind=`, `--status=`, `--project=`, `--linear=`, `--pr=`, `--repo=`, `--ldap=`) with `rg` (POSIX `grep` fallback; `zg` optional), `--list`, and `--json` (`9bfdbbb`).
+4. **Opt-in semantic search (`embed.sh` + `_semantic_search.py`).** Incremental mtime-based embedding (`BAAI/bge-small-en-v1.5`, 384-dim, frontmatter stripped) with cosine ranking over frontmatter-filtered candidates (`--semantic [--top=N]`).
+5. **Five-state semantic diagnostics.** Callers (`packages/worklog-memory-mcp/server.js`) separate `ok`, `stale`, `absent`, `broken`, and `unknown` so missing `fastembed` or unbuilt indexes never read as "zero results".
 
 ## Edge Cases & Failure Modes
 

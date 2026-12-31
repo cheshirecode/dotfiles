@@ -9,17 +9,26 @@ Previously, `skills/worklog/bin/_lint.py` and `packages/worklog-memory-mcp/serve
 
 ## Decision
 
-1. **Single vocabulary file (`skills/worklog/task-schema.json`).** Both `_lint.py` (committed-file validator) and `packages/worklog-memory-mcp/server.js` (tool-schema generator) read one JSON source of truth. Neither side may fall back to a private hardcoded copy (missing/unreadable schema exits `78` in MCP).
-2. **19 lint-valid `kinds` vs 10 `recommended_kinds` (additive Liskov rule).**
-   - Full `kinds` (19): `bug`, `bugfix`, `cleanup`, `debug`, `design`, `impl`, `infra`, `investigation`, `ops`, `perf`, `plan`, `postmortem`, `program`, `project`, `proposal`, `review`, `runbook`, `spike`, `tooling`.
-   - `recommended_kinds` (10, covering 115/123 = 93.5% of live vault tasks, shipped in `090b5c1`): `impl`, `review`, `plan`, `ops`, `proposal`, `project`, `cleanup`, `tooling`, `bugfix`, `design`.
-   - **Additive Liskov contract:** `kind:` may add optional frontmatter keys and body sections, never remove or rename `required_frontmatter` (`slug`, `kind`, `status`, `last_updated`, `next_action`) or `## Context` / `## Next`. Legacy kinds (`bug`, `perf`, `tooling`) remain valid without forcing historical rewrites.
-3. **`deprecated_frontmatter` (read-compatible, deprecated on write).** `worklog_id` (duplicates `slug`), `timestamp` (duplicates `created`/`last_updated`), and `type` (duplicates `kind`) remain readable for OKF/legacy compatibility (`090b5c1`), while new writes prefer canonical keys.
-4. **Two distinct status sets (`valid` vs `agent_writable`).**
-   - `statuses.valid` (7): `draft`, `ready`, `in-progress`, `in-review`, `blocked`, `shipping`, `archived`.
-   - `statuses.agent_writable` (6): excludes `archived`.
-   - Linear FSM: `draft → ready → in-progress → in-review → shipping → archived`, with side state `blocked` (whose `next_action` **must** start with `Waiting on`).
-5. **Terminal `archive/` transition.** Reaching `archived` both updates frontmatter (`status: archived`, clears `next_action`, writes `summary:` and `Archived YYYY-MM-DD: <reason>: ...` opener) and moves the file from `people/<ns>/active/` to `people/<ns>/archive/`. Only `archive.sh` / `memory_archive` performs this transition (`--reason` ∈ `shipped|declined|abandoned|superseded|merged|obsolete`).
+```mermaid
+stateDiagram-v2
+  [*] --> draft
+  draft --> ready : scope settled
+  ready --> in_progress : start work
+  draft --> in_progress : start directly
+  in_progress --> in_review : PR opened
+  in_review --> in_progress : changes requested
+  in_review --> shipping : PR merged
+  in_progress --> blocked : Waiting on X
+  blocked --> in_progress : unblocked
+  shipping --> archived : archive.sh (active/ to archive/)
+  draft --> archived : archive.sh (declined/abandoned)
+  archived --> [*]
+```
+
+1. **Single vocabulary file (`skills/worklog/task-schema.json`).** Both `_lint.py` and `packages/worklog-memory-mcp/server.js` read one JSON source of truth; missing/unreadable schema exits `78` in MCP with no private fallback.
+2. **19 lint-valid `kinds` vs 10 `recommended_kinds` (additive Liskov rule).** Full `kinds` (19) remain valid for lint and creation; `recommended_kinds` (10, covering 115/123 = 93.5% of live vault tasks, `090b5c1`) are surfaced by `memory_task_create`. Kinds may add optional fields/sections, never remove `required_frontmatter` (`slug`, `kind`, `status`, `last_updated`, `next_action`) or `## Context` / `## Next`.
+3. **`deprecated_frontmatter` (read-compatible, deprecated on write).** `worklog_id`, `timestamp`, and `type` remain readable for OKF/legacy compatibility (`090b5c1`, [ADR-0008](0008-okf-sync-and-auto-slug-link.md)), while new writes prefer `slug`, `last_updated`, and `kind`.
+4. **Two status sets (`valid` 7 vs `agent_writable` 6).** `archived` is excluded from `agent_writable` because reaching it must also move the file from `active/` to `archive/` via `archive.sh` / `memory_archive` (`--reason` ∈ `shipped|declined|abandoned|superseded|merged|obsolete`). `blocked` requires `next_action` starting with `Waiting on`.
 
 ## Edge Cases & Failure Modes
 

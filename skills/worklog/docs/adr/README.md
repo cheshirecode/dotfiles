@@ -1,6 +1,51 @@
 # Architecture Decision Records
 
-Architectural choices for `skills/worklog/`, `packages/worklog-memory-mcp/`, and the `_worklog` vault protocol are recorded here. ADRs 0001–0017 document the existing accepted design; ADRs 0018–0021 record proposed follow-ups. Fleet-wide coordination and storage ADRs live in [packages/fleet/docs/adr/](../../../../packages/fleet/docs/adr/README.md).
+Architectural choices for `skills/worklog/`, `packages/worklog-memory-mcp/`, and the `_worklog` vault protocol. ADRs `0001`–`0017` record the accepted existing design; ADRs `0018`–`0021` record proposed follow-ups. Fleet-wide coordination ADRs live in [packages/fleet/docs/adr/](../../../../packages/fleet/docs/adr/README.md).
+
+## Architecture Map
+
+```mermaid
+flowchart LR
+  subgraph Data["1. Data & Schema (0001-0004)"]
+    A01["0001 Slug + Trailers"] --> A02["0002 Schema + FSM"]
+    A02 --> A03["0003 Layout + NS"]
+    A03 --> A04["0004 Relations + Maps"]
+  end
+  subgraph Safety["2. Durability & Gates (0005-0008)"]
+    A05["0005 Checkpoint + Autosave"] --> A06["0006 Provenance + Merge"]
+    A06 --> A07["0007 Integrity + Lint"]
+    A07 --> A08["0008 OKF + Slug-Link"]
+  end
+  subgraph Query["3. Index & Locks (0009-0010)"]
+    A09["0009 Caches + Search"]
+    A10["0010 Claims + Freeze"]
+  end
+  subgraph Surfaces["4. Surfaces & Ops (0011-0017)"]
+    A11["0011 MCP Isolation"]
+    A12["0012 PR Bot + Reconcile"]
+    A13["0013 History Rewrites"]
+    A14["0014 Cold-Start Scan"]
+    A15["0015 Budgets + Split"]
+    A16["0016 SQL + PII"]
+    A17["0017 Bootstrap + Hooks"]
+  end
+  subgraph Next["5. Proposed (0018-0021)"]
+    P18["0018 Batch Forks"]
+    P19["0019 _frontmatter.py"]
+    P20["0020 Retire CLIs + Warnings"]
+    P21["0021 Space Lifecycle"]
+  end
+  Data --> Safety --> Query --> Surfaces --> Next
+```
+
+## Fresh-Session Reading Order
+
+1. **Core model (`0001`–`0004`):** slug join key, `task-schema.json` FSM, code/data split, relations.
+2. **Write safety (`0005`–`0008`):** checkpoint vs autosave, provenance/merge recovery, integrity/lint/boundary gates, OKF/wikilinks.
+3. **Query, MCP & ops (`0009`–`0017`):** `.cache/` search, frozen `project.sh`, fail-closed MCP env, PR linkage, history rewrites, cold start, budgets, SQL, bootstrap/hooks.
+4. **Open proposals (`0018`–`0021`):** subprocess batching, shared frontmatter helper, CLI/warning cleanup, parked space cadence.
+
+## Index
 
 | ADR | Title | Status |
 | --- | --- | --- |
@@ -28,12 +73,4 @@ Architectural choices for `skills/worklog/`, `packages/worklog-memory-mcp/`, and
 
 ## Format
 
-Each ADR follows the repository's decision-record style:
-
-- **Status**: `Proposed` | `Accepted` | `Superseded by NNNN`
-- **Date**: `YYYY-MM-DD`
-- **Context**: the constraint or observed failure that forced a choice
-- **Decision**: the concrete rule implemented by `worklog`, marking shipped vs planned
-- **Edge Cases & Failure Modes**: concrete invariants, guards, and historical incidents grounded in code/tests
-- **Alternatives and consequences**: rejected options and tradeoffs
-- **Evidence / History**: commits, scripts, tests, or audits backing the record
+Each ADR carries: `Status`, `Date`, `Context`, `Decision` (diagram-first), `Edge Cases & Failure Modes`, `Alternatives and consequences`, and `Evidence / History` (plus `Non-Goals` and `Verification` on Proposed records).

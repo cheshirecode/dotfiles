@@ -9,21 +9,23 @@ Worklog originally co-located scripts inside the data repo (`_worklog/bin/`), ca
 
 ## Decision
 
-1. **Strict code vs data repo separation.**
-   - **Code (`WORKLOG_BIN`):** lives in `dotfiles` (`skills/worklog/bin/`), defaulting to `$HOME/.claude/skills/worklog/bin`.
-   - **Data (`WORKLOG_REPO`):** per-machine `_worklog` clone resolved by `_lib.sh::resolve_worklog_repo()` (`$WORKLOG_REPO` env → `git rev-parse --show-toplevel` if `people/` exists → fail loudly).
-   - **Empty-`bin/` tombstone guard:** `git-hooks/pre-commit` rejects any staged file under `bin/*.sh`, `bin/*.py`, `bin/git-hooks/*`, or `bin/__pycache__/*` in a data repo, allowing only the `bin/README.md` tombstone.
-2. **Per-namespace vault layout (`people/<ns>/`).** Each owner has four allowed subdirectories:
-   - Task-bearing: `active/` and `archive/` (only `.md` files allowed; `git-hooks/pre-commit` rejects non-`.md` payloads under `people/*/{active,archive}/`).
-   - Content-bearing (`NON_TASK_DIRS` in `_lint.py`): `artifacts/` (referenced scripts/monitors/logs) and `transcripts/` (session dumps). Not linted as task files; no stray sibling directories permitted.
-3. **Single-namespace editing boundary.** Sessions edit only `people/$LDAP/`. Other namespaces are read-only; cross-owner contributions append a `## Notes from <ns>` section at the bottom and never rename a peer's file.
-4. **Deterministic namespace resolution (`_lib.sh::resolve_ldap()`).** Precedence:
-   1. `$WORKLOG_LDAP` (then `$WORKLOG_NS`)
-   2. Clone-local `git config --local worklog.namespace` (written by `bootstrap.sh`, visible to direnv-free hooks and tool shells)
-   3. `git config user.email` local-part with GitHub noreply `<digits>+` prefix stripped (`s|^[0-9]+\+||; s|@.*||`)
-   4. `$USER` fallback
-   Results are cached per `(repo_hash, explicit_ns)` in `${TMPDIR:-/tmp}/worklog-ldap-*` (24h TTL) and memoized in-process (`_WORKLOG_LDAP_CACHE`, landed in `3386c14`).
-5. **Prior-art & summary hygiene rules.** Run `related-search.sh <keyword>` before editing infra surfaces (`gsutil`, nginx, `proxy_pass`, terraform cache rules, media pipelines). Re-read `## Context` and `next_action` whenever a rules section changes so absolute claims ("never", "always") do not silently contradict updated scope.
+```mermaid
+flowchart TD
+  Code["WORKLOG_BIN (dotfiles/skills/worklog/bin)"] --> Data["WORKLOG_REPO (_worklog clone)"]
+  Data --> Guard["pre-commit: bin/ tombstone only"]
+  Data --> NS["people/<ns>/ (write own NS only)"]
+  NS --> Tasks["active/*.md + archive/*.md (linted)"]
+  NS --> Content["artifacts/ + transcripts/ (NON_TASK_DIRS)"]
+  E1["1. WORKLOG_LDAP / WORKLOG_NS"] --> E2["2. git config worklog.namespace"]
+  E2 --> E3["3. git user.email (strip digits+)"] --> E4["4. $USER fallback"]
+  E4 --> Cache["24h /tmp cache + _WORKLOG_LDAP_CACHE"]
+```
+
+1. **Strict code vs data repo separation.** Code lives in `dotfiles` (`WORKLOG_BIN`); data lives in per-machine `_worklog` clones (`_lib.sh::resolve_worklog_repo()`). `git-hooks/pre-commit` rejects any staged script under `bin/` except the `bin/README.md` tombstone.
+2. **Per-namespace vault layout (`people/<ns>/`).** Only `.md` task files are allowed under `active/` and `archive/` (enforced by `pre-commit`); `artifacts/` and `transcripts/` (`NON_TASK_DIRS` in `_lint.py`) hold non-task content. No stray sibling dirs.
+3. **Single-namespace write boundary.** Sessions edit only `people/$LDAP/`; peer namespaces are read-only (append `## Notes from <ns>` at bottom; never rename a peer's file).
+4. **Deterministic namespace resolution (`_lib.sh::resolve_ldap()`).** Follows the 4-level precedence above (stripping GitHub noreply `<digits>+` before `@.*`), cached 24h per `repo_hash` and memoized in-process (`3386c14`).
+5. **Prior-art & summary hygiene.** Run `related-search.sh <keyword>` before infra edits (`gsutil`, nginx, `proxy_pass`, terraform cache rules, media pipelines). Re-read `## Context` and `next_action` whenever a rules section changes.
 
 ## Edge Cases & Failure Modes
 

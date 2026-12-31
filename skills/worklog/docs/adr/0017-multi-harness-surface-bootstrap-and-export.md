@@ -9,18 +9,21 @@ Worklog operates across multiple machines, operating systems (Linux, WSL2, macOS
 
 ## Decision
 
-1. **Instance-scoped machine bootstrap (`skills/worklog/bin/bootstrap.sh`).**
-   - `bootstrap.sh probe` (read-only): reports four-state tool availability (`ok`, `absent`, `broken`), git identity, `gh` accounts, and discovered local vaults.
-   - `bootstrap.sh apply --repo <path> [...]`: clones or initializes a vault, writes clone-local `.git/config` keys (`worklog.namespace`, `worklog.instance` `<host>/<login>`, `worklog.identityDomain`, `user.name`, `user.email`) that are never pushed yet always visible to direnv-free hooks/tools, and verifies them from a clean shell with no `direnv` and no `WORKLOG_*` env vars.
-   - If no git identity exists and `--email` is omitted, sets an RFC 2606 reserved placeholder `<ns>@<host>.invalid` (`IDENTITY=placeholder`) so the first local commit works while `preamble.sh` warns visibly (`!! identity: placeholder ...`) before a remote is added.
-2. **Outer-hook-preserving git & Claude hook installer (`install-hooks.sh`).**
-   - **Git hooks:** checks whether an outer (system or global) `core.hooksPath` is already set.
-     - *Outer present → CHAIN:* symlinks `skills/worklog/bin/git-hooks/{pre-commit,commit-msg,post-commit}` into `.git/hooks/` without setting repo-local `core.hooksPath`, so platform scanners (which chain into `.git/hooks/<name>`) and worklog hooks **both** run.
-     - *No outer → FALLBACK:* sets repo-local `core.hooksPath` directly to `skills/worklog/bin/git-hooks/`.
-   - All hooks resolve `SKILL_BIN` by following symlinks (`while [[ -L "$SELF" ]]; do readlink ...`) so both CHAIN and FALLBACK modes locate sibling scripts.
-   - **Claude Code hooks (`~/.claude/settings.json`):** wires `autosave.sh` on `PreCompact`/`SessionEnd`, `autosave-flush.sh` on `SessionEnd`, and `guard-dispatch.py` on `PreToolUse` only when `people/<ns>/guards/` exists (removing legacy `compact-kernels.sh` hook entries).
-3. **Multi-harness command surface parity (`codex-surface-check.sh`).** Verifies that `README.md`, `AGENTS.md`, `skills/worklog/modes/registry.md`, and the local Codex `SKILL.md` (`CODEX_SKILL_PATH`) advertise the identical set of worklog commands. Harness-specific tracker rules (`TaskCreate` in Claude, `update_plan` in Codex, canvas/TODO in Cursor) live in `modes/{init,context,sync}.md` and `SKILL.md`.
-4. **Sanitized setup export (`export-setup.sh`).** Generates `/tmp/worklog-setup-<ts>.txt` (`--dry-run` prints file list and scrub counts), excluding `people/<ldap>/*`, `config/teams.json`, and `.git/`. Scrubs secrets using the same regex set as `pre-commit-scan.sh` (checked by `pre-commit` D5 advisory and `tests/export/test_scrubber.sh`) and generalizes org identifiers from `WORKLOG_ORG`, `WORKLOG_ORG_DOMAIN`, and `WORKLOG_ORG_REPOS` — explicitly reporting on stderr when all three are unset (never silently passing).
+```mermaid
+flowchart TD
+  Boot["bootstrap.sh probe/apply"] --> Cfg[".git/config: worklog.{namespace,instance,identityDomain} + RFC 2606 fallback"]
+  Inst["install-hooks.sh --write"] --> Outer{"Outer core.hooksPath?"}
+  Outer -- "yes (CHAIN)" --> Sym["Symlink into .git/hooks/ (preserve platform gitleaks)"]
+  Outer -- "no (FALLBACK)" --> Local["Set repo-local core.hooksPath -> git-hooks/"]
+  Inst --> Claude["~/.claude/settings.json: PreCompact/SessionEnd autosave + PreToolUse guards"]
+  Surf["codex-surface-check.sh"] --> Par["Parity: README.md == AGENTS.md == modes/registry.md == Codex SKILL.md"]
+  Exp["export-setup.sh"] --> Scrub["Scrub secrets (D5 parity) + report unset WORKLOG_ORG* -> /tmp/worklog-setup-*.txt"]
+```
+
+1. **Instance-scoped bootstrap (`bootstrap.sh`).** `probe` reports four-state tool availability (`ok`, `absent`, `broken`) and vaults; `apply` persists clone-local `.git/config` keys (`worklog.namespace`, `worklog.instance`, `worklog.identityDomain`, `user.{name,email}`) and verifies them from a direnv-free shell. Absent git identity gets `<ns>@<host>.invalid` (`IDENTITY=placeholder`, flagged by `preamble.sh`).
+2. **Outer-hook-preserving installer (`install-hooks.sh`).** Uses CHAIN mode (symlinks into `.git/hooks/`) when an outer `core.hooksPath` exists so platform scanners keep running, else FALLBACK (repo-local `core.hooksPath`). Hooks resolve symlinks on `$0` to find `SKILL_BIN`. Wires Claude `PreCompact`/`SessionEnd` (`autosave.sh`, `autosave-flush.sh`) and conditional `PreToolUse` (`guard-dispatch.py`).
+3. **Multi-harness surface parity (`codex-surface-check.sh`).** Checks command-menu parity across `README.md`, `AGENTS.md`, `modes/registry.md`, and Codex `SKILL.md`; harness tracker mappings (`TaskCreate`, `update_plan`, canvas/TODO) live in `modes/{init,context,sync}.md`.
+4. **Sanitized setup export (`export-setup.sh`).** Emits `/tmp/worklog-setup-<ts>.txt` (excluding `people/<ldap>/*`, `config/teams.json`, `.git/`), sharing secret regexes with `pre-commit-scan.sh` (D5) and explicitly reporting when `WORKLOG_ORG*` vars are unset.
 
 ## Edge Cases & Failure Modes
 

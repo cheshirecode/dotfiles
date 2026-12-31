@@ -9,14 +9,21 @@ Unbounded startup documentation and overlapping state stores silently tax every 
 
 ## Decision
 
-1. **Thin skill router & lazy mode loading (`skills/worklog/SKILL.md`).** `SKILL.md` is a thin routing table. Bare `/worklog`, `help`, or unknown args print the menu and stop with zero preamble or file reads. Known modes load only their specific `modes/<mode>.md` and run only the preamble level (`none`, `--minimal`, or `--full`) required by the mode table, loading `references/protocol.md` and `_worklog/AGENTS.md` only when required.
-2. **Compact templates (`1db1811`).** `skills/worklog/templates/AGENTS.md` and `templates/docs/protocol.md` were shrunk by 1,104 lines (`1db1811`), keeping canonical rules concise and moving long-tail examples into on-demand docs (`templates/docs/{cheatsheet,helpers,lessons,rag-format}.md`).
-3. **Vault path resolution (`WORKLOG_REPO` / fallback).** Scripts resolve the data repo via `_lib.sh::resolve_worklog_repo()` (`$WORKLOG_REPO` env → `git rev-parse --show-toplevel` when `people/` exists → explicit error). `SKILL.md` and `references/preamble.md` require `WORKLOG_REPO` for all modes except `help` and `init`.
-4. **16,000-byte active markdown ceiling (`WORKLOG_MAX_BYTES = 16000`).** Active worklog markdown files are audited read-only against a 16,000-byte cap by `packages/fleet/scripts/doc-budget.py` (`WORKLOG_MAX_BYTES = 16000`) and `packages/fleet/internal/sweep/sweep.go` (`WorklogCapBytes = 16000`, per [Fleet ADR-0019](../../../../packages/fleet/docs/adr/0019-bounded-storage-lifecycle-log-deslop-and-sweep.md)). Oversized files appear on a human/session trim worklist — never auto-truncated.
-5. **Three-way single-source-of-truth ownership split (`1db1811`, `18a1c5a`).** Codified in `skills/worklog/SKILL.md` and `skills/worklog/modes/project.md`:
-   - **`worklog`:** durable *why*, architectural decisions, specs, postmortems, multi-day roadmap.
-   - **`fleet board`:** short-lived execution status, dependencies, ownership, priority ([Fleet ADR-0026](../../../../packages/fleet/docs/adr/0026-internal-fleet-kanban-board.md); `project.sh` mutex/DAG features frozen in `18a1c5a`).
-   - **`bridge/*.md`:** thin respawn pointer (`worklog_slug`, `card_id`, `branch`, `git_head`, 3-line next action) — target **`<= 1 KiB`**, hard cap **`3,072 B`** across all harnesses in `HARNESS_ORDER` ([Fleet ADR-0011](../../../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md)).
+```mermaid
+flowchart LR
+  WL["worklog (durable why, ADRs, specs; <= 16,000 B cap)"]
+  FB["fleet board (live status, deps, owner, priority; project.sh frozen)"]
+  BR["bridge/*.md (thin respawn pointer; <= 1 KiB target, 3,072 B hard cap)"]
+  BR -- "worklog_slug" --> WL
+  BR -- "card_id" --> FB
+  Audit["doc-budget.py + fleet sweep (read-only worklist, no auto-trim)"] -. "audits" .-> WL
+  Audit -. "audits" .-> BR
+```
+
+1. **Thin skill router & compact templates (`SKILL.md`, `1db1811`).** Bare `/worklog` / `help` prints the menu with zero file reads. Known modes lazy-load only their `modes/<mode>.md` and required preamble level (`none` / `--minimal` / `--full`). `1db1811` trimmed 1,104 lines from `templates/AGENTS.md` and `templates/docs/protocol.md`.
+2. **Vault path resolution (`WORKLOG_REPO` / fallback).** `_lib.sh::resolve_worklog_repo()` resolves `$WORKLOG_REPO` → `git rev-parse --show-toplevel` (with `people/`) → explicit error (`help` and `init` exempt).
+3. **16,000-byte active markdown cap (`WORKLOG_MAX_BYTES = 16000`).** Audited read-only by `packages/fleet/scripts/doc-budget.py` and `packages/fleet/internal/sweep/sweep.go` (`WorklogCapBytes = 16000`, [Fleet ADR-0019](../../../../packages/fleet/docs/adr/0019-bounded-storage-lifecycle-log-deslop-and-sweep.md)); oversized files go to a trim worklist, never auto-truncated.
+4. **Three-way single-source-of-truth split (`1db1811`, `18a1c5a`).** Codified in `SKILL.md` and `modes/project.md`: `worklog` (durable *why*) vs `fleet board` (ephemeral execution, [Fleet ADR-0026](../../../../packages/fleet/docs/adr/0026-internal-fleet-kanban-board.md)) vs `bridge/*.md` (thin respawn pointer `<= 1 KiB` target, `3,072 B` hard cap across `HARNESS_ORDER`, [Fleet ADR-0011](../../../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md)).
 
 ## Edge Cases & Failure Modes
 

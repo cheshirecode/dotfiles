@@ -9,16 +9,23 @@ Normal `_worklog` synchronization forbids `git rebase` and force-pushing because
 
 ## Decision
 
-1. **Narrow maintenance carve-out (`log-compact.sh` and `cache-purge.sh`).** Both tools default to **dry-run** (plan written to `/tmp`, exit `0`) and require explicit `--apply` to mutate history. Normal sync remains strictly fast-forward / merge-only.
-2. **Mandatory pre-flight gates before `--apply`.** Both scripts refuse to proceed (exit `2`) unless:
-   - Working tree and index are completely clean (`git diff --quiet && git diff --cached --quiet`).
-   - Zero untracked files exist (`git ls-files --others --exclude-standard` is empty).
-   - `HEAD == origin/main` (preventing loss of unpushed or unpulled commits).
-3. **Mandatory remote safety tag (`pre-<op>-<ts>`).** Before rewriting a single commit, `--apply` creates and pushes `pre-compact-<YYYYMMDD-HHMMSS>` or `pre-cache-purge-<YYYYMMDD-HHMMSS>` to `origin` so original commit SHAs remain reachable on the remote for rollback.
-4. **Tool-specific rewrite engines.**
-   - **`log-compact.sh` (`_log_compact.py` + `_log_compact_apply.py`):** Squashes only exact `^<slug>: checkpoint$` bursts (default `--burst-window=4h`, `--min-burst=3`), preserving chronological `next:` sequences in the squashed body and never squashing meaningful post-Improvement-1 subjects. Uses `git rebase -i --root` with generated `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR` shims (no `git-filter-repo` dependency).
-   - **`cache-purge.sh`:** Uses `git filter-repo --force --invert-paths --path .cache/` (never `--commit-callback`), temporarily moves live `.cache/` to `/tmp/cache-purge-backup-<ts>` and restores it afterward, captures and re-adds `origin` (which `filter-repo` strips by default), and runs `git push --force --set-upstream origin main`.
-5. **Templated cross-machine recovery (`post-rewrite-prompt.sh`).** Automatically discovers the latest `pre-*` tag (and optional `<tag>-snapshot` branch) on `origin` and prints the exact copy-paste `git fetch origin && git reset --hard origin/main` + `git reflog` / rollback prompt for every other machine/session clone.
+```mermaid
+flowchart TD
+  Dry["Default: dry-run -> /tmp plan (exit 0)"] --> Apply{"--apply?"}
+  Apply -- "yes" --> Pre["Pre-flight: clean tree + 0 untracked + HEAD==origin/main"]
+  Pre -- "fail" --> Exit2["Refuse (exit 2)"]
+  Pre -- "pass" --> Tag["git tag pre-<op>-<ts> && git push origin <tag>"]
+  Tag --> Rew["log-compact.sh (rebase -i --root) OR cache-purge.sh (filter-repo --invert-paths)"]
+  Rew --> Push["Force-push main + restore origin/.cache"]
+  Push --> Prompt["post-rewrite-prompt.sh -> cross-machine reset prompt"]
+```
+
+1. **Narrow maintenance carve-out (`log-compact.sh`, `cache-purge.sh`).** Both default to dry-run and require `--apply`; normal sync stays strictly merge/fast-forward only.
+2. **Pre-flight & remote safety tag.** `--apply` refuses (exit `2`) unless working tree is clean, untracked files are empty, and `HEAD == origin/main`. Always pushes `pre-compact-<ts>` or `pre-cache-purge-<ts>` to `origin` before rewriting.
+3. **Rewrite engines.**
+   - **`log-compact.sh` (`_log_compact.py`, `_log_compact_apply.py`):** squashes only exact `^<slug>: checkpoint$` bursts (default `4h` window, `>=3` commits) via `git rebase -i --root` + editor shims (no `git-filter-repo` dependency), preserving chronological `next:` bodies.
+   - **`cache-purge.sh`:** runs `git filter-repo --force --invert-paths --path .cache/`, backs up and restores live `.cache/`, restores stripped `origin`, and runs `git push --force --set-upstream origin main`.
+4. **Templated clone recovery (`post-rewrite-prompt.sh`).** Finds the latest `pre-*` tag (and optional `<tag>-snapshot` branch) on `origin` and prints exact `git fetch origin && git reset --hard origin/main` + `git reflog` recovery instructions.
 
 ## Edge Cases & Failure Modes
 

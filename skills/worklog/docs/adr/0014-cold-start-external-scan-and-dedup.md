@@ -9,15 +9,19 @@ When onboarding a new machine or running `/worklog init --full`, an agent must r
 
 ## Decision
 
-1. **Deterministic seed extraction (`init-scan.sh` / `_init_scan.py`).** Runs first (`init-scan.sh --format=json`), scanning `people/<ldap>/active/*.md` to emit structured seeds: `ENG-\d+` Linear identifiers (from frontmatter `linear:`, slug prefix `^eng-(\d+)-`, and body), `notion:` IDs and Notion URLs, Linear URLs, and explicit `pr:` numbers + active task repos. Zero tasks is a normal cold-start result, not an error.
-2. **Exact-ID-first external scan order (`modes/init.md` and `_worklog/AGENTS.md`).**
-   1. Run `init-scan.sh --format=json`.
-   2. **Linear:** look up exact `identifier: ENG-<N>` seeds first; use semantic search only as a fallback.
-   3. **Notion:** fetch directly from `notion:` frontmatter IDs or explicit URLs first.
-   4. **GitHub:** inspect explicit `pr:` numbers first, then query authored open PRs in active task repos (`forge-prs.sh`).
-   5. **De-dupe before proposing:** search merged/closed PRs before proposing a new task from Linear or Notion hits so finished work is never re-opened as a fresh task.
-3. **Read-only, proposal-only cold start.** `init --full` never auto-creates or auto-commits task files during external discovery; it presents proposed tasks and waits for human confirmation before writing.
-4. **Resilient frontmatter fallback (`_init_scan.py::parse_frontmatter_fallback()`).** If `yaml.safe_load` raises `yaml.YAMLError` on a task file during seed extraction, `_init_scan.py` falls back to a line-oriented parser so the scan still extracts seeds, while `_lint.py` remains strict and flags the broken YAML separately.
+```mermaid
+flowchart TD
+  S1["1. init-scan.sh --format=json (0 tasks OK; YAML fallback tolerant)"] --> S2["2. Linear: exact ENG-N first, semantic fallback only"]
+  S2 --> S3["3. Notion: direct notion: ID / URL fetch first"]
+  S3 --> S4["4. GitHub: explicit pr: numbers -> authored open PRs (forge-prs.sh)"]
+  S4 --> S5["5. Dedup: check merged/closed PRs before proposing"]
+  S5 --> S6["Read-only proposals -> wait for human confirmation"]
+```
+
+1. **Deterministic seed extraction (`init-scan.sh` / `_init_scan.py`).** Scans `people/<ldap>/active/*.md` for `ENG-\d+` (frontmatter `linear:`, slug prefix `^eng-(\d+)-`, body), `notion:` IDs/URLs, Linear URLs, explicit `pr:` numbers, and active `repos:`. Zero tasks is a valid cold start.
+2. **Exact-ID-first scan order & merged-PR dedup (`modes/init.md`).** Follows steps 1–5 above so exact links always resolve before broad search, and merged/closed PRs suppress stale Linear/Notion proposals.
+3. **Read-only, proposal-only cold start.** Never auto-creates or auto-commits task files during `init --full`; requires explicit human confirmation.
+4. **Resilient YAML fallback (`_init_scan.py::parse_frontmatter_fallback()`).** Tolerates `yaml.YAMLError` during seed extraction so onboarding never crashes on one broken file, while `_lint.py` still flags the syntax error strictly.
 
 ## Edge Cases & Failure Modes
 

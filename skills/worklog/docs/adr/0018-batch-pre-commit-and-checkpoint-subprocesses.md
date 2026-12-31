@@ -27,11 +27,19 @@ Two concrete subprocess hot paths remain:
 
 ## Decision
 
-1. **Batch `_claim.py` inside `git-hooks/pre-commit` *(planned)*.** Add `arbitrate-batch` to `skills/worklog/bin/_claim.py` accepting multiple staged/HEAD file pairs (resolving and caching each parent's `project-stale-after` in-process). Collect staged claimed files during the `pre-commit` loop and invoke `_claim.py arbitrate-batch` once, preserving exact per-file diagnostics and exit `2` on conflict.
-2. **Replace `git-hooks/pre-commit:106` JSON parse with `jq` fast-path *(planned)*.** Mirror the `3386c14` `checkpoint.sh` pattern: use `jq` when available, keeping the `python3 -c` branch strictly as a fallback when `jq` is absent.
-3. **Collapse remaining `checkpoint.sh` forks *(planned)*.**
-   - Emit normalized `FM_PRS` from the `apply_edit` Python step (via a sidecar tempfile or structured output) so line 547 never spawns a second `python3` to re-read `pr:`.
-   - Combine post-edit structural integrity verification with the edit pass (or invoke `_integrity.py` once over the relevant paths) while keeping the pre-edit backup gate fail-closed.
+```mermaid
+flowchart LR
+  subgraph Pre["git-hooks/pre-commit"]
+    P1["lint.sh JSON -> jq fast-path (python3 fallback)"] --> P2["Collect staged claimed files -> 1x _claim.py arbitrate-batch"]
+  end
+  subgraph Chk["checkpoint.sh (on top of 3386c14 -3 forks)"]
+    C1["apply_edit emits FM_PRS sidecar (drop L547 python3)"] --> C2["Single integrity pass (drop duplicate _integrity.py)"]
+  end
+```
+
+1. **Batch `_claim.py` inside `git-hooks/pre-commit` *(planned)*.** Add `arbitrate-batch` to `_claim.py` accepting multiple staged/HEAD pairs and caching `project-stale-after` in-process; invoke once after the `pre-commit` loop (`O(1)` vs `O(2N)` forks), preserving per-file diagnostics and exit `2`.
+2. **Replace `git-hooks/pre-commit:106` JSON parse with `jq` fast-path *(planned)*.** Mirror `3386c14`'s `checkpoint.sh` pattern, keeping `python3 -c` strictly as fallback when `jq` is absent.
+3. **Collapse remaining `checkpoint.sh` forks *(planned)*.** Emit normalized `FM_PRS` from `apply_edit` (eliminating line 547's `python3` re-read) and combine post-edit structural integrity checking with the edit pass while keeping the pre-edit backup gate fail-closed.
 
 ## Edge Cases & Failure Modes
 

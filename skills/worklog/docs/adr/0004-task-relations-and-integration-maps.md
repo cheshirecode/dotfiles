@@ -9,20 +9,19 @@ Multi-task initiatives and cross-repo features need structured navigation betwee
 
 ## Decision
 
-1. **Single-direction bare-slug task relations.** Four typed frontmatter keys encode task links:
-   - `parent_slug: <slug>` — child → umbrella/program pointer. Reverse lookup is computed on demand via `skills/worklog/bin/children.sh <slug>`; parents **never** store a `children:` list.
-   - `related: [{slug, note}]` — peer links. `note` is required and explains *why* the tasks relate.
-   - `supersedes: <slug>` — on a successor replacing an abandoned approach; archiving the old task records `superseded_by: <new-slug>`.
-   - `reopens: <slug>` — on a new task addressing a post-archive regression or follow-on.
-   All relation fields must use bare slugs (no path, no `.md`, no `[[...]]`), resolve to an existing file in `active/` or `archive/`, and never duplicate links bidirectionally.
-2. **Project slug resolution order.** Before creating a task, enumerate existing values via `related-search.sh --projects` (or MCP `memory_related(projects=true)`) to prevent near-duplicate sprawl: (1) Linear `project.url` slug verbatim if `linear:` is set; (2) majority `ENG-\d+` project if >50% agree; (3) deduce 1–3 token kebab slug with human confirmation; (4) `project: none` when explicitly projectless.
-3. **Cross-repo integration maps (`kind: runbook`, slug `*-integration-map`).**
-   - **Mandatory** when active tasks under a project cite **≥3** distinct `repos:`.
-   - **Advisory** when **≥2** repos and step 1 of the search ladder fails dogfood.
-   - **Exempt:** single-repo projects.
-   - First line of `## Context` **must** start with `Lookup alias for **<human phrase>**` so natural-phrase searches land on the map directly.
-   - Link from the project hub via `related[]` / `[[slug]]`.
-4. **Structured search ladder (`references/protocol.md`).** Climb only as far as needed: (1) planted phrase (`Lookup alias for **...**`) → (2) keyword/slug fragment → (3) `--project=<slug>` → (4) `--list`/`--json` then `context.sh <slug>`. Dual-namespace sweeps omit `--ldap` and leave `WORKLOG_LDAP` unpinned.
+```mermaid
+flowchart LR
+  Child["Child task"] -- "parent_slug" --> Hub["Umbrella / Project"]
+  Hub -. "children.sh (reverse)" .-> Child
+  PeerA["Task A"] -- "related: {slug, note}" --> PeerB["Task B"]
+  NewT["Successor"] -- "supersedes / reopens" --> OldT["Prior task"]
+  OldT -- "superseded_by (on archive)" --> NewT
+```
+
+1. **Single-direction bare-slug relations.** All relation keys (`parent_slug`, `related[{slug, note}]`, `supersedes`/`superseded_by`, `reopens`) store bare slugs (no path, `.md`, or `[[...]]`), must resolve in `active/` or `archive/`, and never duplicate links bidirectionally (`children.sh` computes the reverse parent index).
+2. **Project slug resolution.** Run `related-search.sh --projects` first to reuse existing slugs; then: (1) Linear `project.url` slug if `linear:` is set → (2) >50% majority `ENG-\d+` project → (3) deduced 1–3 token kebab slug with confirmation → (4) `project: none`.
+3. **Cross-repo integration maps (`kind: runbook`, `*-integration-map`).** Mandatory at **≥3** distinct `repos:`, advisory at **≥2** repos when step 1 search misses, exempt for single-repo projects. `## Context` must open with `Lookup alias for **<human phrase>**` and link from the project hub via `related[]` / `[[slug]]`.
+4. **4-step search ladder.** (1) planted phrase → (2) keyword/slug → (3) `--project=<slug>` → (4) `--list`/`--json` + `context.sh <slug>`. Dual-namespace sweeps omit `--ldap`.
 
 ## Edge Cases & Failure Modes
 

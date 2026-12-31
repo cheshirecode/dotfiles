@@ -9,18 +9,21 @@ Task status in `_worklog` frequently drifts behind GitHub PR state: PRs open, re
 
 ## Decision
 
-1. **Event-driven PR bot (`worklog-bot`) transitions.** On GitHub PR events, the bot resolves the target slug in strict order:
-   1. Explicit `Worklog-Slug: <slug>` trailer in the PR body.
-   2. Branch tail `<prefix>/<slug>` (e.g., `oss/<slug>`).
-   It then globs `people/*/active/<slug>.md` and proceeds **only** if exactly one file matches (0 or >1 matches → silent no-op). Event-to-FSM mapping:
-   - `opened` / `reopened` / `review_requested` → `in-review`
-   - `changes_requested` → `in-progress` (setting `next_action = "address review on PR #N"`)
-   - `approved` / `commented` / `closed` (unmerged) → no-op
-   - `closed` (merged) → `shipping` (humans verify deploy before running `archive.sh`)
-2. **Read-only PR state reconciliation (`reconcile-pr.sh` / `_reconcile_pr.py`).** Compares authoritative `Worklog-PR:` git trailers (supplemented by task frontmatter links) against live GitHub PR state via `gh`, emitting read-only JSON without mutating task files.
-   - Expected GitHub states by task status: `draft`/`in-progress`/`blocked`/`in-review` expect `OPEN`; `shipping` expects `MERGED`; `archived` tasks with `NON_SHIPPING_ARCHIVE_REASONS` (`abandoned`, `declined`) are distinguished from shipped merges.
-   - Repository resolution order: `pr_repos:` frontmatter map → exact GitHub PR URLs in the task body → known repos → local clone remotes.
-3. **Explicit-link boundary.** Reconciliation never guesses stale work from direct-to-main commits or missing PR linkage; it operates strictly on explicit task↔PR links. Companion helpers `forge-prs.sh` and `pr.sh` provide forge-aware PR discovery and inspection.
+```mermaid
+flowchart LR
+  PR["GitHub PR Event"] --> Res{"Slug: Worklog-Slug body -> branch tail"}
+  Res -- "!= 1 active file" --> Noop["Silent no-op"]
+  Res -- "exact 1 file" --> Ev{"Event"}
+  Ev -- "opened / reopened / review_req" --> IR["status: in-review"]
+  Ev -- "changes_requested" --> IP["status: in-progress + next_action"]
+  Ev -- "closed + merged" --> SH["status: shipping (human archives)"]
+  Ev -- "comment / approved / unmerged" --> Noop
+  Rec["reconcile-pr.sh"] -. "read-only JSON (Worklog-PR vs gh)" .-> PR
+```
+
+1. **Event-driven PR bot (`worklog-bot`).** Resolves slug from PR body `Worklog-Slug: <slug>` first, else branch tail `<prefix>/<slug>`, acting only when `people/*/active/<slug>.md` matches **exactly one** file.
+2. **Read-only PR reconciliation (`reconcile-pr.sh` / `_reconcile_pr.py`).** Compares authoritative `Worklog-PR:` git trailers against live GitHub PR state via `gh` and emits read-only JSON (`draft`/`in-progress`/`blocked`/`in-review` → `OPEN`; `shipping` → `MERGED`; `abandoned`/`declined` archives excluded from shipping expectation). Repo resolution order: `pr_repos:` → body GitHub PR URLs → known repos → local clone remotes.
+3. **Explicit-link boundary.** Never infers stale work from direct-to-main commits or missing PR links; companion helpers `forge-prs.sh` and `pr.sh` support forge-aware discovery.
 
 ## Edge Cases & Failure Modes
 

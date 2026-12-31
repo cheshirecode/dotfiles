@@ -9,15 +9,23 @@ Worklog originally built a multi-task project runner (`project.sh`, `_project.py
 
 ## Decision
 
-1. **File-based advisory mutex protocol (`_claim.py` + `git-hooks/pre-commit` + `checkpoint.sh`).**
-   - A claimed task carries a `claim: {session_id, lock_at, heartbeat_at}` block in YAML frontmatter (written with `FrontmatterDumper` to preserve yamllint-friendly block sequence indentation).
-   - **Session identity (`_lib.sh::resolve_session_id()`):** returns `<host>:<id>` from `$CLAUDE_CODE_SESSION_ID` (`claude-code:`), `$CODEX_SESSION_ID` / `$OPENAI_SESSION_ID` (`codex:`), `$CURSOR_SESSION_ID` (`cursor:`), or a per-machine UUID persisted at `${XDG_CONFIG_HOME:-$HOME/.config}/worklog/session-id` (`machine:`). `register_session()` records `{host, pid, started_at}` under `.cache/sessions/<safe-id>.json` so `LOCKED_BY` messages are human-disambiguated.
-   - **Pre-commit arbitration (`git-hooks/pre-commit` §8):** for any staged task file where either staged or `HEAD` contains `claim:`, resolves `stale_after` from `parent_slug` project `mutex.stale_after` (default `30m`) and runs `_claim.py arbitrate`. Exits `2` (blocking commit) if `HEAD` holds a non-stale claim owned by a different `session_id`.
-   - **Heartbeat & reaping:** `checkpoint.sh` calls `_claim.py tick <file> --session=<sid>` best-effort to refresh `heartbeat_at`; `project.sh reap` clears stale claims whose `heartbeat_at` (or `lock_at`) exceeds `stale_after`.
-2. **Freeze of new mutex/DAG/execution features (`18a1c5a`).**
-   - `skills/worklog/bin/project.sh` is **frozen** for new mutex, DAG, or execution-orchestration features.
-   - For fleet-managed work, `fleet board` owns short-lived execution status, dependencies, ownership, and priority (`skills/worklog/modes/project.md`).
-   - All existing tested subcommands (`new`, `add-child`, `next`, `claim`, `release`, `reap`, `verify`, `list`) remain supported for backwards compatibility and standalone non-fleet multi-task coordination.
+```mermaid
+sequenceDiagram
+  participant S1 as Session A
+  participant S2 as Session B
+  participant Hook as git-hooks/pre-commit (_claim.py)
+  S1->>S1: project.sh claim (write claim: {session_id, lock_at, heartbeat_at})
+  S1->>S1: checkpoint.sh (_claim.py tick refreshes heartbeat_at)
+  S2->>Hook: commit conflicting edit while claim fresh (<stale_after)
+  Hook-->>S2: exit 2 (LOCKED_BY Session A)
+  Note over S1,S2: project.sh mutex/DAG features FROZEN (18a1c5a); fleet board owns live execution
+```
+
+1. **File-based advisory mutex (`_claim.py` + `pre-commit` + `checkpoint.sh`).**
+   - Claimed tasks hold `claim: {session_id, lock_at, heartbeat_at}` (dumped with `FrontmatterDumper` for yamllint compliance).
+   - **Session ID (`_lib.sh::resolve_session_id()`):** `<host>:<id>` from `$CLAUDE_CODE_SESSION_ID`, `$CODEX_SESSION_ID`/`$OPENAI_SESSION_ID`, `$CURSOR_SESSION_ID`, or `${XDG_CONFIG_HOME:-$HOME/.config}/worklog/session-id` (`machine:<uuid>`). Registered in `.cache/sessions/<safe-id>.json` for `LOCKED_BY` disambiguation.
+   - **Arbitration & lifecycle:** `pre-commit` §8 runs `_claim.py arbitrate` against `HEAD` using project `mutex.stale_after` (default `30m`), exiting `2` on live conflict. `checkpoint.sh` refreshes via `_claim.py tick`; `project.sh reap` clears stale claims.
+2. **Freeze of new mutex/DAG/execution features (`18a1c5a`).** `project.sh` is **frozen** for new execution/mutex/DAG features; `fleet board` owns short-lived execution status, dependencies, ownership, and priority ([Fleet ADR-0026](../../../../packages/fleet/docs/adr/0026-internal-fleet-kanban-board.md)). Existing tested commands (`new`, `add-child`, `next`, `claim`, `release`, `reap`, `verify`, `list`) stay supported for backwards compatibility.
 
 ## Edge Cases & Failure Modes
 

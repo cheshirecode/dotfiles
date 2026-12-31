@@ -19,12 +19,17 @@ Separately, **8 standing lint warnings** remain in the live `_worklog` vault, ad
 
 ## Decision
 
-1. **Retire zero-caller, zero-test CLIs *(planned)*.**
-   - **Retire `sql.sh`:** remove `skills/worklog/bin/sql.sh` from the core skill (moving warehouse `bq` tooling out of generic worklog) and clean up references in `references/protocol.md`, `templates/docs/{cheatsheet,helpers}.md`, and `init-new-data-repo.sh` (superseding [ADR-0016](0016-sql-libraries-and-pii-safety.md) once executed).
-   - **Retire `task-guard.sh`:** remove `skills/worklog/bin/task-guard.sh` and its listing in `templates/docs/helpers.md`.
-   - **Retire or test `refactor.sh`:** default to retiring `skills/worklog/bin/refactor.sh` and its doc references unless an operator claims active ownership before execution; if retained, add a dedicated smoke test under `skills/worklog/tests/` in the same commit.
-2. **Keep tested standalone CLIs and clarify `_stacking_strategy_parser.py` *(planned)*.** Retain `verify-refs.sh`, `forge-prs.sh`, `cache-purge.sh`, `safe-commit-push.sh`, and `e2e-docker.sh` (marking `e2e-docker.sh` dev-only in `helpers.md`). Document `_stacking_strategy_parser.py` explicitly as a prompt-invoked helper in its header, `modes/project.md`, and `templates/docs/cheatsheet.md` so future caller audits do not misclassify it as dead code.
-3. **Clear the 8 remaining `_worklog` vault lint warnings *(planned)*.** Fix the underlying vault task files (frontmatter/relations/metadata) rather than suppressing rules in `_lint.py`, establishing a `0 errors, 0 warnings` baseline for [ADR-0021](0021-worklog-space-lifecycle-and-maintenance-cadence.md).
+```mermaid
+flowchart LR
+  Zero["9 zero-code-caller scripts"] --> R["Retire 3 untested (15,034 B / 449 L): sql.sh, task-guard.sh, refactor.sh (or smoke-test)"]
+  Zero --> K["Keep 5 tested/dev: verify-refs.sh, forge-prs.sh, cache-purge.sh, safe-commit-push.sh, e2e-docker.sh"]
+  Zero --> D["Document 1 prompt-invoked: _stacking_strategy_parser.py"]
+  Warn["8 standing _worklog lint warnings"] --> Fix["Fix vault task files (never silence _lint.py) -> 0 err, 0 warn"]
+```
+
+1. **Retire zero-caller, zero-test CLIs *(planned)*.** Remove `sql.sh` (superseding [ADR-0016](0016-sql-libraries-and-pii-safety.md) once executed), `task-guard.sh`, and `refactor.sh` (unless an operator claims `refactor.sh` and adds a smoke test in the same commit), scrubbing all references in `references/protocol.md`, `templates/docs/{cheatsheet,helpers}.md`, and `init-new-data-repo.sh`.
+2. **Keep tested standalone CLIs & clarify `_stacking_strategy_parser.py` *(planned)*.** Keep the 4 tested CLIs + dev-only `e2e-docker.sh`; document `_stacking_strategy_parser.py` explicitly as prompt-invoked in its header, `modes/project.md`, and `templates/docs/cheatsheet.md`.
+3. **Clear the 8 standing `_worklog` lint warnings *(planned)*.** Repair the underlying vault task files rather than adding carve-outs in `_lint.py`, establishing a clean `0 errors, 0 warnings` baseline for [ADR-0021](0021-worklog-space-lifecycle-and-maintenance-cadence.md).
 
 ## Edge Cases & Failure Modes
 

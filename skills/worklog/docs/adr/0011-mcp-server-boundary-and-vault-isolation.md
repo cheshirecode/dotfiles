@@ -9,18 +9,24 @@ Agents running inside `opencode`, Claude, or other MCP hosts frequently launch f
 
 ## Decision
 
-1. **Launcher wrapper (`bin/worklog-mcp`).** Discovers the dotfiles checkout (`OC_DOTFILES_DIR` or standard checkout paths), loads `WORKLOG_MCP_SERVER` / `WORKLOG_REPO` via `direnv export bash` only when `WORKLOG_REPO` is unset (`795845a`), resolves `node` with an `~/.nvm` fallback when login-shell `PATH` is absent, and `exec`s `packages/worklog-memory-mcp/server.js`.
-2. **Thin wrapper over `skills/worklog/bin/` (no second rule surface).** `server.js` executes the skill's own scripts (`checkpoint.sh`, `archive.sh`, `status.sh`, `search.sh`, `context.sh`, `lint.sh`, `related-search.sh`) so every write passes `_integrity.py`, `lint.sh`, and git hooks. Reads vocabulary exclusively from `skills/worklog/task-schema.json` (exits `78` if missing/unreadable).
-3. **Fail-closed vault-scoped child environment (`resolveVaultEnv`).**
-   - Canonicalizes `WORKLOG_REPO` via `fs.realpathSync` up front because `direnv` keys its allow store by canonical path (critical on macOS `/var` → `/private/var` symlinks).
-   - Strips identity, credential, and direnv families via `SCRUB = /^(WORKLOG_|GIT_AUTHOR_|GIT_COMMITTER_|GIT_USER_|GIT_CONFIG|GH_|GITHUB_|NPM_|NODE_AUTH_|DIRENV_)/`.
-   - Classifies `.envrc` resolution into four explicit states: `direnv`, `scrubbed:no-envrc`, `blocked:no-direnv`, `blocked:direnv-failed`. Any `blocked:*` state exits `78` — never silently falling back to an un-direnv'd environment when `.envrc` exists.
-   - Only inherits ambient `process.env.WORKLOG_LDAP` when `ENV_MODE` is `scrubbed:no-envrc` (preventing ambient shell leaks from overriding a vault `.envrc`'s `unset WORKLOG_LDAP` or disabling `verify_provenance`).
-4. **In-process write serialization & dual-stream output.** All mutating tools (`memory_task_create`, `memory_checkpoint`, `memory_archive`) run through a single `serialized()` Promise chain matching the vault's coarse lock and single git index. `run()` concatenates both `stdout` and `stderr` so `checkpoint.sh` warnings (`lint SKIPPED`, `lint ERROR`) are never dropped.
-5. **8-tool surface & bounded search output (`795845a` / `031fdd9`).**
-   - Read tools: `memory_search`, `memory_context`, `memory_status`, `memory_related`, `memory_lint`.
-   - Write tools: `memory_task_create`, `memory_checkpoint`, `memory_archive`.
-   - `memory_search` caps grep responses via `truncateSearchOutput` (`DEFAULT_MAX_SEARCH_LINES = 40`, `DEFAULT_MAX_SEARCH_BYTES = 4096`, optional `active_only` and `max_hits` up to 500) with an explicit `[truncated: showing X of Y hits]` footer, cutting broad-query responses from 12–20 KB (~3,000–5,057 tokens) to `<= 4 KiB`.
+```mermaid
+flowchart TD
+  Wrap["bin/worklog-mcp (direnv if unset + nvm node fallback)"] --> Real["server.js: fs.realpathSync(WORKLOG_REPO)"]
+  Real --> Scrub["SCRUB identity / credential / DIRENV_* env families"]
+  Scrub --> Env{"Vault .envrc?"}
+  Env -- "absent" --> ScrubMode["scrubbed:no-envrc (may inherit WORKLOG_LDAP)"]
+  Env -- "present + ok" --> DirMode["direnv exec REPO env -0"]
+  Env -- "no direnv / failed" --> Fail["blocked:* -> exit 78 (fail-closed)"]
+  ScrubMode --> Queue["8 MCP tools + serialized() write queue"]
+  DirMode --> Queue
+  Queue --> Scripts["skills/worklog/bin/*.sh (stdout+stderr joined; search capped 40L/4KiB)"]
+```
+
+1. **Launcher wrapper (`bin/worklog-mcp`).** Locates `dotfiles`, runs `direnv export bash` only when `WORKLOG_REPO` is unset (`795845a`), falls back to `~/.nvm` `node` when login-shell `PATH` is absent, and `exec`s `packages/worklog-memory-mcp/server.js`.
+2. **Thin wrapper over `skills/worklog/bin/` (no second rule surface).** Delegates every operation to the skill's scripts and loads vocabulary strictly from `skills/worklog/task-schema.json` (exits `78` if missing).
+3. **Fail-closed vault env isolation (`resolveVaultEnv`).** Canonicalizes `WORKLOG_REPO` (`fs.realpathSync`), strips `SCRUB` families, and classifies into four states (`direnv`, `scrubbed:no-envrc`, `blocked:no-direnv`, `blocked:direnv-failed`). Any `blocked:*` exits `78`; ambient `WORKLOG_LDAP` is ignored whenever the vault has its own `.envrc`.
+4. **Serialized writes & dual-stream output.** Mutating tools (`memory_task_create`, `memory_checkpoint`, `memory_archive`) serialize through one `serialized()` Promise chain; `run()` joins `stdout` + `stderr` so `lint SKIPPED` / `lint ERROR` never vanish.
+5. **Bounded `memory_search` (`795845a` / `031fdd9`).** `truncateSearchOutput` caps grep responses at `40` hits / `4,096 B` by default (optional `active_only`, `max_hits <= 500`) with an explicit `[truncated: showing X of Y hits]` footer.
 
 ## Edge Cases & Failure Modes
 

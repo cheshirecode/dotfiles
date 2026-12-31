@@ -9,17 +9,27 @@ Worklog clones are shared across machines, terminals, and concurrent LLM session
 
 ## Decision
 
+```mermaid
+flowchart TD
+  Start["Mutating script"] --> Prov["verify_provenance + pre-commit-identity"]
+  Prov --> Pull["pull_before_edit (no --autostash)"]
+  Pull -- "conflict" --> Abort1["git merge --abort; exit 1 (nothing edited)"]
+  Pull -- "clean" --> Commit["Edit + git commit"]
+  Commit --> Push["push_with_retry (max 3 attempts)"]
+  Push -- "ok" --> Done["record_session_touch (.cache/sessions.jsonl)"]
+  Push -- "rejected" --> Merge["git pull --no-rebase --no-edit"]
+  Merge -- "conflict" --> Abort2["git merge --abort; keep local commit"]
+  Merge -- "textual merge" --> Dmg{"_merge_damage -> _integrity.py"}
+  Dmg -- "markers / dup keys" --> Undo["git reset --keep ORIG_HEAD; keep local commit"]
+  Dmg -- "clean" --> Push
+```
+
 1. **Two-tier identity & provenance enforcement.**
-   - **Pre-commit author domain gate (`skills/worklog/bin/git-hooks/pre-commit-identity`):** Runs first in `pre-commit` before slower lint/test checks. Resolves the effective author email via `git var GIT_AUTHOR_IDENT` (honoring `GIT_AUTHOR_EMAIL` env over config) and verifies it matches `@$WORKLOG_IDENTITY_DOMAIN` (or clone-local `git config worklog.identityDomain`). Unset is explicitly reported on stderr (never silently ok); one-shot bypass via `WORKLOG_NO_IDENTITY_HOOK=1`.
-   - **Namespace/email provenance (`_lib.sh::verify_provenance()`):** Rejects empty `git config user.email`, and when no explicit namespace (`WORKLOG_LDAP`, `WORKLOG_NS`, or `git config worklog.namespace`) is set, requires the git email local-part to match the resolved namespace. Cached per `(ldap, git_email)` tuple in `.cache/provenance-verified`; bypass via `WORKLOG_SKIP_PROVENANCE=1`.
-2. **Pull-before-edit, never `--autostash` (`_lib.sh::pull_before_edit()`).** Mutating scripts (`checkpoint.sh`, `checkpoint-batch.sh`, `archive.sh`) pull `--no-rebase --no-edit` *before* touching task files. If upstream modified a dirty path or a merge conflict occurs, the merge is aborted (`git merge --abort`) and the script exits non-zero before editing anything.
-3. **Bounded push retry with post-merge structural check (`_lib.sh::push_with_retry()`).** Retries up to 3 attempts (1 s backoff). On rejected push, runs `git pull --no-rebase --no-edit` without `--autostash`:
-   - If the merge conflicts, aborts cleanly (`git merge --abort`) and reports the local commit SHA on stderr.
-   - If the merge succeeds textually, `_merge_damage()` diffs `HEAD^1..HEAD` and `HEAD^2..HEAD` to find Markdown files touched by *both* sides and passes them in one batch to `_integrity.py` (`3386c14`). Any conflict marker or duplicate frontmatter key triggers `git reset --keep ORIG_HEAD`, keeping the caller's commit local and printing exact `path:line` diagnostics.
-4. **Verified pathspec commit-and-push (`safe-commit-push.sh`).** Standalone helper committing only named paths (`git commit --only -F <msg> -- <paths>`), asserting `HEAD` actually moved before pushing, refusing merge if another session has unrelated staged paths, and verifying `git merge-base --is-ancestor "$after" '@{u}'` after push.
-5. **Advisory multi-session collision detection & cross-platform locking.**
-   - `record_session_touch()` appends `{ts, machine, ldap, slug, action}` to gitignored `.cache/sessions.jsonl` (trimmed to 1,000 lines when >1,100). `detect_session_collision()` warns on stderr (never blocks) if a different `(machine, ldap)` touched the same slug within 300 s.
-   - `_flock.py <lockfile> -- <cmd>` provides a portable exclusive `fcntl.flock` wrapper because macOS ships without `/usr/bin/flock`.
+   - **`git-hooks/pre-commit-identity`:** runs first in `pre-commit`; checks `git var GIT_AUTHOR_IDENT` against `@$WORKLOG_IDENTITY_DOMAIN` (or `git config worklog.identityDomain`). Unset is reported on stderr; bypass via `WORKLOG_NO_IDENTITY_HOOK=1`.
+   - **`_lib.sh::verify_provenance()`:** rejects empty `user.email` and requires email local-part == resolved namespace when no explicit namespace (`WORKLOG_LDAP`, `WORKLOG_NS`, `worklog.namespace`) is set; cached in `.cache/provenance-verified` (`WORKLOG_SKIP_PROVENANCE=1` bypass).
+2. **Pull-before-edit & bounded push retry (`pull_before_edit`, `push_with_retry`).** Never uses `--autostash`. Conflicting merges abort cleanly; clean textual merges run `_merge_damage()` (batched `_integrity.py` over `.md` files touched by both parents, `3386c14`) and roll back via `git reset --keep ORIG_HEAD` on any conflict marker or duplicate frontmatter key.
+3. **Verified pathspec push (`safe-commit-push.sh`).** Commits only named paths (`git commit --only`), verifies `HEAD` moved, refuses merge if unrelated paths are staged, and asserts `git merge-base --is-ancestor "$after" '@{u}'`.
+4. **Advisory collision warning & portable lock.** `.cache/sessions.jsonl` (capped at 1,000 lines) feeds `detect_session_collision()` (warns on another `(machine, ldap)` within 300 s, never blocks). `_flock.py` wraps `fcntl.flock` for macOS portability.
 
 ## Edge Cases & Failure Modes
 

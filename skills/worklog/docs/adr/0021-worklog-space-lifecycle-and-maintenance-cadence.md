@@ -9,15 +9,19 @@ The dedicated `worklog` fleet space (`fl0-worklog-1` and short-lived `fl1-*` wor
 
 ## Decision
 
-1. **Two-state space lifecycle: Idle/Parked default vs Active Maintenance *(planned)*.**
-   - **Idle / Parked (default steady state):** Once queued `worklog` cards merge and `fleet board` has no open `worklog` work, checkpoint final state to Worklog, write a thin bridge pointer, and park/close the `worklog` space (`fleet park` / `fleet close`). No always-on LLM session remains running.
-   - **Active Maintenance (on demand):** Re-activate the `worklog` space only when a concrete trigger queues work on `fleet board` (executing accepted [ADR-0018](0018-batch-pre-commit-and-checkpoint-subprocesses.md)–[ADR-0020](0020-retire-zero-caller-clis-and-lint-warnings.md), triaging a `fleet sweep` / `doc-budget.py` / `memory_lint` regression, or shipping a schema/MCP change). Scoped `fl1-*` workers deliver one card each via `fleet merge enqueue` and close immediately.
-2. **Reinforce the three-way ownership split *(shipped `1db1811`, [ADR-0015](0015-doc-budget-templates-and-ownership-split.md))*.**
-   - **`worklog`:** durable *why*, ADRs, specs, postmortems, multi-day roadmap (`WORKLOG_MAX_BYTES = 16000`).
-   - **`fleet board`:** short-lived execution status, dependencies, ownership, priority ([Fleet ADR-0026](../../../../packages/fleet/docs/adr/0026-internal-fleet-kanban-board.md)).
-   - **`bridge/*.md`:** thin respawn pointer (`worklog_slug`, `card_id`, `branch`, `git_head`, 3-line next action) — target **`<= 1 KiB`**, hard cap **`3,072 B`** across all harnesses in `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`; [Fleet ADR-0011](../../../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md)).
-3. **Maintain `WORKLOG_MAX_BYTES = 16000` budget *(shipped in `doc-budget.py` and `sweep.go`)*.** Active worklog markdown stays audited read-only against 16,000 bytes (`packages/fleet/scripts/doc-budget.py` and `packages/fleet/internal/sweep/sweep.go`), surfacing oversized files as a trim worklist — never auto-truncating ([Fleet ADR-0019](../../../../packages/fleet/docs/adr/0019-bounded-storage-lifecycle-log-deslop-and-sweep.md)).
-4. **Weekly `fleet sweep` cadence *(planned operational norm)*.** Run `fleet sweep` weekly during idle/parked steady state (and at batch boundaries during active maintenance) to audit `WORKLOG_MAX_BYTES=16000`, `bridge/*.md` caps, stale peers/mailboxes, and `lint.sh` / `memory_lint` cleanliness with zero LLM turns. Open a maintenance session only when the sweep reports actionable items.
+```mermaid
+stateDiagram-v2
+  [*] --> IdleParked : batch merged, board empty
+  IdleParked --> IdleParked : weekly fleet sweep (0 LLM turns, 16KB + 3KB + lint audit)
+  IdleParked --> ActiveMaintenance : fleet board card / accepted ADR / sweep regression
+  ActiveMaintenance --> ActiveMaintenance : fl1-* workers -> fleet merge enqueue
+  ActiveMaintenance --> IdleParked : checkpoint worklog + <=1 KiB bridge -> fleet park/close
+```
+
+1. **Two-state space lifecycle: Idle/Parked default vs Active Maintenance *(planned)*.** Park/close the `worklog` space once queued cards merge (checkpointing to Worklog + writing a `<= 1 KiB` bridge pointer); re-activate on demand only for concrete `fleet board` triggers (accepted [ADR-0018](0018-batch-pre-commit-and-checkpoint-subprocesses.md)–[ADR-0020](0020-retire-zero-caller-clis-and-lint-warnings.md), sweep/lint regressions, or schema/MCP changes).
+2. **Reinforce the three-way ownership split *(shipped `1db1811`, [ADR-0015](0015-doc-budget-templates-and-ownership-split.md))*.** `worklog` (durable *why*, `WORKLOG_MAX_BYTES = 16000`) vs `fleet board` (live execution, [Fleet ADR-0026](../../../../packages/fleet/docs/adr/0026-internal-fleet-kanban-board.md)) vs `bridge/*.md` (thin respawn pointer `<= 1 KiB` target, `3,072 B` hard cap across `HARNESS_ORDER`, [Fleet ADR-0011](../../../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md)).
+3. **Maintain `WORKLOG_MAX_BYTES = 16000` budget *(shipped in `doc-budget.py` and `sweep.go`)*.** Read-only trim worklist, never auto-truncation ([Fleet ADR-0019](../../../../packages/fleet/docs/adr/0019-bounded-storage-lifecycle-log-deslop-and-sweep.md)).
+4. **Weekly `fleet sweep` cadence *(planned operational norm)*.** Run `fleet sweep` weekly during idle/parked steady state (and at batch boundaries during active maintenance) with zero LLM turns; open a maintenance session only when the sweep surfaces actionable items.
 
 ## Edge Cases & Failure Modes
 

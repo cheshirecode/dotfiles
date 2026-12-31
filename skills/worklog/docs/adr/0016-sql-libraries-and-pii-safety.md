@@ -9,14 +9,19 @@ Investigation and design tasks frequently rely on warehouse queries (BigQuery / 
 
 ## Decision
 
-1. **Per-slug SQL library (`queries/<slug>/<name>.sql` via `skills/worklog/bin/sql.sh`).** Provides four subcommands (`list [<slug>]`, `show <slug> <name>`, `run <slug> <name> [--no-cache]`, `new <slug> <name>`) operating on `queries/<slug>/<name>.sql` inside `$WORKLOG_REPO`.
-2. **Required metadata headers.** Every query file carries structured SQL comment headers:
-   - `-- @env: prod|staging` (required)
-   - `-- @description: <one-line question answered>` (required)
-   - `-- @params: key=val, ...` (optional)
-   - `-- @max-rows: 1000` (optional; default `1000`)
-3. **PII safety gate on `new` and `run`.** Rejects queries containing literal email addresses or base64-shaped tokens (`/^[A-Za-z0-9+/=]{20,}$/`, catching pasted encoded user/org IDs). Callers must pass sensitive identifiers at runtime via `bq --parameter=name:STRING:value` rather than embedding literals in tracked `.sql` files.
-4. **Path-keyed reproducibility cache (`.cache/queries/<slug>/<name>.json`).** `sql.sh run` caches JSON results under gitignored `.cache/queries/`, keyed strictly on file path so design-doc reviewers can inspect the exact numbers the author saw; `--no-cache` forces a fresh warehouse execution.
+```mermaid
+flowchart LR
+  SQL["queries/<slug>/<name>.sql (@env, @description)"] --> Gate{"PII regex gate (emails / >=20c base64)"}
+  Gate -- "match" --> Reject["Refuse new/run (use bq --parameter=)"]
+  Gate -- "clean" --> Cache{".cache/queries/<slug>/<name>.json?"}
+  Cache -- "hit (no --no-cache)" --> Out["Return cached JSON"]
+  Cache -- "miss / --no-cache" --> BQ["bq CLI -> write .cache/queries/"]
+```
+
+1. **Per-slug SQL library (`skills/worklog/bin/sql.sh`).** Manages `queries/<slug>/<name>.sql` via `list`, `show`, `run [--no-cache]`, and `new`.
+2. **Required metadata headers.** `-- @env: prod|staging` and `-- @description: <one-liner>` are required; `-- @params:` and `-- @max-rows:` (default `1000`) are optional.
+3. **PII safety gate on `new` and `run`.** Blocks literal emails and `>=20`-char base64 tokens (`/^[A-Za-z0-9+/=]{20,}$/`), requiring runtime `bq --parameter=name:STRING:value`.
+4. **Path-keyed result cache.** Stores JSON output in gitignored `.cache/queries/<slug>/<name>.json` for reviewer reproducibility; `--no-cache` forces fresh execution.
 
 ## Edge Cases & Failure Modes
 

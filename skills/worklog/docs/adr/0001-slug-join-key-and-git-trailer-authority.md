@@ -9,19 +9,20 @@ Worklog spans multiple independent surfaces: Markdown task files in `_worklog`, 
 
 ## Decision
 
-1. **Slug as universal join key (grep is the index).** Every task is identified by a globally unique slug across `people/*/` matching `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$` (lowercase kebab, 1–4 tokens, ≤30 chars; optional `eng-<N>-` prefix when a Linear ID is known at creation; no `wip-` placeholder). Literal string search joins all five surfaces:
-   - Task file: `people/*/{active,archive}/<slug>.md`
-   - Commit subject: `<slug>: <event>` (≤80 chars; meta commits use `protocol:`, `bin:`, `docs:`)
-   - Commit trailer: `Worklog-Slug: <slug>`
-   - Source-repo PR body: `Worklog-Slug: <slug>`
-   - Source-repo branch: `<prefix>/<slug>`
-2. **Git trailer authority over frontmatter cache.** `Worklog-PR:` trailers in git log are authoritative for task↔PR linkage; frontmatter `pr:` is a convenience cache for human skimming (`skills/worklog/bin/_reconcile_pr.py`, `_status.py`, `_context.py`). Commits emit structured trailers (`Worklog-Slug:`, `Worklog-Status:`, `Worklog-Kind:`, `Worklog-Linear:`, `Worklog-Project:`, `Worklog-PR:`, `Worklog-Previous-Slug:`) via `checkpoint.sh`, `checkpoint-batch.sh`, and `archive.sh`.
-3. **No SHA navigation.** Because maintenance operations (`log-compact.sh`, `cache-purge.sh`) rewrite commit IDs, historical references cite `<slug>` plus commit subject prefix, never raw SHAs.
-4. **Commit-time enforcement (`skills/worklog/bin/git-hooks/commit-msg`).** Every commit carrying `Worklog-Slug:` / `Worklog-Status:` trailers is gated before landing:
-   - `Worklog-Status:` must be in the documented FSM (`draft|in-progress|in-review|blocked|shipping|archived`).
-   - Every `Worklog-Slug:` must resolve to an existing file under `people/*/{active,archive}/<slug>.md` (suggesting close matches via `slug.sh` on typo).
-   - Paired `Worklog-Slug:` and `Worklog-Status:` trailers must match frontmatter `status:` in the resolved task file.
-5. **Rename trail.** Renaming an active task (`status != archived`) goes through `checkpoint.sh <new> --rename=<old>`, emitting `Worklog-Previous-Slug: <old>` so history stays traceable.
+```mermaid
+erDiagram
+  SLUG ||--|| TASK_FILE : "people/*/{active,archive}/<slug>.md"
+  SLUG ||--o{ GIT_COMMIT : "Worklog-Slug + Worklog-PR (authoritative)"
+  SLUG ||--o{ PR_BODY : "Worklog-Slug: <slug>"
+  SLUG ||--o{ GIT_BRANCH : "<prefix>/<slug>"
+  TASK_FILE ||--o| COMMIT_MSG_HOOK : "status == Worklog-Status"
+```
+
+1. **Slug as universal join key (grep is the index).** Every task carries a globally unique slug across `people/*/` matching `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$` (lowercase kebab, 1–4 tokens, ≤30 chars; optional `eng-<N>-` prefix when Linear ID is known; no `wip-`). Literal grep joins all surfaces without a bridge DB.
+2. **Git trailer authority over frontmatter cache.** `Worklog-PR:` trailers in git log win over frontmatter `pr:` (`_reconcile_pr.py`, `_status.py`, `_context.py`). Commits emit `Worklog-{Slug,Status,Kind,Linear,Project,PR,Previous-Slug}:` via `checkpoint.sh`, `checkpoint-batch.sh`, and `archive.sh`.
+3. **No SHA navigation.** History rewrites ([ADR-0013](0013-history-rewrite-and-recovery-safety.md)) change SHAs; cite `<slug> + commit subject prefix` (≤80 chars; meta commits use `protocol:`, `bin:`, `docs:`).
+4. **Commit-time enforcement (`git-hooks/commit-msg`).** Blocks invalid `Worklog-Status:` values, unresolved `Worklog-Slug:` trailers (suggesting close matches via `slug.sh`), and paired `Worklog-Status:` vs frontmatter `status:` mismatches.
+5. **Rename trail.** Active renames (`status != archived`) use `checkpoint.sh <new> --rename=<old>`, emitting `Worklog-Previous-Slug: <old>`.
 
 ## Edge Cases & Failure Modes
 

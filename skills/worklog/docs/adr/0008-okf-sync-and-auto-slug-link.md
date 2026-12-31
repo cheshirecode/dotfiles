@@ -9,16 +9,20 @@ Worklog task files serve two secondary consumers beyond the core CLI: (1) OKF (O
 
 ## Decision
 
-1. **OKF compatibility sync (`skills/worklog/bin/okf.py`).** Invoked automatically on `checkpoint.sh` (`okf.py sync-task <file> --repo <root> --date <today>`) and available standalone via `okf.py migrate [--apply]` and `okf.py doctor`:
-   - Preserves native worklog fields (`kind`, `status`, `last_updated`, `next_action`) while maintaining OKF interoperability fields (`type`, `worklog_id`, `timestamp`).
-   - Enforces `type == kind` on task files.
-   - Resolves date/timestamp conflicts deterministically: when `timestamp` and `last_updated` disagree, `timestamp` wins (and `_lint.py --okf` validates `last_updated == timestamp[:10]`).
-   - Runs `_integrity.problems()` before parsing/writing so damaged files fail loudly instead of throwing opaque YAML errors.
-   - Skips generated/local directories (`.cache`, `.agents`, `.claude`, `.cursor`, `.ruff_cache`, `node_modules`) during corpus `migrate`/`doctor` walks.
-2. **Idempotent body-only wikilink conversion (`skills/worklog/bin/auto-slug-link.py`).** Invoked during `checkpoint.sh` (`auto-slug-link.py --apply --file="$FILE"`) and available corpus-wide in dry-run or `--apply` mode:
-   - Splits frontmatter via `FRONTMATTER_RE` and preserves frontmatter **byte-for-byte** (bare slugs remain bare in YAML).
-   - Converts bare known slugs in the Markdown body to `[[<slug>]]`, matching only stems present in `people/*/{active,archive}/*.md`.
-   - Round-trip safe: `grep -l '<slug>' people/` matches both bare and `[[<slug>]]` forms, and re-running produces zero changes.
+```mermaid
+flowchart LR
+  File["Task .md"] --> OKF["okf.py sync-task (_integrity check -> type==kind, timestamp wins)"]
+  OKF --> Split{"auto-slug-link.py split"}
+  Split -- "YAML frontmatter" --> Keep["Byte-for-byte unchanged (bare slugs)"]
+  Split -- "Markdown body" --> Link["Skip fences / inline code / URLs -> wrap known slugs as [[slug]]"]
+```
+
+1. **OKF compatibility sync (`skills/worklog/bin/okf.py`).** Called by `checkpoint.sh` (`sync-task`) and standalone (`migrate [--apply]`, `doctor`):
+   - Preserves native fields (`kind`, `status`, `last_updated`, `next_action`) while syncing `type` (`== kind`), `worklog_id`, and `timestamp` (`timestamp` wins over `last_updated`; `_lint.py --okf` checks `last_updated == timestamp[:10]`).
+   - Runs `_integrity.problems()` pre-check before parsing and skips `.cache`, `.agents`, `.claude`, `.cursor`, `.ruff_cache`, `node_modules` during corpus walks.
+2. **Idempotent body-only wikilink conversion (`skills/worklog/bin/auto-slug-link.py`).** Called by `checkpoint.sh` (`--apply --file="$FILE"`):
+   - Preserves YAML frontmatter **byte-for-byte** (bare slugs stay bare).
+   - Wraps bare known slugs (`people/*/{active,archive}/*.md` stems) in the body as `[[<slug>]]`, skipping code fences, inline code spans, URLs/paths, and existing `[[...]]`. Round-trip safe for `grep -l '<slug>' people/`.
 
 ## Edge Cases & Failure Modes
 

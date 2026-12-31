@@ -16,15 +16,20 @@ Unconditional top-level `import yaml` also adds **+18.7 ms** median cold-start l
 
 ## Decision
 
-1. **Extract `skills/worklog/bin/_frontmatter.py` *(planned)*.** Export a single parse contract:
-   - `FRONTMATTER_RE`, `ENG_RE`, `split_frontmatter(text) -> tuple[str | None, str]`
-   - `parse_frontmatter(raw_yaml) -> dict[str, Any]`
-   - `parse_task_file(path: pathlib.Path)` and `parse_task_text(text: str)` (explicitly separating path vs text callers)
-   - `ensure_list(value)` and `parse_pr_numbers(value)`
-2. **Lazy `yaml` import + conservative stdlib fast path *(planned)*.** Do not `import yaml` at module import time. Parse flat `key: value` / quoted scalar / inline flow-list headers in stdlib, falling back immediately to lazy `import yaml; yaml.safe_load(...)` on any nested indentation, block sequence (`- item`), block scalar (`|`, `>`), anchor/alias (`&`, `*`), inline mapping (`{...}`), or ambiguous quoting.
-3. **Phased adoption *(planned)*.**
-   - **Phase 1:** migrate `_index.py`, `_init_scan.py`, and `_task_context.py` (~120–180 lines / ~4–6 KB deduplicated).
-   - **Phase 2 (follow-on):** adopt `split_frontmatter` / `FRONTMATTER_RE` in `_claim.py`, `_lint.py`, and `okf.py`, while keeping `_lint.py`'s `_strict_yaml()` validator and `_claim.py`'s round-trip writer intact.
+```mermaid
+flowchart TD
+  Mod["skills/worklog/bin/_frontmatter.py (no top-level import yaml)"]
+  Mod --> Split["split_frontmatter + FRONTMATTER_RE + ENG_RE"]
+  Split --> Fast{"Flat key:value / flow-list only?"}
+  Fast -- "yes" --> Std["Pure-stdlib parser (~19.8 ms, no yaml import)"]
+  Fast -- "nested / block / ambiguous" --> Lazy["Lazy import yaml -> yaml.safe_load (~38.5 ms)"]
+  Mod --> P1["Phase 1: _index.py, _init_scan.py, _task_context.py"]
+  Mod --> P2["Phase 2: _claim.py, _lint.py (keeps _strict_yaml), okf.py"]
+```
+
+1. **Extract `skills/worklog/bin/_frontmatter.py` *(planned)*.** Export one contract: `FRONTMATTER_RE`, `ENG_RE`, `split_frontmatter`, `parse_frontmatter`, `parse_task_file(path)` / `parse_task_text(text)`, `ensure_list`, and `parse_pr_numbers`.
+2. **Lazy `yaml` import + conservative stdlib fast path *(planned)*.** Parse provably flat headers in stdlib; fall back immediately to lazy `import yaml; yaml.safe_load(...)` on nested indentation, block sequences (`- item`), block scalars (`|`, `>`), anchors/aliases, inline mappings (`{...}`), or ambiguous quoting.
+3. **Phased adoption *(planned)*.** Phase 1 migrates `_index.py`, `_init_scan.py`, and `_task_context.py` (~120–180 L / ~4–6 KB removed); Phase 2 shares `split_frontmatter` / `FRONTMATTER_RE` across `_claim.py`, `_lint.py`, and `okf.py`.
 
 ## Edge Cases & Failure Modes
 

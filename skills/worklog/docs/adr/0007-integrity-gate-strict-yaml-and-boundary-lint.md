@@ -9,17 +9,23 @@ Markdown task files in `_worklog` are edited by both humans and multiple LLM har
 
 ## Decision
 
-1. **Pre-YAML structural integrity gate (`skills/worklog/bin/_integrity.py`).** Scans files *before* YAML parsing for two corruption shapes observed on 2026-12-12:
-   - Git conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`), reporting `=======` and `|||||||` **only** while inside an open `<<<<<<<`…`>>>>>>>` block so Markdown setext underlines are never false positives.
-   - Duplicate top-level frontmatter keys between opening and closing `---` delimiters, reporting both the duplicate line and the first occurrence line.
-   Called by `checkpoint.sh`, `_lib.sh::_merge_damage()`, `okf.py`, and `_lint.py`.
-2. **Strict YAML & cross-task validator (`skills/worklog/bin/_lint.py` / `lint.sh`).**
-   - Default (blocking in `pre-commit` on staged task files; exit `1` on errors, `0` on warnings): validates strict YAML mapping (`_strict_yaml`), `task-schema.json` vocabulary, `YYYY-MM-DD` `last_updated`, `repos` list shape, relation target existence, `related[].note` presence, global slug uniqueness, `active/` vs `archive/` status consistency, and `--okf` fields when requested. Single-pass frontmatter parse landed in `3386c14`.
-   - `--cross-task` (advisory; runs hourly via `git-hooks/post-commit` `.cache/cross-task.stamp` TTL=3600s): checks `status: blocked` `Waiting on` prefix, `status: in-review` >14d with no `Worklog-PR:` trailer, and undeclared body slug mentions (`--fix-related` auto-stubs `related[]`).
-3. **Cross-domain boundary profile (`_boundary_lint.py` / `boundary-lint.sh`).** Reads `<repo>/.worklog-boundary.json` (`schema: "worklog.boundary.v1"`) defining `include` (default `people/*/{active,archive}/*.md`, `projects/*.md`), `exclude`, `deny` regexes with notes, and targeted `{path, pattern}` `allow` carve-outs. Exits `1` on violations; reports `configured: false` (exit `0`) when no deny patterns exist.
-4. **Typed-prefix secret scanner (`pre-commit-scan.sh`).** Scans only newly added lines (`+` lines from `git diff --cached -U0 -- ':!tests/**'`) for 9 typed secret prefixes (OpenAI, GitHub PAT/fine-grained, Slack, GCP, AWS, GitLab, Atlassian, Datadog), intentionally skipping general PII so collaborator/PR author references remain valid. Advisory by default (`WORKLOG_STRICT_SCAN=1` blocks; `WORKLOG_NO_SCAN=1` bypasses). Pre-commit advisory D5 checks regex parity with `export-setup.sh::scrub()`.
-5. **Namespace-local PreToolUse guard dispatcher (`guard-dispatch.py`).** The skill ships the dispatcher, not the rules. When `people/<ns>/guards/*.py` exists, `install-hooks.sh --write` registers one Claude `PreToolUse` hook with `WORKLOG_GUARDS_PATH`. Each module exports `check(event) -> str | None` and optional `TOOLS`. Skips `_*.py` and `test_*.py`; first deny wins; any load or runtime exception **denies** with the error (fail-closed — a broken guard never reads as a pass).
-6. **Composite read-only health audit (`audit.sh`).** Composes 6 read-only sections (`stale` >=14d, `blocked` >=7d, `in-review` >=14d, `drift` via `lint.sh --cross-task`, `boundary` via `boundary-lint.sh`, `surface` via `codex-surface-check.sh`); always exits `0` (report, not gate).
+```mermaid
+flowchart LR
+  Tool["Tool Call"] --> GD["guard-dispatch.py (PreToolUse, fail-closed)"]
+  Stage["git commit"] --> ID["pre-commit-identity"]
+  ID --> Int["_integrity.py (markers + dup keys)"]
+  Int --> Lint["_lint.py (strict YAML, blocking)"]
+  Lint --> Scan["pre-commit-scan.sh (9 secret prefixes)"]
+  Scan --> Post["post-commit (1h TTL --cross-task, advisory)"]
+  Post --> Aud["audit.sh (6 sections) + _boundary_lint.py"]
+```
+
+1. **Pre-YAML structural gate (`_integrity.py`).** Scans before YAML parsing for conflict markers (`=======`/`|||||||` reported **only** inside open `<<<<<<<`…`>>>>>>>`, sparing Markdown setext underlines) and duplicate top-level frontmatter keys. Called by `checkpoint.sh`, `_merge_damage()`, `okf.py`, and `_lint.py`.
+2. **Strict YAML & cross-task validator (`_lint.py` / `lint.sh`).** Blocking in `pre-commit` on staged task files (single-pass parse in `3386c14`): checks `_strict_yaml`, `task-schema.json`, `YYYY-MM-DD`, `repos`, relation targets, `related[].note`, global slug uniqueness, and `active/` vs `archive/` parity. `--cross-task` (hourly `post-commit` advisory via `.cache/cross-task.stamp`) flags `blocked` without `Waiting on`, `in-review` >14d without `Worklog-PR:`, and undeclared body slug mentions (`--fix-related`).
+3. **Cross-domain boundary profile (`_boundary_lint.py`).** Evaluates `<repo>/.worklog-boundary.json` (`worklog.boundary.v1`: `include`, `exclude`, `deny`, `{path, pattern}` `allow`); exits `1` on violations or reports `configured: false` (exit `0`) when unconfigured.
+4. **Typed-prefix secret scanner (`pre-commit-scan.sh`).** Scans only newly added `+` lines (`git diff --cached -U0 -- ':!tests/**'`) for 9 secret token prefixes (parity-checked against `export-setup.sh` by `pre-commit` D5). Advisory by default (`WORKLOG_STRICT_SCAN=1` blocks; `WORKLOG_NO_SCAN=1` bypasses).
+5. **Namespace-local PreToolUse guards (`guard-dispatch.py`).** Loads `people/<ns>/guards/*.py` (`WORKLOG_GUARDS_PATH`, skipping `_*.py`/`test_*.py`). First deny wins; load/runtime exceptions **deny** (fail-closed).
+6. **Composite read-only audit (`audit.sh`).** Reports 6 sections (`stale`, `blocked`, `in-review`, `drift`, `boundary`, `surface`) and always exits `0`.
 
 ## Edge Cases & Failure Modes
 

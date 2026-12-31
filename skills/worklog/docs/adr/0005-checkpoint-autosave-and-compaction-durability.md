@@ -9,15 +9,27 @@ Long-running LLM sessions hit context compaction (`PreCompact`) and abrupt exits
 
 ## Decision
 
-1. **Two-layer durability model.**
-   - **Durability layer (`autosave.sh` + `autosave-flush.sh`):** slugless snapshot triggered by `PreCompact` / `SessionEnd` hooks or manually. Stages `people/$LDAP/` by default (`WORKLOG_AUTOSAVE_WIDE=1` for full tree), emits `Worklog-Trigger:` and `Worklog-Paths:` trailers, amends consecutive unpushed `autosave:` commits (`autosave_can_amend_head`), and debounces pushes within 10 s (touching `.cache/autosave-push-pending` for `autosave-flush.sh`).
-   - **Audit-trail layer (`checkpoint.sh` + `checkpoint-batch.sh`):** per-slug (or atomic multi-slug JSON-stdin) commit updating `last_updated`, `status`, `next_action`, `pr:`, syncing OKF fields (`okf.py`), heartbeating claims (`_claim.py tick`), auto-linking body slugs (`auto-slug-link.py --apply`), running `_integrity.py` + `lint.sh`, emitting `Worklog-*` trailers, and pushing via `push_with_retry`.
-2. **One-shot session preamble (`preamble.sh`).** Replaces 6–7 prose turns with a single `KEY=VAL` + bounded top-15 `### roster` call:
-   - `--minimal` (alias `--light`): resolves `LDAP`, `PROJECTS_DIR`, `INSTANCE`, namespace, and roster with no network pull.
-   - `--full`: adds a 5-minute rate-limited pull (`.cache/preamble-pull-stamp`) and dirty-tree check (`detect_dirty_worklog`).
-3. **Single-pass resume kernels (`.cache/compact-kernels.{md,json}`).** `compact-kernels.sh` builds both human `.md` and tracker-hydration `.json` in one ~300 ms Python pass (`_task_context.py`, replacing 50 ms × 55 tasks ≈ 2.86 s) with a 1-hour freshness marker. Since 2026-12-13, `compact-kernels.sh` is **not** wired to `PreCompact`/`SessionEnd` hooks (saving ~0.55 s per hook fire); `preamble.sh` rebuilds on demand when stale and falls back to raw Markdown if unavailable.
-4. **Offline-first context packs (`context.sh`) vs opt-in ref verification (`verify-refs.sh`).** `context.sh <slug> [--for=resume|review|compact] [--tracker=none|claude|codex|cursor|all]` emits either Markdown or `worklog-context/v1` compact JSON (<20 lines, omitting body and PR queries) and stays local/offline for recovery. `verify-refs.sh` is deliberately separate and opt-in: it checks unchecked `## Next` `!NNNN` (GitLab) / `KEY-NNNN` (Jira) refs over the network, exiting `3` when stale refs exist and degrading to `unchecked` (exit `0`) when credentials/network are absent.
-5. **Watermark-filtered transcript capture (`_dump_transcript.py` / `transcript-dump.sh`).** On status flips or archive, appends only Claude JSONL messages newer than `mtime(people/$LDAP/transcripts/<slug>.md)` converted via `_transcript_to_markdown.py`.
+```mermaid
+sequenceDiagram
+  participant H as Session / Hook
+  participant A as autosave.sh (Durability)
+  participant C as checkpoint.sh (Audit Trail)
+  participant P as preamble.sh / context.sh
+  H->>A: PreCompact / SessionEnd (slugless)
+  A->>A: stage people/$LDAP/, amend unpushed autosave, 10s debounce
+  H->>C: milestone / status flip (per-slug)
+  C->>C: pull_before_edit -> edit -> okf -> claim tick -> slug-link -> lint -> push
+  H->>P: fresh / post-compact session
+  P->>P: rebuild .cache/compact-kernels if >1h, emit top-15 roster (offline)
+```
+
+1. **Two-layer durability.**
+   - **Durability layer (`autosave.sh` + `autosave-flush.sh`):** slugless hook snapshot staging `people/$LDAP/` (`WORKLOG_AUTOSAVE_WIDE=1` for full tree), emitting `Worklog-Trigger:` + `Worklog-Paths:`, amending consecutive unpushed `autosave:` commits (`autosave_can_amend_head`), and debouncing pushes within 10 s (`.cache/autosave-push-pending`).
+   - **Audit-trail layer (`checkpoint.sh` + `checkpoint-batch.sh`):** per-slug (or atomic multi-slug JSON-stdin) commit running `okf.py`, `_claim.py tick`, `auto-slug-link.py`, `_integrity.py`, `lint.sh`, trailers, and `push_with_retry`.
+2. **One-shot preamble (`preamble.sh`).** Emits `KEY=VAL` + top-15 `### roster` (`--minimal`/`--light` offline; `--full` adds 5-min `.cache/preamble-pull-stamp` pull + `detect_dirty_worklog`).
+3. **On-demand resume kernels (`.cache/compact-kernels.{md,json}`).** Single ~300 ms Python pass (`compact-kernels.sh`, replacing ~2.86 s per-slug loop). Removed from hooks on 2026-12-13 (saved ~0.55 s/hook); `preamble.sh` rebuilds when >1h stale and falls back to raw Markdown if absent.
+4. **Offline `context.sh` vs opt-in `verify-refs.sh`.** `context.sh` (`resume`/`review`/`compact`, `worklog-context/v1`) stays local/offline for recovery. `verify-refs.sh` is opt-in and network-bound (`!NNNN` / `KEY-NNNN`), exiting `3` on stale refs and degrading to `unchecked` (exit `0`) without tokens.
+5. **Watermark transcript capture (`_dump_transcript.py`).** Appends only Claude JSONL messages newer than `mtime(transcripts/<slug>.md)` on status flip or archive.
 
 ## Edge Cases & Failure Modes
 
