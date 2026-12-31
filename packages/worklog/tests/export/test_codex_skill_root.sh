@@ -4,8 +4,8 @@ unset BASH_ENV
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 stamp="fixture-${TMP##*.}"
-artifact="/tmp/worklog-setup-$stamp.txt"
-trap 'rm -f "$artifact"; rm -rf "$TMP"' EXIT
+artifact="$TMP/worklog-setup-$stamp.txt"
+trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/vault/people" "$TMP/bin"
 git -C "$TMP/vault" init -q
@@ -32,7 +32,8 @@ done
 run() {
   env -i HOME="$TMP/home" PATH="$TMP/bin:$PATH" TMPDIR="$TMP" \
     WORKLOG_REPO="$TMP/vault" WORKLOG_LDAP=fixture-user WORKLOG_ORG=example-org \
-    EXPORT_FIXTURE_STAMP="$stamp" bash "$ROOT/bin/export-setup.sh" >/dev/null
+    WORKLOG_EXPORT_DIR="$TMP" EXPORT_FIXTURE_STAMP="$stamp" \
+    bash "$ROOT/bin/export-setup.sh" >/dev/null
 }
 
 check_bundle() {

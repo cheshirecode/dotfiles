@@ -43,7 +43,8 @@ DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
 TS="$(date +%Y%m%d-%H%M%S)"
-OUT="/tmp/worklog-setup-${TS}.txt"
+OUT_DIR="${WORKLOG_EXPORT_DIR:-/tmp}"
+OUT="${OUT_DIR%/}/worklog-setup-${TS}.txt"
 DRAFT="$(mktemp "${TMPDIR:-/tmp}/worklog-export.XXXXXX")"
 trap 'rm -f "$DRAFT"' EXIT
 
