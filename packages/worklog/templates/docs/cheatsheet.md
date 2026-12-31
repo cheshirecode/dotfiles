@@ -25,6 +25,9 @@ Derived view of `AGENTS.md`. Imperatives only; no rationale. Consult `AGENTS.md`
 
 Use the [command reference](helpers.md) for task commands, flags and
 maintainer helpers. Use `/worklog plan <task>` in the agent for a plan.
+`packages/worklog/bin/_stacking_strategy_parser.py` is **prompt-invoked** (zero
+code callers; used from `modes/project.md` and tested in `tests/project/test_phase3.sh` —
+do not rename or delete while `project.sh` is frozen per ADR-0010).
 
 ## Frontmatter reference
 

@@ -20,7 +20,7 @@ Save:
 
 Setup and maintenance:
   bootstrap, init-new-data-repo, install-hooks, preamble, forge-prs,
-  init-scan, export-setup, project, lint, audit, boundary-lint, sql,
+  init-scan, export-setup, project, lint, audit, boundary-lint,
   index, embed, stale, compact-kernels, kernels-roster, log-digest,
   log-compact, cache-purge, refactor, transcript-dump
 
@@ -43,7 +43,7 @@ func run(args []string) int {
 	case "status", "context", "search", "related-search", "slug", "verify-refs", "reconcile-pr",
 		"checkpoint", "checkpoint-batch", "archive", "autosave", "autosave-flush",
 		"bootstrap", "init-new-data-repo", "install-hooks", "preamble", "forge-prs",
-		"init-scan", "export-setup", "project", "lint", "audit", "boundary-lint", "sql",
+		"init-scan", "export-setup", "project", "lint", "audit", "boundary-lint",
 		"index", "embed", "stale", "compact-kernels", "kernels-roster", "log-digest",
 		"log-compact", "cache-purge", "refactor", "transcript-dump":
 	default:
