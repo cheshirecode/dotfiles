@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Mechanical `/stacking-strategy` markdown → tasks-JSON parser.
 
+**Prompt-invoked helper** (zero code callers; intentionally retained with this
+filename while `project.sh` is frozen per ADR-0010). Invoked from prompt
+instructions in `modes/project.md` and covered by `tests/project/test_phase3.sh`.
+
 The `/stacking-strategy` skill emits a `### Stack Plan` section
 followed by `#### PR N: <title>` blocks. Each PR section may contain a
 `Depends on:` line listing prior PR numbers / slugs.

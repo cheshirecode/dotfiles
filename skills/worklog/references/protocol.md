@@ -80,7 +80,6 @@ For `kind: runbook`, slug `*-integration-map`:
 - Search: `worklog search <pattern> [--active|--archive] [--kind= --status= --project= --linear= --pr= --repo= --ldap=]`; `--list` (slugs only), `--json`, `--semantic [--top=N]`.
 - Multi-task project: `worklog project new|add-child|next|claim|release|reap|verify|list <slug>`.
 - Lint: `worklog lint [--cross-task]`. Boundary guard for split clones: `worklog boundary-lint`. Composite audit: `worklog audit [--section=boundary]`.
-- SQL: `worklog sql new|run|list|show <slug> <name>`.
 - New data repo: `worklog init-new-data-repo <path> [<ldap>]`.
 
 ## Task format

@@ -126,8 +126,8 @@ if [[ ! -f projects/README.md ]]; then
   echo "  + projects/README.md (from template)"
 fi
 
-# 3c. queries/ skeleton. Empty .gitkeep — clone-specific SQL libraries land
-# under queries/<slug>/<name>.sql as the user runs $WORKLOG_BIN/sql.sh new.
+# 3c. queries/ skeleton. Empty .gitkeep — clone-specific SQL files may live
+# under queries/<slug>/<name>.sql.
 mkdir -p queries
 [[ -f queries/.gitkeep ]] || touch queries/.gitkeep
 
