@@ -9,7 +9,7 @@ Read this file only when the selected mode requires task creation or direct task
 
 ## Status FSM
 
-- Linear: `draft → in-progress → in-review → shipping → archived`.
+- Linear: `draft → ready → in-progress → in-review → shipping → archived`.
 - Side: `blocked` — `next_action` MUST start with `Waiting on`.
 - Flip via `worklog checkpoint <slug> --status=X`. Never edit frontmatter `status:` alongside a separate `Worklog-Status:` trailer.
 - `--status=archived` is rejected by checkpoint — use `worklog archive <slug> --reason=<shipped|declined|superseded|abandoned|merged|obsolete>`.
@@ -17,12 +17,13 @@ Read this file only when the selected mode requires task creation or direct task
 ## Editing rules
 
 - Edit only `$WORKLOG_REPO/people/$LDAP/`. Other namespaces read-only.
-- Task states are `active/` and `archive/`. Two sibling directories hold content
-  rather than tasks and are not linted as such: `transcripts/`, and
-  **`artifacts/`** — monitor templates, scripts, findings logs and anything else
-  a task body links to (`artifacts/splus-18198-m1-monitor.json`). Put a file
-  there when it is referenced by a task but is not itself a task. In use since
-  2026-08-20; documented here after a lint error revealed it had never been.
+- Task states are `active/` and `archive/`. Three sibling directories hold
+  content rather than tasks and are not linted as such: `transcripts/`,
+  **`artifacts/`** (monitor templates, scripts, findings logs and anything else
+  a task body links to, e.g. `artifacts/splus-18198-m1-monitor.json`), and
+  **`guards/`** (per-namespace `PreToolUse` guard modules; see `## Guards
+  (injected)`). Put a file in `artifacts/` when it is referenced by a task but
+  is not itself a task.
 - Never `git rebase` / `git pull --rebase` / force-push during normal sync. Maintenance ops (`worklog log-compact`, `worklog cache-purge`) are the carve-out — see AGENTS.md.
 - Prior-art grep before infra surfaces: `worklog related-search <keyword>`.
 - When you add or change a rules section, re-read `## Context` and
@@ -77,7 +78,7 @@ For `kind: runbook`, slug `*-integration-map`:
 - PR reconciliation: `worklog reconcile-pr <slug>` compares authoritative `Worklog-PR:` trailers with live GitHub state and emits read-only JSON; repository resolution uses `pr_repos`, exact GitHub PR URLs in the task body, known repos, or local clone remotes. Keep it read-only and limited to explicit task links; do not infer stale work from direct-to-main changes or missing PR linkage.
 - Slug lookup: `worklog slug <fragment>`.
 - Search: `worklog search <pattern> [--active|--archive] [--kind= --status= --project= --linear= --pr= --repo= --ldap=]`; `--list` (slugs only), `--json`, `--semantic [--top=N]`.
-- Multi-task project: `worklog project new|next|claim|release|reap|verify|list <slug>`.
+- Multi-task project: `worklog project new|add-child|next|claim|release|reap|verify|list <slug>`.
 - Lint: `worklog lint [--cross-task]`. Boundary guard for split clones: `worklog boundary-lint`. Composite audit: `worklog audit [--section=boundary]`.
 - SQL: `worklog sql new|run|list|show <slug> <name>`.
 - New data repo: `worklog init-new-data-repo <path> [<ldap>]`.
@@ -98,7 +99,7 @@ For `kind: runbook`, slug `*-integration-map`:
 - Pre-commit checks staged task files, scrubber regressions, and ruff/shellcheck errors. It runs the package helper `pre-commit-scan.sh` on staged additions. Secret findings are advisory by default and block the commit with `WORKLOG_STRICT_SCAN=1`.
 - Commit-msg blocks typo `Worklog-Slug:` and trailer-vs-frontmatter drift.
 - Post-commit advisory (TTL 1h): cross-task lint warnings, retro prompt on archive.
-- Bypass any hook (one-shot, last-resort): `WORKLOG_NO_HOOK=1 git commit …`.
+- Bypass pre-commit/commit-msg hooks (one-shot, last-resort): `WORKLOG_NO_HOOK=1 git commit …`. The identity gate (`pre-commit-identity`) runs first and has its own bypass: `WORKLOG_NO_IDENTITY_HOOK=1`.
 
 ## Guards (injected)
 

@@ -22,7 +22,7 @@ preamble already completed in this session.
 |---|---|
 | `worklog project new <slug> --goal=... --objective=... [--repos=a,b] [--stale-after=30m] [--dry-run]` | Read tasks-JSON on stdin (preferred) or `--tasks-json=...`. Writes the `kind: project` parent + child stubs. `--dry-run` prints the would-be files. |
 | `worklog project add-child <project> <child> [--kind=impl] [--title="..."] [--depends-on=a,b] [--repos=owner/repo] [--dry-run]` | Add child stub and parent membership in one commit; idempotent. `--dry-run` prints the plan without those writes. |
-| `worklog project next <slug>` | Print first claim-eligible child (deps satisfied + not held by a different session). Exit 1 with reason if nothing eligible. |
+| `worklog project next <slug> [--json]` | Print first claim-eligible child (deps satisfied + not held by a different session). `--json` emits structured JSON. Exit 1 with reason if nothing eligible. |
 | `worklog project claim <child-slug> [--dry-run]` | Claim a task. Pre-commit arbitrates: rejects if on-disk claim is non-stale + different session. `--dry-run` returns `CLAIM_OK` / `LOCKED_BY=<holder>` / `STALE=...` without writing. |
 | `worklog project claim next <slug>` | Combo: `next` then `claim`. Walks past locked tasks. |
 | `worklog project release <child-slug>` | Clear your own claim. Idempotent. |
@@ -46,7 +46,7 @@ Children inherit the project's `--repos` unless they declare their own. `depends
 
 ## Workflow
 
-1. `worklog project new <slug> --goal=... --objective=... --repos=cheshirecode/<repo>,cheshirecode/<repo> < tasks.json` — paraphrase a `/stacking-strategy` (cheshirecode/<repo> repo) output into the JSON shape, or hand-write for non-code work.
+1. `worklog project new <slug> --goal=... --objective=... --repos=<owner>/<repo-a>,<owner>/<repo-b> < tasks.json` — paraphrase a `/stacking-strategy` (`<owner>/<repo>` repo) output into the JSON shape, or hand-write for non-code work.
 2. `worklog project next <slug>` — pick the next eligible child.
 3. `worklog project claim <child-slug>` — take the lock (one-line commit with `Worklog-Claim:` trailer).
 4. Work the task; `worklog checkpoint <child-slug>` advances frontmatter `heartbeat_at:` automatically.
@@ -84,6 +84,6 @@ Parent + N Claude Code sub-agents share one session ID — same-session re-claim
 
 ## Out of scope (deferred)
 
-- Extra work mid-run (a rereview after HEAD moved, a later wave) goes through `project.sh add-child <project> <child> [--kind=] [--depends-on=]`, which writes the child stub and the parent's `tasks:` entry in one commit and is idempotent, so a re-running scheduled job is safe on pass 2. A pre-declared `*-r2` child at `project new`, or a new wave project, remain fine. Do not hand-write a standalone task with `project:` set but missing from the parent's `tasks:` block: `verify` does **not** catch that — it walks only the parent's block, so it stays exit 0 while `next` can never hand the task out. The loud half is the mirror image (declared in `tasks:`, no file): exit 2.
+- Extra work mid-run (a rereview after HEAD moved, a later wave) goes through `worklog project add-child <project> <child> [--kind=] [--depends-on=]`, which writes the child stub and the parent's `tasks:` entry in one commit and is idempotent, so a re-running scheduled job is safe on pass 2. A pre-declared `*-r2` child at `project new`, or a new wave project, remain fine. Do not hand-write a standalone task with `project:` set without declaring it in the parent's `tasks:` block: `verify` checks both directions and exits 2 on either a missing file for a declared entry or an undeclared task pointing at the project.
 - Mechanical `/stacking-strategy` markdown parser is shipped (`"$WORKLOG_BIN/_stacking_strategy_parser.py"`) but `project new` doesn't invoke it automatically — agent paraphrases into JSON. Wire it in when the manual paraphrase step bites.
 - Phase 2 mutex acceptance tests pass; real cross-host (Claude ↔ Codex concurrent on one host) hasn't fired yet. Watch for the first contention.

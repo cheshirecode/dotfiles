@@ -9,7 +9,7 @@ Derived view of `AGENTS.md`. Imperatives only; no rationale. Consult `AGENTS.md`
 
 ## Status FSM
 
-- Linear: `draft → in-progress → in-review → shipping → archived`.
+- Linear: `draft → ready → in-progress → in-review → shipping → archived`.
 - Side: `blocked` — `next_action` MUST start with `Waiting on`.
 - Flip status with `worklog checkpoint <slug> --status=X`. Never edit frontmatter `status:` by hand alongside a separate `Worklog-Status:` trailer.
 - `--status=archived` is rejected by checkpoint — use `worklog archive`.
@@ -28,26 +28,26 @@ maintainer helpers. Use `/worklog plan <task>` in the agent for a plan.
 
 ## Frontmatter reference
 
-- Valid `kind` values: `bug` `bugfix` `cleanup` `debug` `design` `impl` `infra` `investigation` `ops` `perf` `plan` `postmortem` `program` `proposal` `review` `runbook` `spike` `tooling`
+- Valid `kind` values: `bug` `bugfix` `cleanup` `debug` `design` `impl` `infra` `investigation` `ops` `perf` `plan` `postmortem` `program` `project` `proposal` `review` `runbook` `spike` `tooling`
 - Notion page IDs belong in `notion: <id>` (no dashes) — not in `external_refs:`. The `notion:` field is what `init --full` matches against.
 
 ## Body conventions
 
 - Cite cross-task references in `related[]` not just body prose.
-- Bare body slug references auto-wrap to `[[<slug>]]` via `bin/auto-slug-link.py` (Obsidian backlinks). Frontmatter slugs stay bare (load-bearing per AGENTS.md § Slug as join key).
+- Bare body slug references auto-wrap to `[[<slug>]]` via `packages/worklog/bin/auto-slug-link.py` (Obsidian backlinks). Frontmatter slugs stay bare (load-bearing per AGENTS.md § Slug as join key).
 - Round-trip safe: `grep -l '<slug>' people/` matches both forms.
 
 ## Commits
 
-- Trailer `Worklog-Slug:` MUST resolve to an existing task file. Trailer `Worklog-Status:` MUST match frontmatter `status:` for that slug. Both enforced by `bin/git-hooks/commit-msg`.
+- Trailer `Worklog-Slug:` MUST resolve to an existing task file. Trailer `Worklog-Status:` MUST match frontmatter `status:` for that slug. Both enforced by `packages/worklog/bin/git-hooks/commit-msg`.
 - Hand-rolling `git commit -m "...Worklog-Status: in-review"` without flipping frontmatter via `--status=` is rejected.
 
 ## Hooks
 
-- Pre-commit blocks: lint errors on staged task files, scrubber/round-trip regressions, ruff/shellcheck errors, secret leaks via `bin/pre-commit-scan.sh`.
+- Pre-commit blocks: lint errors on staged task files, scrubber/round-trip regressions, ruff/shellcheck errors, secret leaks via `packages/worklog/bin/pre-commit-scan.sh`.
 - Commit-msg blocks: typo `Worklog-Slug:`, trailer-vs-frontmatter status drift.
 - Post-commit advisory (TTL 1h): cross-task lint warnings, retro prompt on archive.
-- Bypass any hook: `WORKLOG_NO_HOOK=1 git commit ...` (one-shot, last-resort).
+- Bypass pre-commit/commit-msg hooks: `WORKLOG_NO_HOOK=1 git commit ...` (one-shot, last-resort). The identity gate (`pre-commit-identity`) runs first and has its own bypass: `WORKLOG_NO_IDENTITY_HOOK=1`.
 
 ## Sessions
 
