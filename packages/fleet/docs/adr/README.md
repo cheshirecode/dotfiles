@@ -1,10 +1,16 @@
 # Architecture Decision Records
 
-Every architectural choice in `fleet`—including lessons carried forward from the removed `oc-herdr` prototype and the first bash `herdr-fleet`/`herdr-agent` implementation (`e912e96`)—is recorded here before implementation changes. ADRs 0015-0020 synthesize the upstream design record; their source mapping lives in the disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
+Record Fleet architecture decisions here before implementation. ADRs 0015–0020
+include lessons from `oc-herdr` and bash `herdr-fleet`/`herdr-agent` (`e912e96`).
+[ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)
+maps them to the upstream design record.
 
-**North-star goal (`fleet`):** make `fleet` an automated, always-on software factory — self-improving, low-token, non-blocking, and guard-hardened.
+**Goal.** Fleet runs software work continuously, learns from results, limits
+token use and applies guards while unrelated work continues.
 
-**Flexible-config invariant:** do not treat this machine as the only setup. Harnesses and lanes are configurable providers with pluggable billing modes (`subscription_quota | api_key | credits | local_free`), optional probes (`absent != error`), and machine-local overrides (including `MAX_CMD_TABS=16`).
+**Configuration.** Harnesses and lanes support `subscription_quota`, `api_key`,
+`credits` and `local_free`. Probes distinguish absent from error. Set
+machine-specific overrides such as `MAX_CMD_TABS` locally.
 
 | ADR | Title | Status |
 | --- | --- | --- |
