@@ -14,6 +14,14 @@
 # Exit status: 0 pushed or nothing to commit; 1 a step failed (the message says
 # whether the commit is local only); 2 bad invocation.
 set -uo pipefail
+
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+esac
+
 repo="${1:?usage: safe-commit-push.sh <repo> <msgfile> <path>...}"
 msg="${2:?missing <msgfile>}"
 shift 2

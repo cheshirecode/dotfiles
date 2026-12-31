@@ -29,12 +29,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 APPLY=0
 for arg in "$@"; do
   case "$arg" in
@@ -43,6 +37,12 @@ for arg in "$@"; do
     *) echo "cache-purge: unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 if ! command -v git-filter-repo >/dev/null 2>&1; then
   echo "cache-purge: git-filter-repo not installed (try: brew install git-filter-repo)" >&2

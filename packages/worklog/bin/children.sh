@@ -10,14 +10,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-# shellcheck source=_query.sh
-. "$SCRIPT_DIR/_query.sh"
-
 SLUG=""
 INCLUDE_REFS=0
 for arg in "$@"; do
@@ -32,6 +24,14 @@ for arg in "$@"; do
   esac
 done
 [ -z "$SLUG" ] && { echo "usage: children.sh <slug> [--include-refs]" >&2; exit 2; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
+# shellcheck source=_query.sh
+. "$SCRIPT_DIR/_query.sh"
 
 ensure_index
 

@@ -8,12 +8,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 NEW_SLUG=""
 OLD_SLUG=""
 APPLY=0
@@ -34,6 +28,12 @@ if [[ -z "$NEW_SLUG" || -z "$OLD_SLUG" ]]; then
   echo "refactor: usage: bin/refactor.sh <new-slug> --rename=<old-slug> [--apply]" >&2
   exit 2
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 if [[ "$APPLY" -eq 1 ]]; then
   verify_provenance || exit 1

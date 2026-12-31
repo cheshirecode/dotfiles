@@ -2395,7 +2395,11 @@ VERCHECK
 
   if command -v go >/dev/null 2>&1; then
     if out="$(cd packages/worklog && { go test ./... && go vet ./...; } 2>&1)"; then
-      ok "packages/worklog go test and vet"
+      if printf '%s\n' "$out" | grep -q '\[no test files\]'; then
+        fail_with_output "packages/worklog go test (inert: [no test files])" "$out"
+      else
+        ok "packages/worklog go test and vet"
+      fi
     else
       fail_with_output "packages/worklog go test and vet" "$out"
     fi

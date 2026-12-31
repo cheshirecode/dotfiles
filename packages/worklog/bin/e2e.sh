@@ -13,6 +13,16 @@
 
 set -uo pipefail
 
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) echo "e2e: unknown arg: $arg" >&2; exit 2 ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 export WORKLOG_BIN="${WORKLOG_BIN:-$SCRIPT_DIR}"
 # This suite predates the skill/data split: every step below invokes bin/*.sh

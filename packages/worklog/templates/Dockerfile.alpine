@@ -1,7 +1,8 @@
 # E2E test image for _worklog on Linux musl + busybox + GNU equivalents.
 # Counterpart: Dockerfile.debian (glibc + GNU).
 #
-# Build:  docker build -t worklog-e2e:alpine -f Dockerfile.alpine .
+# Build (from packages/worklog/):
+#   docker build -t worklog-e2e:alpine -f templates/Dockerfile.alpine .
 # Run:    docker run --rm worklog-e2e:alpine
 # Driver: bin/e2e-docker.sh (parallel build/run for both images).
 
@@ -13,18 +14,25 @@ RUN apk add --no-cache \
       bash git python3 py3-yaml perl ripgrep jq grep coreutils gawk
 
 WORKDIR /workspace/_worklog
-COPY . /workspace/_worklog
+COPY bin /workspace/_worklog/bin
+COPY tests /workspace/_worklog/tests
+COPY task-schema.json /workspace/_worklog/task-schema.json
 
-RUN git init -q -b main \
+RUN mkdir -p people \
+ && touch people/.gitkeep \
+ && git init -q -b main \
  && git config user.email "ldap-test@example.com" \
  && git config user.name "ldap-test" \
  && git init -q --bare /tmp/origin.git \
  && git remote add origin /tmp/origin.git \
  && git add -A \
  && git -c commit.gpgsign=false commit -q -m "seed for e2e" \
- && git push -q -u origin main
+ && git push -q -u origin main \
+ && git config core.hooksPath bin/git-hooks
 
 ENV USER=ldap-test
 ENV PROJECTS_DIR=/workspace
+ENV WORKLOG_REPO=/workspace/_worklog
+ENV WORKLOG_E2E_IN_PLACE=1
 
 CMD ["bin/e2e.sh"]
