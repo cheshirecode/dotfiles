@@ -134,24 +134,25 @@ if ! command -v npm >/dev/null; then
 fi
 
 if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
-  echo "install-gws: installing missing node/npm packages: ${MISSING_PKGS[*]}"
-  # Council guardrail: non-TTY → require explicit consent, mirroring
-  # install-runtime-deps.sh. Stops a CI image from silently sudoing.
-  if [[ ! -t 0 && "${INSTALL_GWS_YES:-}" != "1" ]]; then
-    echo "install-gws: refusing sudo install in non-TTY context." >&2
-    echo "  Set INSTALL_GWS_YES=1 to proceed (or run interactively)." >&2
-    exit 4
-  fi
-  if [[ $DRY_RUN -eq 0 ]]; then
-    install_with "$PM" "${MISSING_PKGS[@]}"
-  else
+  if [[ $DRY_RUN -eq 1 ]]; then
     echo "  [dry-run] would run: $PM install ${MISSING_PKGS[*]}"
+  else
+    echo "install-gws: installing missing node/npm packages: ${MISSING_PKGS[*]}"
+    # Keep actual dependency installation explicit in a non-interactive shell.
+    if [[ ! -t 0 && "${INSTALL_GWS_YES:-}" != "1" ]]; then
+      echo "install-gws: refusing sudo install in non-TTY context." >&2
+      echo "  Set INSTALL_GWS_YES=1 to proceed (or run interactively)." >&2
+      exit 4
+    fi
+    install_with "$PM" "${MISSING_PKGS[@]}"
   fi
 fi
 
 # 2. Install gws via npm.
 if command -v gws >/dev/null; then
   echo "install-gws: gws already present: $(gws --version 2>/dev/null | head -1)"
+elif [[ $DRY_RUN -eq 1 ]]; then
+  echo "  [dry-run] would run: npm install -g $GWS_PKG"
 else
   echo "install-gws: installing $GWS_PKG globally"
   if [[ ! -t 0 && "${INSTALL_GWS_YES:-}" != "1" ]]; then
@@ -159,12 +160,8 @@ else
     echo "  Set INSTALL_GWS_YES=1 to proceed (or run interactively)." >&2
     exit 4
   fi
-  if [[ $DRY_RUN -eq 1 ]]; then
-    echo "  [dry-run] would run: npm install -g $GWS_PKG"
-  else
-    npm install -g "$GWS_PKG"
-    echo "install-gws: installed $(gws --version 2>/dev/null | head -1)"
-  fi
+  npm install -g "$GWS_PKG"
+  echo "install-gws: installed $(gws --version 2>/dev/null | head -1)"
 fi
 
 # 3. Symlink upstream skills into both agent surfaces.
