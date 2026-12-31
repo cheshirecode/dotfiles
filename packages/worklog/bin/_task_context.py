@@ -4,17 +4,7 @@ import hashlib
 from pathlib import Path
 import re
 
-import yaml
-
-def parse_task_file(text: str) -> tuple[dict, str]:
-  match = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.DOTALL)
-  if not match:
-    return {}, text
-  try:
-    fm = yaml.safe_load(match.group(1)) or {}
-  except yaml.YAMLError:
-    return {}, match.group(2)
-  return fm if isinstance(fm, dict) else {}, match.group(2)
+from _frontmatter import parse_task_text as parse_task_file
 
 
 def next_section(body: str) -> str:
