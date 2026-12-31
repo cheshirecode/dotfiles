@@ -1,0 +1,3 @@
+# Single synthetic test-fixture fingerprint from TestEvaluateShell_FleetRunPayloadAudit
+# (NOT a real secret; fake test literal paired with FLEET_TEST_RUN_SECRET).
+2dff87024f32272a7da9b70c687c226e78f3ef7f:packages/fleet/internal/hooks/secrets_test.go:curl-auth-header:266
