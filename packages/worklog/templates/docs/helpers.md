@@ -1,83 +1,46 @@
-# Helpers — `bin/*`
+# Worklog command reference
 
-Each script self-documents via `--help`. This doc is the composition playbook.
-Scripts are shipped by the dotfiles skill. In this doc, `bin/foo.sh` is shorthand for `"$WORKLOG_BIN/foo.sh"`; live data repos normally carry only a `bin/README.md` tombstone.
+Run the installed `worklog` command in the selected vault environment.
+Use `worklog <command> --help` for flags. Rows naming `packages/worklog/bin/`
+are maintainer helpers in the dotfiles checkout. Run those by their full path
+with `WORKLOG_REPO` set to the selected vault.
+
+[Commands](#when-to-use-which) · [Effects](#what-each-script-writes)
 
 ## When to use which
 
 | Want to…                                         | Use                                                                 |
 | ------------------------------------------------ | ------------------------------------------------------------------- |
-| Update one task (status / next / PR / rename)    | `bin/checkpoint.sh <slug> [--status=X --next="..." --pr=N --include=PATH]` |
-| Atomic multi-task checkpoint (one push for N flips) | `bin/checkpoint-batch.sh < json` (reads `[{slug,status?,next?,...}]` from stdin) |
-| Archive a shipped/superseded task                | `bin/archive.sh <slug> [--pr=N --reason="..."]`                     |
-| Closest-match slug lookup (typo / fuzzy)         | `bin/slug.sh [--all] <fragment>` (exact → substring → Levenshtein)  |
-| Multi-task projects with per-task mutex          | `bin/project.sh new\|next\|claim\|release\|reap\|verify\|list` (see `~/.claude/skills/worklog/modes/project.md`) |
-| Search task corpus (rg-first + frontmatter filters) | `bin/search.sh <pattern> [--active --archive --kind= --status= --project= --linear= --pr= --repo= --ldap=] [--list] [--json]` |
-| Semantic search over corpus (cosine over embeddings) | `bin/search.sh <query> --semantic [--top=10] [filters...]` (build embeddings first with `bin/embed.sh`) |
-| Build / refresh the embeddings cache              | `bin/embed.sh [--refresh] [--all]` (writes `.cache/index.embeddings.jsonl`; fastembed + BAAI/bge-small-en-v1.5, local-only) |
-| Snapshot the current Claude session into a task's transcript | `bin/transcript-dump.sh <slug>` (writes `people/<ldap>/transcripts/<slug>.md`; watermarked append; auto-fires from `bin/archive.sh` and from `bin/checkpoint.sh --status=in-review\|shipping`; bypass via `WORKLOG_NO_TRANSCRIPT=1`) |
-| Safety snapshot of uncommitted worklog edits     | `bin/autosave.sh` (default: `people/$LDAP/`; `WORKLOG_AUTOSAVE_WIDE=1` for full tree) |
-| Push debounced autosave commits                  | `bin/autosave-flush.sh` (SessionEnd hook; also after checkpoint/archive) |
-| Commit named paths and push, refusing a rejected commit | `bin/safe-commit-push.sh <repo> <msgfile> <path>...` (merges upstream, never rebases; confirms the remote holds the commit) |
-| Standup-shaped summary across tasks              | `bin/status.sh [--since=... --project=... --author=...]`            |
-| Single-task chronological history                | `bin/status.sh --slug=<slug>`                                       |
-| Context pack for one task (resume / review)      | `bin/context.sh <slug> [--for=resume|review]`                       |
-| Exact Linear / Notion / PR scan seeds for init   | `bin/init-scan.sh [--ldap=<ldap> --format=json]`                    |
-| Check Codex command-menu drift                   | `bin/codex-surface-check.sh`                                        |
-| Validate every task file's frontmatter           | `bin/lint.sh [--format=json]` (one call lints the whole tree in about 2s; `--file` per file costs about 0.7s each, so do not loop it over the tree) |
-| Guard split clones from foreign-domain content   | `bin/boundary-lint.sh [--format=json]`                              |
-| Guard task-scoped writes from foreign dirty task files | `bin/task-guard.sh --slug=<slug> [--format=json]`             |
-| Rebuild the derived cross-reference index        | `bin/index.sh` (writes `.cache/index.jsonl`)                        |
-| Find children / cross-refs of a task             | `bin/children.sh <slug> [--include-refs]`                           |
-| Find tasks referencing a PR number               | `bin/pr.sh <N>`                                                     |
-| Find active tasks gone stale                     | `bin/stale.sh [--days=14] [--ldap=X] [--status=X]`                  |
-| Composite health report (stale + blocked + drift) | `bin/audit.sh [--ldap=X] [--section=stale|blocked|in-review|drift|boundary|surface]` |
-| Cross-task slug rename (also rewrites references) | `bin/refactor.sh <new-slug> --rename=<old-slug> [--apply]`          |
-| Wire Claude Code PreCompact hook → autosave      | `bin/install-hooks.sh [--write] [--uninstall]`                      |
-| Compact same-slug checkpoint bursts in `git log` | `bin/log-compact.sh [--slug=X --since=DATE --apply]` (single-committer only; rewrites history; tags `pre-compact-<ts>` for safety) |
-| Remove `.cache/`-prefixed paths from history (one-shot) | `bin/cache-purge.sh [--apply]` (single-committer only; rewrites history; tags `pre-cache-purge-<ts>`. Run once if rebases trip on historical autosaves of `.cache/index.jsonl`.) |
-| Print "history was force-pushed; sync your clone" prompt | `bin/post-rewrite-prompt.sh [<safety-tag>] [--reason="..."]` (read-only; emits the paste-into-other-sessions block. Defaults to most recent `pre-*` tag on origin.) |
-
-## Invocation examples
-
-```bash
-# Per-task checkpoint (the 95% case):
-bin/checkpoint.sh eng-1515-stack
-bin/checkpoint.sh eng-1515-stack --status=in-review
-bin/checkpoint.sh eng-1515-stack --status=blocked --next="Waiting on ENG-1514 DNS"
-bin/checkpoint.sh eng-1515-stack --pr=11262
-bin/checkpoint.sh eng-1621-foo --rename=wip-foo
-bin/checkpoint.sh eng-1515-stack --include=README.md --include=bin/foo.sh   # task + sibling files in one commit
-
-# Archive (active/ → archive/, marks status=archived, prepends Context line):
-bin/archive.sh pillbutton-style-merge --pr=11246
-bin/archive.sh wip-old --reason="superseded by eng-1700-bar"
-
-# Autosave — PreCompact / SessionEnd hook, safe to run manually:
-bin/autosave.sh
-
-# Standup, filtered views:
-bin/status.sh --since=yesterday
-bin/status.sh --since=1.week.ago --project=new-marketing-page-serving
-bin/status.sh --author=alice --since=1.week.ago
-bin/status.sh --slug=eng-1515-stack            # single-task history
-bin/status.sh --format=json                    # machine-readable
-
-# Context packs:
-bin/context.sh eng-1515-stack                  # default: resume-shaped
-bin/context.sh eng-1515-stack --for=review     # reviewer-shaped
-bin/context.sh eng-1515-stack --format=json
-
-# Deterministic external-scan seeds for /worklog init --full:
-bin/init-scan.sh
-bin/init-scan.sh --format=json
-```
-
-## Unix philosophy — one script, one thing
-
-`bin/` helpers each do one job and compose via shell. Don't bolt survey/discovery logic onto `checkpoint.sh`; don't teach `autosave.sh` to pick slugs. If a new responsibility surfaces (rename detection, stale-task reaping, per-project reports), add a new script rather than widening an existing one.
-
-The skill layer (`~/.claude/skills/worklog/`) is where multi-step orchestration lives; `bin/` stays small and sharp. Non-Claude agents compose these scripts directly from the shell.
+| Update one task (status / next / PR / rename)    | `worklog checkpoint <slug> [--status=X --next="..." --pr=N --include=PATH]` |
+| Atomic multi-task checkpoint (one push for N flips) | `worklog checkpoint-batch < json` (reads `[{slug,status?,next?,...}]` from stdin) |
+| Archive a shipped/superseded task                | `worklog archive <slug> [--pr=N --reason="..."]`                     |
+| Closest-match slug lookup (typo / fuzzy)         | `worklog slug [--all] <fragment>` (exact → substring → Levenshtein)  |
+| Multi-task projects with per-task mutex          | `worklog project new\|next\|claim\|release\|reap\|verify\|list` |
+| Search task corpus (rg-first + frontmatter filters) | `worklog search <pattern> [--active --archive --kind= --status= --project= --linear= --pr= --repo= --ldap=] [--list] [--json]` |
+| Semantic search over corpus (cosine over embeddings) | `worklog search <query> --semantic [--top=10] [filters...]` (build embeddings first with `worklog embed`) |
+| Build / refresh the embeddings cache              | `worklog embed [--refresh] [--all]` (writes `.cache/index.embeddings.jsonl`; fastembed + BAAI/bge-small-en-v1.5, local-only) |
+| Snapshot the current Claude session into a task's transcript | `worklog transcript-dump <slug>` (writes `people/<ldap>/transcripts/<slug>.md`; watermarked append; auto-fires from `worklog archive` and from `worklog checkpoint --status=in-review\|shipping`; bypass via `WORKLOG_NO_TRANSCRIPT=1`) |
+| Safety snapshot of uncommitted worklog edits     | `worklog autosave` (default: `people/$LDAP/`; `WORKLOG_AUTOSAVE_WIDE=1` for full tree) |
+| Push debounced autosave commits                  | `worklog autosave-flush` (SessionEnd hook; also after checkpoint/archive) |
+| Commit named paths and push, refusing a rejected commit | `packages/worklog/bin/safe-commit-push.sh <repo> <msgfile> <path>...` (merges upstream, never rebases; confirms the remote holds the commit) |
+| Standup-shaped summary across tasks              | `worklog status [--since=... --project=... --author=...]`            |
+| Single-task chronological history                | `worklog status --slug=<slug>`                                       |
+| Context pack for one task (resume / review)      | `worklog context <slug> [--for=resume|review]`                       |
+| Exact Linear / Notion / PR scan seeds for init   | `worklog init-scan [--ldap=<ldap> --format=json]`                    |
+| Check Codex command-menu drift                   | `packages/worklog/bin/codex-surface-check.sh`                                        |
+| Validate every task file's frontmatter           | `worklog lint [--format=json]` (lint the whole tree in one call) |
+| Guard split clones from foreign-domain content   | `worklog boundary-lint [--format=json]`                              |
+| Guard task-scoped writes from foreign dirty task files | `packages/worklog/bin/task-guard.sh --slug=<slug> [--format=json]`             |
+| Rebuild the derived cross-reference index        | `worklog index` (writes `.cache/index.jsonl`)                        |
+| Find children / cross-refs of a task             | `packages/worklog/bin/children.sh <slug> [--include-refs]`                           |
+| Find tasks referencing a PR number               | `packages/worklog/bin/pr.sh <N>`                                                     |
+| Find active tasks gone stale                     | `worklog stale [--days=14] [--ldap=X] [--status=X]`                  |
+| Composite health report (stale + blocked + drift) | `worklog audit [--ldap=X] [--section=stale|blocked|in-review|drift|boundary|surface]` |
+| Cross-task slug rename (also rewrites references) | `worklog refactor <new-slug> --rename=<old-slug> [--apply]`          |
+| Wire Claude Code PreCompact hook → autosave      | `worklog install-hooks [--write] [--uninstall]`                      |
+| Compact same-slug checkpoint bursts in `git log` | `worklog log-compact [--slug=X --since=DATE --apply]` (single-committer only; rewrites history; tags `pre-compact-<ts>` for safety) |
+| Remove `.cache/`-prefixed paths from history (one-shot) | `worklog cache-purge [--apply]` (single-committer only; rewrites history; tags `pre-cache-purge-<ts>`. Run once if rebases trip on historical autosaves of `.cache/index.jsonl`.) |
+| Print "history was force-pushed; sync your clone" prompt | `packages/worklog/bin/post-rewrite-prompt.sh [<safety-tag>] [--reason="..."]` (read-only; emits the paste-into-other-sessions block. Defaults to most recent `pre-*` tag on origin.) |
 
 ## What each script writes
 

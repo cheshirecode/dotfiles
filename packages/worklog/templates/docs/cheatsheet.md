@@ -5,37 +5,26 @@ Derived view of `AGENTS.md`. Imperatives only; no rationale. Consult `AGENTS.md`
 ## Slugs
 
 - `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$`. No `wip-`. Linear ID known → `eng-<N>-<desc>`. Else bare `<desc>`.
-- Rename: `bin/checkpoint.sh <new> --rename=<old>`. Cross-task references: `bin/refactor.sh <new> --rename=<old>`.
+- Rename: `worklog checkpoint <new> --rename=<old>`. Cross-task references: `worklog refactor <new> --rename=<old>`.
 
 ## Status FSM
 
 - Linear: `draft → in-progress → in-review → shipping → archived`.
 - Side: `blocked` — `next_action` MUST start with `Waiting on`.
-- Flip status with `bin/checkpoint.sh <slug> --status=X`. Never edit frontmatter `status:` by hand alongside a separate `Worklog-Status:` trailer.
-- `--status=archived` is rejected by checkpoint — use `bin/archive.sh`.
+- Flip status with `worklog checkpoint <slug> --status=X`. Never edit frontmatter `status:` by hand alongside a separate `Worklog-Status:` trailer.
+- `--status=archived` is rejected by checkpoint — use `worklog archive`.
 
 ## Editing rules
 
 - Edit only `people/<ldap>/`. Other namespaces are read-only.
 - Never `git rebase`, `git pull --rebase`, or force-push during normal sync.
-- Maintenance ops (`bin/log-compact.sh`, `bin/cache-purge.sh`) rewrite history deliberately and emit a recovery prompt via `bin/post-rewrite-prompt.sh`. They are the carve-out.
-- Prior-art grep before editing infrastructure surfaces (gsutil, nginx, terraform): `bin/related-search.sh <surface-keyword>`.
+- Maintenance ops (`worklog log-compact`, `worklog cache-purge`) rewrite history deliberately and emit a recovery prompt via the dotfiles checkout's `packages/worklog/bin/post-rewrite-prompt.sh`. They are the carve-out.
+- Prior-art grep before editing infrastructure surfaces (gsutil, nginx, terraform): `worklog related-search <surface-keyword>`.
 
-## Tooling — what to call
+## Tooling
 
-- Save state: `bin/checkpoint.sh <slug>` (single) or `bin/checkpoint-batch.sh < json` (atomic multi-task).
-- Archive: `bin/archive.sh <slug> --reason=<shipped|superseded|abandoned|merged|obsolete>`.
-- Slugless safety snapshot: `bin/autosave.sh`. Wired to `PreCompact` / `SessionEnd` hooks via `bin/install-hooks.sh --write`.
-- Standup: `bin/status.sh [--since=... --project=... --slug=...]`.
-- Per-task pack: `bin/context.sh <slug> [--for=resume|review|compact]`.
-- New-task plan: `/worklog plan <task>` — structured CoT/ToT/Reflexion block, paste-ready into a task body. Pure generator (no preamble, no writes).
-- Find a slug: `bin/slug.sh <fragment>` (exact / substring / Levenshtein).
-- Search the corpus: `bin/search.sh <pattern> [--active|--archive] [--kind= --status= --project= --linear= --pr= --repo= --ldap=]`. rg-first body search with frontmatter filters via `.cache/index.jsonl`; supports `--list` (no pattern, slugs only) and `--json`. For code-level lookups, search the target checkout directly.
-- Semantic search: `bin/search.sh <query> --semantic [--top=10] [filters...]`. Cosine over `.cache/index.embeddings.jsonl` (build with `bin/embed.sh`; fastembed + BAAI/bge-small-en-v1.5, 384 dim, local-only). Use for paraphrase queries (e.g. `"lock between concurrent agents"` finds `worklog-task-mutex-isolation`). Filters compose.
-- Codex command-menu drift: `bin/codex-surface-check.sh`.
-- Multi-task project: `bin/project.sh new|next|claim|release|reap|verify|list <slug>` — see `people/<ldap>/active/worklog-project-mode.md`. `new` takes `--goal --objective` + tasks-JSON on stdin (`[{"slug":"a"},{"slug":"b","depends_on":["a"]}]`); `--dry-run` previews. `next <project>` prints the first claim-eligible child slug (deps satisfied = `status: archived`). `claim <slug>` / `claim next <project>` writes a per-task `claim:` block (advisory mutex; resolved via `$CLAUDE_CODE_SESSION_ID` / `$CODEX_SESSION_ID` / `$CURSOR_SESSION_ID` else per-machine UUID). `release <slug>` clears your own claim. `reap [--session=ID] [--stale=DUR]` clears stale claims (by session or by heartbeat-age). `verify <slug> | --all` reports cycles + parent_slug drift + orphan claims (exit 0/1/2). `list` rolls up project status. `/stacking-strategy` markdown → tasks-JSON via `bin/_stacking_strategy_parser.py`.
-- Lint: `bin/lint.sh [--cross-task]`. Composite report: `bin/audit.sh`.
-- SQL: `bin/sql.sh new|run|list|show <slug> <name>`. Per-slug queries live at `queries/<slug>/<name>.sql`.
+Use the [command reference](helpers.md) for task commands, flags and
+maintainer helpers. Use `/worklog plan <task>` in the agent for a plan.
 
 ## Frontmatter reference
 
@@ -62,8 +51,8 @@ Derived view of `AGENTS.md`. Imperatives only; no rationale. Consult `AGENTS.md`
 
 ## Sessions
 
-- Multi-session collision warning fires on `bin/checkpoint.sh` when another session touched the same slug <5min ago. Advisory; never blocks.
-- Resume kernels: `.cache/compact-kernels.{md,json}`. Run the minimal preamble
+- Multi-session collision warning fires on `worklog checkpoint` when another session touched the same slug <5min ago. Advisory; never blocks.
+- Resume kernels: `.cache/compact-kernels.{md,json}`. Run `worklog preamble --light`
   first; it emits a bounded roster from fresh `.json` data or a read-only raw
   fallback. Read `.md` only for full detail, then dedupe `TaskList` against
   existing subjects before `TaskCreate`.
