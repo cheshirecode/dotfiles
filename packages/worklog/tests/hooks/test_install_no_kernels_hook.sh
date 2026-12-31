@@ -8,7 +8,8 @@
 set -euo pipefail
 
 SKILL_BIN="$(cd "$(dirname "$0")/../../bin" && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/install-no-kernels.XXXXXX")"
+tmp_base="${TMPDIR:-/tmp}"
+TMP="$(mktemp -d "${tmp_base%/}/install-no-kernels.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 VAULT="$TMP/data vault"
 HOOK_BIN="$TMP/dotfiles checkout/bin"
@@ -57,7 +58,8 @@ for event, calls in expected.items():
     for command, (script, *args) in zip(commands, calls):
         run = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True)
         assert run.returncode == 0, (event, command, run.stderr)
-        assert run.stdout.splitlines() == [script, vault, "tester", *args], (event, run.stdout)
+        want = [script, vault, "tester", *args]
+        assert run.stdout.splitlines() == want, (event, run.stdout, want)
 PY
 
 reinstall="$(install)"

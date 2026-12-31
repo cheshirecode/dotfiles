@@ -28,6 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/_lib.sh"
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
+dotfiles_require_python "worklog index" || exit 1
 
 if [[ "$STDOUT" == "1" ]]; then
   exec python3 "$SCRIPT_DIR/_index.py"

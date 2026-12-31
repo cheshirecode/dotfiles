@@ -9,6 +9,8 @@ export XDG_STATE_HOME="$TMP/state" XDG_DATA_HOME="$TMP/data" GIT_CONFIG_NOSYSTEM
 export WORKLOG_REPO="$TMP/vault" WORKLOG_IDENTITY_DOMAIN=example.invalid
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME"
+# Keep fixture identity writes in this home even if the caller overrides Git's global path.
+unset GIT_CONFIG_GLOBAL
 git config --global user.name Fixture
 git config --global user.email fixture@example.invalid
 bash "$ROOT/scripts/install.sh"

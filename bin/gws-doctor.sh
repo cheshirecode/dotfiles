@@ -106,11 +106,15 @@ if isinstance(val, (str, int, float)):
 PY
 }
 
+run_probe() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/run-with-timeout.py" "$GWS_DOCTOR_TIMEOUT" gws "$@"
+}
+
 # --- 3. Probe Gmail read-only endpoint with bounded timeout. ---
 gmail_ok=0
 gmail_email=""
 gmail_err=""
-gmail_out="$(timeout "$GWS_DOCTOR_TIMEOUT" gws gmail users getProfile --params '{"userId":"me"}' 2>&1)"
+gmail_out="$(run_probe gmail users getProfile --params '{"userId":"me"}' 2>&1)"
 gmail_rc=$?
 if [[ "$gmail_rc" -eq 0 ]]; then
   if gmail_email="$(parse_json_field "$gmail_out" "emailAddress")"; then
@@ -127,7 +131,7 @@ fi
 # --- 4. Probe Drive read-only endpoint with bounded timeout. ---
 drive_ok=0
 drive_err=""
-drive_out="$(timeout "$GWS_DOCTOR_TIMEOUT" gws drive files list --params '{"pageSize":1,"fields":"files(id,name,mimeType)"}' 2>&1)"
+drive_out="$(run_probe drive files list --params '{"pageSize":1,"fields":"files(id,name,mimeType)"}' 2>&1)"
 drive_rc=$?
 if [[ "$drive_rc" -eq 0 ]]; then
   if parse_json_field "$drive_out" "files" >/dev/null; then

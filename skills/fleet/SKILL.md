@@ -9,7 +9,13 @@ description: Launch, inspect, steer, and coordinate persistent coding-agent sess
 
 ## Session work
 
-- Check the installation with `fleet doctor`. Preview template and hook setup with `fleet setup --dry-run`, then apply with `fleet setup`.
+Check `command -v fleet` before the first Fleet command. If missing, use
+Go 1.24+ and run `bin/install-herdr.sh` from the dotfiles checkout. If needed,
+add `export PATH="$HOME/.local/bin:$PATH"` to the shell configuration for this
+terminal or agent and open a new shell. Run `fleet doctor` to check herdr-core
+and the chosen harness.
+
+- Preview template and hook setup with `fleet setup --dry-run`, then apply with `fleet setup`.
 - Start with `fleet new --brief FILE`. Include Goal, Done when, Report to, and Limits. For a Worklog context pack use `--worklog-context FILE`, or give exact task text after `--`. Use `--worktree` when the brief calls for isolation.
 - Verify the live record with `fleet get NAME`, including the requested harness. Use `fleet ls`, `fleet tree`, and `fleet read NAME` as needed. Wait with `fleet await`. Steer with `fleet send NAME "instruction"`.
 - Report with `fleet report progress "message"`, using `blocked`, `done`, or `failed` when appropriate. Keep reports within 300 characters and put long details in a file. A done report leaves the tab open for the parent to review and close.

@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
-# Remove what bin/install.sh added. Preserves:
-#   - your worklog content (people/<ldap>/*.md never touched)
-#   - your shell rc files (we didn't modify them)
-#   - runtime packages (python3, gh, etc. — uninstall those yourself)
+# Usage: bin/uninstall.sh [--purge-worklog]
 #
-# Removes:
-#   - symlinks/copies in ~/.claude/skills/ for skills listed in manifest
-#   - vendored clones in ~/.agents/skills/
-#   - PreCompact/SessionEnd hooks in ~/.claude/settings.json (delegated to the
-#     worklog repo's own uninstall-hooks.sh if present; otherwise warns)
+# Removes verified bundled skill installs from the configured skill roots.
+# Worklog hook removal is delegated when the vault provides a remover.
+# To delete the local Worklog vault, pass --purge-worklog and confirm the prompt.
 #
-# By default does NOT delete $PROJECTS_DIR/_worklog (your journal).
-# Pass --purge-worklog to delete it (asks for confirmation).
+# The external golang-* skills and cache, runtime tools, shell configuration,
+# and other client setup can be managed separately.
 #
-# Idempotent.
-
 set -uo pipefail
 
 PURGE_WORKLOG=0
@@ -22,7 +15,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --purge-worklog) PURGE_WORKLOG=1 ;;
     -h|--help)
-      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "uninstall: unknown flag $1" >&2; exit 2 ;;
@@ -31,6 +24,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=packages/worklog/bin/python-runtime.sh
+. "$REPO_ROOT/packages/worklog/bin/python-runtime.sh"
 MANIFEST="$REPO_ROOT/manifest/skills.yaml"
 SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 AGENT_SKILLS_DIR="${AGENT_SKILLS_DIR:-$HOME/.agents/skills}"
@@ -41,7 +36,7 @@ SKILL_ROOTS=("$SKILLS_DIR" "$AGENT_SKILLS_DIR" "$CURSOR_SKILLS_DIR" "$CACHE_DIR"
 
 is_owned_skill_install() {
   local target="$1" source="$2"
-  python3 - "$target" "$source" <<'PY'
+  "$DOTFILES_PYTHON" - "$target" "$source" <<'PY'
 import hashlib
 import pathlib
 import sys
@@ -92,6 +87,12 @@ PY
 
 echo "uninstall: removing verified skill installs"
 if [[ -f "$MANIFEST" ]]; then
+  dotfiles_require_python uninstall || exit 1
+  names=$("$DOTFILES_PYTHON" -c '
+import sys, yaml
+with open(sys.argv[1]) as manifest:
+    print("\n".join(s["name"] for s in yaml.safe_load(manifest)["skills"] if s["source"]["type"] == "subpath"))
+' "$MANIFEST") || exit 1
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
     source="$REPO_ROOT/skills/$name"
@@ -107,7 +108,7 @@ if [[ -f "$MANIFEST" ]]; then
         echo "  preserve unowned skill install: $target" >&2
       fi
     done
-  done < <(python3 -c "import yaml; print('\n'.join(s['name'] for s in yaml.safe_load(open('$MANIFEST'))['skills']))" 2>/dev/null)
+  done <<< "$names"
 fi
 
 # Hooks — delegate to worklog repo's own uninstaller if it exists.

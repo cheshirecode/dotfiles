@@ -40,6 +40,7 @@ run_hook() {
   rm -rf "$base"
   mkdir -p "$base/bin/git-hooks" "$base/repo"
   cp "$HOOK" "$base/bin/git-hooks/post-commit"
+  cp "$ROOT/bin/python-runtime.sh" "$base/bin/"
   chmod +x "$base/bin/git-hooks/post-commit"
   printf '%s\n' "$lint_body" > "$base/bin/lint.sh"
   chmod +x "$base/bin/lint.sh"

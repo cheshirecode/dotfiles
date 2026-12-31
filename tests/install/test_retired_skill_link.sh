@@ -7,16 +7,20 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/retired-skill.XXXXXX")"
 fixture="$(cd "$fixture" && pwd -P)"
 trap 'rm -rf "$fixture"' EXIT
 checkout="$fixture/dotfiles"
+PYTHONPATH="$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).resolve().parents[1])')"
+export PYTHONPATH
 export HOME="$fixture/home"
 export AGENT_SKILLS_DIR="$HOME/.agents/skills" CURSOR_SKILLS_DIR="$HOME/.cursor/skills"
-export CLAUDE_AGENT_CACHE="$fixture/cache"
-managed="$HOME/.claude/skills/agentic-dev"
+export CLAUDE_AGENT_CACHE="$fixture/cache" CLAUDE_SKILLS_DIR="$HOME/custom claude"
+managed="$CLAUDE_SKILLS_DIR/agentic-dev"
 copied="$AGENT_SKILLS_DIR/agentic-dev"
 override="$CURSOR_SKILLS_DIR/agentic-dev"
 
 mkdir -p "$checkout/bin" "$checkout/manifest" "$checkout/skills" \
   "$(dirname "$managed")" "$copied" "$(dirname "$override")" "$fixture/local-skill"
 cp "$repo/bin/install-skills.sh" "$checkout/bin/install-skills.sh"
+mkdir -p "$checkout/packages/worklog/bin"
+cp "$repo/packages/worklog/bin/python-runtime.sh" "$checkout/packages/worklog/bin/"
 cp -R "$repo/skills/karpathy-guidelines" "$checkout/skills/"
 cat > "$checkout/manifest/skills.yaml" <<'MANIFEST'
 skills:
@@ -45,7 +49,8 @@ if test -L "$managed" || test -e "$managed"; then
 fi
 test "$(cat "$copied/SKILL.md")" = 'local edits'
 test "$(readlink "$override")" = "$fixture/local-skill"
-for host in .claude .agents .cursor; do
-  cmp "$checkout/skills/karpathy-guidelines/SKILL.md" "$HOME/$host/skills/karpathy-guidelines/SKILL.md"
+for root in "$CLAUDE_SKILLS_DIR" "$AGENT_SKILLS_DIR" "$CURSOR_SKILLS_DIR"; do
+  cmp "$checkout/skills/karpathy-guidelines/SKILL.md" "$root/karpathy-guidelines/SKILL.md"
 done
+test ! -e "$HOME/.claude"
 echo 'ok: retired owned link removed; copy, override and retained skill preserved'

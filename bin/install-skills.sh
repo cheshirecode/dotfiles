@@ -44,26 +44,22 @@ EOF
 done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=packages/worklog/bin/python-runtime.sh
+. "$REPO_ROOT/packages/worklog/bin/python-runtime.sh"
 MANIFEST="$REPO_ROOT/manifest/skills.yaml"
 [[ -f "$MANIFEST" ]] || { echo "install-skills: manifest not found at $MANIFEST" >&2; exit 1; }
+
+dotfiles_require_python install-skills
 
 SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 SHARED_SKILLS_DIR="${AGENT_SKILLS_DIR:-$HOME/.agents/skills}"
 CURSOR_SKILLS_DIR="${CURSOR_SKILLS_DIR:-$HOME/.cursor/skills}"
 SOURCE_CACHE_DIR="${CLAUDE_AGENT_CACHE:-$HOME/.cache/dotfiles-agent-skills}"
 
-if [[ $DRY_RUN -eq 0 ]]; then
-  mkdir -p "$SKILLS_DIR" "$SHARED_SKILLS_DIR" "$CURSOR_SKILLS_DIR" "$SOURCE_CACHE_DIR"
-fi
-
 # Parse manifest via Python (yaml is stdlib-adjacent; safer than awk on YAML).
-python3 - "$MANIFEST" "$SINGLE" "$DRY_RUN" "$SKILLS_DIR" "$SHARED_SKILLS_DIR" "$CURSOR_SKILLS_DIR" "$SOURCE_CACHE_DIR" "$REPO_ROOT" "$INCLUDE_OPTIONAL" <<'PY'
-import os, sys, shutil, subprocess, pathlib
-try:
-    import yaml
-except ImportError:
-    sys.stderr.write("install-skills: PyYAML not installed. Run: pip3 install --user pyyaml\n")
-    sys.exit(1)
+"$DOTFILES_PYTHON" - "$MANIFEST" "$SINGLE" "$DRY_RUN" "$SKILLS_DIR" "$SHARED_SKILLS_DIR" "$CURSOR_SKILLS_DIR" "$SOURCE_CACHE_DIR" "$REPO_ROOT" "$INCLUDE_OPTIONAL" <<'PY'
+import fcntl, os, sys, shutil, subprocess, pathlib, tempfile
+import yaml
 
 manifest_path, single, dry_run, skills_dir, shared_skills_dir, cursor_skills_dir, source_cache_dir, repo_root, include_optional = sys.argv[1:10]
 dry = dry_run == "1"
@@ -86,12 +82,6 @@ else:
     entries = [e for e in entries if e not in skipped_optional]
     for entry in skipped_optional:
         print(f"  SKIP optional {entry['name']}: pass --include-optional or name it explicitly")
-
-def run(cmd, check=True):
-    if dry:
-        print(f"  [dry-run] {' '.join(cmd)}")
-        return
-    subprocess.run(cmd, check=check)
 
 SENTINEL = ".installed_from"
 import re as _re
@@ -132,7 +122,7 @@ def validate_frontmatter(skill_dir, expected_name):
         return f"{skill_md}: frontmatter name='{actual}' but manifest says '{expected_name}'"
     return None
 
-def has_our_sentinel(dst, src, source_info):
+def has_our_sentinel(dst, src, source_info, git_identity):
     """True if dst is one of ours (safe to replace).
 
     A symlink is ours only when it resolves to the current source. Any other
@@ -142,7 +132,7 @@ def has_our_sentinel(dst, src, source_info):
     if dst.is_symlink():
         try:
             return dst.resolve(strict=True) == src.resolve(strict=True)
-        except FileNotFoundError:
+        except (OSError, RuntimeError):
             return False
     sentinel = dst / SENTINEL
     if not sentinel.is_file():
@@ -151,7 +141,15 @@ def has_our_sentinel(dst, src, source_info):
         lines = sentinel.read_text().splitlines()
     except OSError:
         return False
-    if not lines or lines[0] != source_info:
+    if not lines:
+        return False
+    same_source = lines[0] == source_info
+    if git_identity:
+        prefix, suffix = git_identity
+        same_source = same_source or _re.fullmatch(
+            _re.escape(prefix) + r"[0-9a-f]{40}" + _re.escape(suffix), lines[0]
+        )
+    if not same_source:
         return False
     digest_lines = [line for line in lines[1:] if line.startswith("content-sha256:")]
     if digest_lines:
@@ -160,31 +158,28 @@ def has_our_sentinel(dst, src, source_info):
     # the current source exactly; otherwise ownership is ambiguous.
     return tree_digest(dst) == tree_digest(src)
 
-def refuse_if_unowned(dst, name, src, source_info):
-    """Council guardrail #8: never rmtree a user-edited skill dir.
-    If dst exists and we don't recognize it as ours, check if it's a
-    byte-identical copy. If identical, allow replacement. If divergent, refuse."""
-    if (dst.is_symlink() or dst.exists()) and not has_our_sentinel(dst, src, source_info):
-        if dst.is_dir() and not dst.is_symlink():
-            if src and src.is_dir() and tree_digest(dst) == tree_digest(src):
-                return
-        ownership_reason = (
-            f"its symlink target does not match the current source {src}"
-            if dst.is_symlink()
-            else (
-                f"it has no '{SENTINEL}' sentinel"
-                if not (dst / SENTINEL).is_file()
-                else f"its '{SENTINEL}' content does not match the installed copy"
-            )
+class SkillRefused(Exception):
+    pass
+
+def preflight(destinations, name, src, source_info, git_identity=None, *, allow_identical=True):
+    writable = []
+    unowned = []
+    for dst in destinations:
+        if not (dst.is_symlink() or dst.exists()) or has_our_sentinel(dst, src, source_info, git_identity):
+            writable.append(dst)
+        elif (allow_identical and not dst.is_symlink() and dst.is_dir() and src.is_dir()
+              and tree_digest(dst) == tree_digest(src)):
+            # The skill is already available. Keep the copy user-owned.
+            print(f"  keep identical user copy of {name}: {dst}")
+        else:
+            unowned.append(str(dst))
+    if unowned:
+        paths = "\n  ".join(unowned)
+        raise SkillRefused(
+            f"refusing to replace unowned {name} targets:\n  {paths}\n"
+            "  Inspect them and move them aside if safe, then rerun bin/install-skills.sh."
         )
-        sys.stderr.write(
-            f"install-skills: refusing to replace {dst}\n"
-            f"  '{name}' is unowned because {ownership_reason}.\n"
-            f"  It may contain local edits or use an older ownership format.\n"
-            f"  Inspect it and remove it manually if safe,\n"
-            f"  then re-run install-skills.sh.\n"
-        )
-        sys.exit(3)
+    return writable
 
 def write_sentinel(dst, source_info):
     """Record the installed tree because copytree materializes symlinks."""
@@ -194,14 +189,21 @@ def write_sentinel(dst, source_info):
 
 def install_destinations(entry):
     """Preserve the manifest destination and add shared and Cursor roots."""
+    default = f"~/.claude/skills/{entry['name']}"
+    claude = pathlib.Path(entry["install_to"]).expanduser()
+    if entry["install_to"] == default:
+        claude = skills_dir / entry["name"]
     destinations = [
-        pathlib.Path(entry["install_to"]).expanduser(),
+        claude,
         shared_skills_dir / entry["name"],
         cursor_skills_dir / entry["name"],
     ]
     return list(dict.fromkeys(destinations))
 
 def link_or_copy(src, dst, name, source_info):
+    if dst.is_symlink() and dst.resolve() == src.resolve():
+        print(f"  keep {name}: {dst}")
+        return
     if dst.is_symlink() or dst.exists():
         print(f"  refresh {name}: {dst}")
         if not dry:
@@ -237,9 +239,7 @@ def install_subpath(entry):
         sys.stderr.write(f"install-skills: refusing {entry['name']}: {err}\n")
         sys.exit(3)
     source_info = f"subpath:{entry['source']['path']}"
-    destinations = install_destinations(entry)
-    for dst in destinations:
-        refuse_if_unowned(dst, entry["name"], src, source_info)
+    destinations = preflight(install_destinations(entry), entry["name"], src, source_info)
     for dst in destinations:
         link_or_copy(
             src,
@@ -249,70 +249,100 @@ def install_subpath(entry):
         )
     return True
 
+def git(directory, *args, capture=False):
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(directory), *args], check=True, text=True,
+        stdout=subprocess.PIPE if capture else None,
+    ).stdout
+
+def validate_git_skill(checkout, subdir, name):
+    source = checkout / subdir
+    if not source.resolve().is_relative_to(checkout.resolve()):
+        raise SkillRefused(f"{name}: skill path escapes its checkout")
+    if not (source / "SKILL.md").resolve().is_relative_to(checkout.resolve()):
+        raise SkillRefused(f"{name}: SKILL.md escapes its checkout")
+    error = validate_frontmatter(source, name)
+    if error:
+        raise SkillRefused(error)
+
 def install_git(entry):
-    import re as _re
     name = entry["name"]
     repo = entry["source"]["repo"]
     ref = entry["source"]["ref"]
-    # Council guardrail #7: refuse non-SHA refs for git-source entries.
-    # "SHA pinning IS the integrity check" — ref:HEAD or branch names defeat it.
-    if not _re.fullmatch(r"[0-9a-f]{40}", ref) and not os.environ.get("INSTALL_SKILLS_ALLOW_MOVING_REF"):
-        sys.stderr.write(
-            f"install-skills: refusing {name}: source.ref='{ref}' is not a 40-hex SHA.\n"
-            f"  type:git entries must SHA-pin so content swaps aren't invisible.\n"
-            f"  Override with INSTALL_SKILLS_ALLOW_MOVING_REF=1 if you really mean it.\n"
-        )
-        sys.exit(3)
-    cache = source_cache_dir / name
-    # Council guardrail #10: atomic clone-or-swap on git operations.
-    # Mid-fetch network failure must not leave the cache dir in a half-state.
-    import tempfile as _tempfile
-    if not cache.exists():
-        # First-time clone: clone into staging, then rename. If clone fails,
-        # there's no half-populated cache dir to confuse the next run.
-        print(f"  clone {name}: {repo} → {cache}")
-        if not dry:
-            staging = pathlib.Path(_tempfile.mkdtemp(prefix=f".{name}-staging-", dir=source_cache_dir))
-            shutil.rmtree(staging)  # mkdtemp made it; git clone wants it absent
-            try:
-                run(["git", "clone", "--quiet", f"https://github.com/{repo}.git", str(staging)])
-                run(["git", "-C", str(staging), "checkout", "--quiet", ref])
-                staging.rename(cache)
-            except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
-        else:
-            run(["git", "clone", "--quiet", f"https://github.com/{repo}.git", str(cache)])
-            run(["git", "-C", str(cache), "checkout", "--quiet", ref])
-    else:
-        # Upgrade path: fetch + checkout in place; on failure, the prior
-        # checkout remains usable (git is internally atomic for these ops).
-        print(f"  upgrade {name}: {cache} → {ref[:12]}")
-        run(["git", "-C", str(cache), "fetch", "--quiet", "origin"])
-        run(["git", "-C", str(cache), "checkout", "--quiet", ref])
-    # An optional source.path installs one skill directory from a repo that
-    # ships many. The checkout itself stays whole so one SHA pins them all.
+    pinned = bool(_re.fullmatch(r"[0-9a-f]{40}", ref))
+    if not pinned and not os.environ.get("INSTALL_SKILLS_ALLOW_MOVING_REF"):
+        raise SkillRefused(f"{name}: source.ref='{ref}' must be a 40-hex SHA")
     subdir = entry["source"].get("path", "")
-    skill_dir = cache / subdir if subdir else cache
-    if subdir and (pathlib.PurePosixPath(subdir).is_absolute() or ".." in pathlib.PurePosixPath(subdir).parts):
-        sys.stderr.write(f"install-skills: refusing {name}: source.path='{subdir}' must stay inside the repo\n")
-        sys.exit(3)
-    if not dry and not (skill_dir / "SKILL.md").is_file():
-        sys.stderr.write(f"install-skills: refusing {name}: {skill_dir} has no SKILL.md at {ref[:12]}\n")
-        sys.exit(3)
-    source_info = f"git:{repo}@{ref}" + (f":{subdir}" if subdir else "")
-    destinations = install_destinations(entry)
-    for dst in destinations:
-        refuse_if_unowned(dst, name, skill_dir, source_info)
+    relative = pathlib.PurePosixPath(subdir)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise SkillRefused(f"{name}: source.path='{subdir}' must stay inside the repo")
+
+    cache = source_cache_dir / name
+    skill_dir = cache / subdir
+    prefix, suffix = f"git:{repo}@", f":{subdir}" if subdir else ""
+    source_info = f"{prefix}{ref}{suffix}"
+    url = f"https://github.com/{repo}.git"
+    current = False
+    if cache.is_symlink():
+        raise SkillRefused(f"{name}: preserving symlink at cache path {cache}")
+    if cache.exists():
+        if not (cache / ".git").is_dir():
+            raise SkillRefused(f"{name}: preserving unrecognized cache at {cache}")
+        origin = git(cache, "config", "--get", "remote.origin.url", capture=True).strip()
+        if origin != url or git(cache, "status", "--porcelain", capture=True):
+            raise SkillRefused(f"{name}: preserving modified or foreign cache at {cache}")
+        current = pinned and git(cache, "rev-parse", "HEAD", capture=True).strip() == ref
+        if current:
+            validate_git_skill(cache, subdir, name)
+            print(f"  reuse {name}: {cache} at {ref[:12]}")
+
+    destinations = preflight(
+        install_destinations(entry), name, skill_dir, source_info,
+        (prefix, suffix), allow_identical=current,
+    )
+    if not current:
+        print(f"  {'upgrade' if cache.exists() else 'clone'} {name}: {repo} at {ref[:12]} → {cache}")
+        if not dry:
+            with tempfile.TemporaryDirectory(prefix=f".{name}-staging-", dir=source_cache_dir) as temp:
+                staging = pathlib.Path(temp) / "checkout"
+                git(temp, "clone", "--quiet", url, str(staging))
+                git(staging, "checkout", "--quiet", "--detach", ref)
+                validate_git_skill(staging, subdir, name)
+                previous = None
+                if cache.exists():
+                    backup = pathlib.Path(tempfile.mkdtemp(prefix=f".{name}-previous-", dir=source_cache_dir))
+                    previous = backup / name
+                    cache.rename(previous)
+                try:
+                    staging.rename(cache)
+                except BaseException:
+                    if previous is not None:
+                        try:
+                            previous.rename(cache)
+                        except OSError:
+                            print(f"install-skills: prior cache preserved at {previous}", file=sys.stderr)
+                        else:
+                            backup.rmdir()
+                    raise
+                if previous is not None:
+                    shutil.rmtree(backup)
+
     for dst in destinations:
         link_or_copy(skill_dir, dst, name, source_info)
     return True
+
+if not dry:
+    # Hold the same cache-root lock from skill ownership reads through all
+    # mutations. The descriptor closes with the installer, including on error.
+    source_cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_lock = os.open(source_cache_dir, os.O_RDONLY)
+    fcntl.flock(cache_lock, fcntl.LOCK_EX)
 
 # Migrate the retired bundled entry without touching local copies or links
 # owned by another checkout. The old manifest wrote an absolute source link.
 retired_source = repo_root.resolve() / "skills" / "agentic-dev"
 if not single and not retired_source.exists():
-    roots = [pathlib.Path("~/.claude/skills").expanduser(), shared_skills_dir, cursor_skills_dir]
+    roots = [skills_dir, shared_skills_dir, cursor_skills_dir]
     for root in dict.fromkeys(roots):
         stale = root / retired_source.name
         if stale.is_symlink() and os.readlink(stale) == str(retired_source):
@@ -324,17 +354,33 @@ if not single and not retired_source.exists():
 
 installed = 0
 skipped = len(skipped_optional) if not single else 0
+refused = []
+failed = []
 for entry in entries:
     src_type = entry["source"]["type"]
-    if src_type == "subpath":
-        if install_subpath(entry): installed += 1
-        else: skipped += 1
-    elif src_type == "git":
-        if install_git(entry): installed += 1
-        else: skipped += 1
+    try:
+        if src_type == "subpath":
+            applied = install_subpath(entry)
+        elif src_type == "git":
+            applied = install_git(entry)
+        else:
+            print(f"  SKIP {entry['name']}: unknown source.type={src_type}")
+            applied = False
+    except SkillRefused as exc:
+        print(f"install-skills: {exc}", file=sys.stderr)
+        refused.append(entry["name"])
+    except subprocess.CalledProcessError as exc:
+        print(f"install-skills: {entry['name']} Git command failed (exit {exc.returncode})", file=sys.stderr)
+        failed.append(entry["name"])
     else:
-        print(f"  SKIP {entry['name']}: unknown source.type={src_type}")
-        skipped += 1
+        installed += int(applied)
+        skipped += int(not applied)
 
-print(f"install-skills: {installed} installed, {skipped} skipped ({'dry-run' if dry else 'applied'})")
+action = "planned" if dry else "installed"
+print(f"install-skills: {installed} {action}, {skipped} skipped ({'dry-run' if dry else 'applied'})")
+if refused:
+    print(f"install-skills: refused: {', '.join(refused)}", file=sys.stderr)
+if failed:
+    print(f"install-skills: Git setup failed: {', '.join(failed)}", file=sys.stderr)
+sys.exit(3 if refused else 1 if failed else 0)
 PY

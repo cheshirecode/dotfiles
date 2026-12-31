@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# A skill root entry that is already a symlink holds no data, so install.sh
-# must replace it in place, not back it up. Each backup left <name>.bak
-# beside it, which every skill host then loaded as a second copy of the skill
-# (council and council.bak, 21 times over in three roots).
+# Preserve the spelling of same-source links and leave foreign entries intact.
+# Neither case should leave a backup copy in the discovery roots.
 
 set -uo pipefail
 
@@ -34,8 +32,12 @@ for r in "${roots[@]}"; do
     if [ -e "$DEST/$r/$s.bak" ] || [ -L "$DEST/$r/$s.bak" ]; then
       note "$r/$s.bak was created for a symlink"
     fi
-    if [ "$(readlink "$DEST/$r/$s")" != "$REPO/skills/$s" ]; then
-      note "$r/$s does not point at $REPO/skills/$s (got: $(readlink "$DEST/$r/$s"))"
+    case "$s" in
+      council) expected="$TMP/alias/skills/council" ;;
+      pr-review) expected="$TMP/gone/skills/pr-review" ;;
+    esac
+    if [ "$(readlink "$DEST/$r/$s")" != "$expected" ]; then
+      note "$r/$s was repointed"
     fi
   done
 done
@@ -50,4 +52,4 @@ if [ "$fails" -ne 0 ]; then
   printf '%s\n' "$out" | tail -15
   exit 1
 fi
-echo "ok: skill symlinks replaced in place, no .bak duplicates"
+echo "ok: existing skill symlinks preserved without .bak duplicates"

@@ -1,30 +1,16 @@
 #!/usr/bin/env bash
-# One-shot installer entry point. Detects OS, then orchestrates:
-#   1. install-runtime-deps.sh  — python/gh/git/rg/jq/direnv
-#   2. install-skills.sh        — symlink/copy agent skills from manifest
-#   3. install-worklog.sh       — clone _worklog repo + wire hooks
-#   4. install-opencode.sh        — link OpenCode & Claude agents and global instructions
-#   5. install-herdr.sh           — link fleet-* templates, herdr-agent, herdr-fleet
-#   6. install-gws.sh             — install Google Workspace CLI + wire its skills
-#   7. doctor.sh                  — verify
-#
-# Refuses Windows-native. WSL2 is the supported Windows path.
-#
-# Usage:
-#   bin/install.sh                # full install
-#   bin/install.sh --skip-deps    # skip package-manager step (CI environments
-#                                 # that already have deps baked into the image)
-#   bin/install.sh --no-worklog   # don't clone _worklog (skills-only install)
-#   bin/install.sh --no-gws       # skip gws install (lighter bootstrap)
+# Host setup entry point. See --help for core and legacy routes.
 
 set -euo pipefail
 
+CORE=0
 SKIP_DEPS=0
 NO_WORKLOG=0
 NO_GWS=0
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --core)       CORE=1 ;;
     --skip-deps)  SKIP_DEPS=1 ;;
     --no-worklog) NO_WORKLOG=1 ;;
     --no-gws)     NO_GWS=1 ;;
@@ -32,24 +18,17 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       # HELP-START
       cat <<'EOF'
-install.sh — one-shot installer entry point. Detects OS and orchestrates:
-  1. install-runtime-deps.sh
-  2. install-skills.sh
-  3. install-worklog.sh
-  4. install-opencode.sh
-  5. install-herdr.sh
-  6. install-gws.sh
-  7. doctor.sh
+Usage: bin/install.sh [--core] [--dry-run] [--skip-deps] [--no-worklog] [--no-gws]
 
-Refuses Windows-native. WSL2 is the supported Windows path.
+  --core        Prepare runtime dependencies and install default manifest skills.
+  --dry-run     Preview the selected route.
+  --skip-deps   Use existing runtime dependencies (requires Python with PyYAML).
+  --no-worklog  Skip Worklog install and vault setup on the legacy route.
+  --no-gws      Skip Google Workspace CLI setup on the legacy route.
 
-Usage:
-  bin/install.sh                # full install
-  bin/install.sh --skip-deps    # skip package-manager step (CI images that
-                                # bake deps in)
-  bin/install.sh --no-worklog   # don't clone _worklog (skills-only install)
-  bin/install.sh --no-gws       # skip gws install (lighter bootstrap)
-  bin/install.sh --dry-run      # print intended actions; do nothing
+Without --core, install runtime dependencies, skills, Worklog (Go 1.24+),
+agent instructions, Fleet and Google Workspace CLI, then run doctor.
+--no-worklog and --no-gws are accepted with --core for compatibility.
 EOF
       # HELP-END
       exit 0
@@ -59,13 +38,8 @@ EOF
   shift
 done
 
-# Council guardrail: ERR trap → tell the user where we stopped so they
-# can run bin/doctor.sh and re-run install.sh idempotently. Don't leave
-# them guessing about a half-applied install.
 on_err() {
-  echo >&2
-  echo "install: FAILED partway through. The install is idempotent — fix the" >&2
-  echo "  underlying issue and re-run bin/install.sh. To diagnose: bin/doctor.sh" >&2
+  echo "install: a setup step failed. Resolve the reported issue and rerun your command. To diagnose, run bin/doctor.sh." >&2
 }
 trap on_err ERR
 
@@ -99,43 +73,75 @@ run_step() {
   ( cd "$REPO_ROOT" && "$@" )
 }
 
+stages=7
+if (( CORE )); then
+  stages=2
+  if (( NO_WORKLOG || NO_GWS )); then
+    echo 'install: --no-worklog and --no-gws are implicit in --core.'
+  fi
+fi
+
 echo "=== install: detected $OS ==="
 [[ $DRY_RUN -eq 1 ]] && echo "    (dry-run mode — printing actions, not executing)"
 
 if [[ $SKIP_DEPS -eq 0 ]]; then
   echo
-  echo "=== 1/6 runtime deps ==="
+  echo "=== 1/$stages runtime deps ==="
   if [[ $DRY_RUN -eq 1 ]]; then
     echo "  [dry-run] would run: bin/install-runtime-deps.sh"
   else
     run_step bin/install-runtime-deps.sh
   fi
 else
-  echo "=== 1/6 runtime deps SKIPPED (--skip-deps) ==="
+  echo "=== 1/$stages runtime deps SKIPPED (--skip-deps) ==="
 fi
 
 echo
-echo "=== 2/6 agent skills ==="
-if [[ $DRY_RUN -eq 1 ]]; then
-  run_step bin/install-skills.sh --dry-run
-else
-  run_step bin/install-skills.sh
+echo "=== 2/$stages agent skills ==="
+skill_args=()
+if (( DRY_RUN )); then
+  skill_args=(--dry-run)
+fi
+skills_rc=0
+run_step bin/install-skills.sh "${skill_args[@]+"${skill_args[@]}"}" || skills_rc=$?
+if (( skills_rc )); then
+  echo "install: skill step exited $skills_rc. Review its summary and rerun after resolving the reported issues." >&2
+  exit "$skills_rc"
+fi
+
+if (( CORE )); then
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) cat <<'EOF'
+Add this line to the shell configuration used by your terminal or agent, then open a new shell.
+  export PATH="$HOME/.local/bin:$PATH"
+EOF
+       ;;
+  esac
+  echo 'First-use setup for optional tools and skill commands is in SETUP-CLAUDE.md.'
+  echo 'To set up Git hooks for this clone, run bin/install-hooks.sh --write.'
+  if (( DRY_RUN )); then
+    echo 'install: core preview complete'
+  else
+    echo 'install: core setup complete'
+  fi
+  exit 0
 fi
 
 if [[ $NO_WORKLOG -eq 0 ]]; then
   echo
-  echo "=== 3/6 worklog ==="
+  echo "=== 3/7 worklog ==="
   if [[ $DRY_RUN -eq 1 ]]; then
     echo "  [dry-run] would run: bin/install-worklog.sh"
   else
     run_step bin/install-worklog.sh
   fi
 else
-  echo "=== 3/6 worklog SKIPPED (--no-worklog) ==="
+  echo "=== 3/7 worklog SKIPPED (--no-worklog) ==="
 fi
 
 echo
-echo "=== 4/6 agents & global instructions ==="
+echo "=== 4/7 agents & global instructions ==="
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "  [dry-run] would run: bin/install-opencode.sh"
 else

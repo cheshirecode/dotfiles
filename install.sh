@@ -297,16 +297,19 @@ if [ -d "$REPO_DIR/skills" ]; then
   for skills_root in "$DEST/.agents/skills" "$DEST/.claude/skills" "$DEST/.cursor/skills"; do
     mkdir -p "$skills_root"
     for skill in "$REPO_DIR"/skills/*/; do
+      [ -f "$skill/SKILL.md" ] || continue
       sname="$(basename "$skill")"
       starget="$skills_root/$sname"
-      if [ -L "$starget" ] && [ "$(readlink "$starget")" = "${skill%/}" ]; then
+      if [ -L "$starget" ] || [ -e "$starget" ]; then
+        if [ -L "$starget" ] && [ -d "$starget" ] &&
+          [ "$(cd "$starget" && pwd -P)" = "$(cd "$skill" && pwd -P)" ]; then
+          continue
+        fi
+        echo "warning: preserving $starget. Move it aside and rerun install.sh to use the bundled $sname skill." >&2
         continue
       fi
-      # A link holds no data; ln -sfn replaces it in place. Backing it up left
-      # <name>.bak beside it, which every skill host loads as a second skill.
-      [ -L "$starget" ] || backup "$starget"
       echo "Symlinking skill $sname into $starget..."
-      ln -sfn "${skill%/}" "$starget" || echo "warning: could not link $starget; skipping." >&2
+      ln -s "${skill%/}" "$starget" || echo "warning: could not link $starget; skipping." >&2
     done
     # Prune links to skills this repo no longer ships. Only dangling links
     # that point into this repo's skills/ directory go; other entries stay.

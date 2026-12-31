@@ -35,8 +35,7 @@ case "${1:-} ${2:-}" in
         echo '{"emailAddress":"user@example.com","messagesTotal":10,"threadsTotal":5}'
         exit 0 ;;
       sleep)
-        sleep 3
-        exit 0 ;;
+        exec python3 "$MOCKDIR/hanging-probe.py" "$MOCKDIR" "$1" ;;
       badjson)
         echo '{"unexpected":true}'
         exit 0 ;;
@@ -52,8 +51,7 @@ case "${1:-} ${2:-}" in
         echo '{"files":[{"id":"1","name":"sample","mimeType":"text/plain"}]}'
         exit 0 ;;
       sleep)
-        sleep 3
-        exit 0 ;;
+        exec python3 "$MOCKDIR/hanging-probe.py" "$MOCKDIR" "$1" ;;
       forbidden)
         echo "Using keyring backend: keyring"
         echo '{"error":{"code":403,"message":"The user has not granted the app access to the file.","reason":"appNotAuthorizedToFile"}}'
@@ -68,6 +66,23 @@ case "${1:-} ${2:-}" in
 esac
 STUB
 chmod +x "$BIN/gws"
+
+cat > "$BIN/hanging-probe.py" <<'PY'
+import os, signal, sys, time
+from pathlib import Path
+
+directory, api = sys.argv[1:]
+if os.fork() == 0:
+    def terminated(_signum, _frame):
+        Path(directory, api + "-child-terminated").touch()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, terminated)
+    Path(directory, api + "-child-started").touch()
+    time.sleep(4)
+    sys.exit(0)
+os.wait()
+PY
 
 make_creds() {
   local dir="$1"
@@ -110,7 +125,17 @@ check "both probes failing exits 1 (broken)" "$([ "$LAST_RC" = 1 ] && echo 0 || 
 start_s="$(date +%s)"
 run_doc sleep sleep "$CFG" 1
 elapsed_s=$(( $(date +%s) - start_s ))
-check "hanging probes hit timeout and exit 1" "$([ "$LAST_RC" = 1 ] && [ "$elapsed_s" -le 4 ] && echo 0 || echo 1)"
+check "hanging probes hit timeout and exit 1" \
+  "$([ "$LAST_RC" = 1 ] && [ "$elapsed_s" -le 4 ] && grep -Fq 'gmail failed (timed out after 1s); drive failed (timed out after 1s)' <<< "$LAST_OUT" && echo 0 || echo 1)"
+
+check "both timed-out probes terminate their child processes" \
+  "$([ -e "$BIN/gmail-child-started" ] && [ -e "$BIN/drive-child-started" ] && \
+    [ -e "$BIN/gmail-child-terminated" ] && [ -e "$BIN/drive-child-terminated" ] && echo 0 || echo 1)"
+
+run_doc ok ok "$CFG" 2s
+check "timeout accepts a seconds suffix" "$([ "$LAST_RC" = 0 ] && echo 0 || echo 1)"
+run_doc ok ok "$CFG" 0
+check "zero disables the timeout" "$([ "$LAST_RC" = 0 ] && echo 0 || echo 1)"
 
 # 6. missing-creds: empty GWS_CONFIG_DIR -> exit 1 without invoking APIs
 EMPTY_CFG="$TMP/empty-cfg"
@@ -122,7 +147,7 @@ check "missing credentials does not trigger auth status trap" "$([ ! -e "$BIN/au
 # 7. absent: gws not on PATH -> exit 3
 NO_GWS_BIN="$TMP/nogws"
 mkdir -p "$NO_GWS_BIN"
-for cmd in bash timeout python3 dirname; do
+for cmd in bash python3 dirname; do
   if p="$(command -v "$cmd" 2>/dev/null)"; then
     ln -sf "$p" "$NO_GWS_BIN/$cmd"
   fi
@@ -149,7 +174,7 @@ check "drive 403 output names the drive-scope re-auth" \
 #     --scopes re-auth left the cached access token without the new scopes.
 #     The advisory must fire AND the exit code must stay 0 on ok probes.
 make_creds "$CFG"
-touch -d '1 hour ago' "$CFG/token_cache.json"
+touch -t 202601011200 "$CFG/token_cache.json" && touch -t 202601011300 "$CFG/credentials.enc" || exit 1
 run_doc ok ok "$CFG"
 check "stale token_cache.json warns but exits 0 on ok probes" \
   "$([ "$LAST_RC" = 0 ] && grep -q 'rm -f' <<< "$LAST_OUT" && grep -q 'token_cache.json' <<< "$LAST_OUT" && echo 0 || echo 1)"
@@ -157,12 +182,12 @@ check "stale token_cache.json warns but exits 0 on ok probes" \
 # 11. ...and must stay silent when token_cache.json is newer or equal: a
 #     fresh cache is not a fault, and the advisory must not nag.
 make_creds "$CFG"
-touch -d '1 hour ago' "$CFG/credentials.enc"
+touch -t 202601011200 "$CFG/credentials.enc" && touch -t 202601011300 "$CFG/token_cache.json" || exit 1
 run_doc ok ok "$CFG"
 check "fresh token_cache.json stays silent and exits 0" \
   "$([ "$LAST_RC" = 0 ] && ! grep -q 'rm -f' <<< "$LAST_OUT" && echo 0 || echo 1)"
 make_creds "$CFG"
-touch -d '2026-01-01 12:00:00' "$CFG/credentials.enc" "$CFG/token_cache.json"
+touch -t 202601011200 "$CFG/credentials.enc" "$CFG/token_cache.json" || exit 1
 run_doc ok ok "$CFG"
 check "equal token_cache.json mtime stays silent and exits 0" \
   "$([ "$LAST_RC" = 0 ] && ! grep -q 'rm -f' <<< "$LAST_OUT" && echo 0 || echo 1)"

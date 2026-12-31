@@ -25,7 +25,7 @@ run_case() {
   rm -rf "$base"
   mkdir -p "$base/bin/git-hooks" "$base/repo/people/tester/active" "$base/nohooks"
   cp "$HOOK" "$base/bin/git-hooks/pre-commit"
-  cp "$LIB" "$base/bin/_lib.sh"
+  cp "$LIB" "$ROOT/bin/python-runtime.sh" "$base/bin/"
   chmod +x "$base/bin/git-hooks/pre-commit"
   printf '%s\n' "$lint_body" > "$base/bin/lint.sh"
   chmod +x "$base/bin/lint.sh"
@@ -53,9 +53,12 @@ MD
 }
 
 echo "=== 0. control: hook reaches lint.sh ==="
-out="$(run_case probe '#!/usr/bin/env bash
+if ! out="$(run_case probe '#!/usr/bin/env bash
 touch "$(dirname "$0")/../PROBE-REACHED"
-echo "{\"total_files\": 1, \"total_errors\": 0, \"total_warnings\": 0, \"issues\": []}"')"
+echo "{\"total_files\": 1, \"total_errors\": 0, \"total_warnings\": 0, \"issues\": []}"')"; then
+  fail "hook returned an error in the control: $out"
+  exit "$FAIL"
+fi
 if [[ -e "$TMP/probe/PROBE-REACHED" ]]; then
   pass "hook invokes sibling lint.sh"
 else

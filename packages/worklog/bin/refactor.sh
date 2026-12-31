@@ -34,6 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/_lib.sh"
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
+dotfiles_require_python "worklog refactor" || exit 1
 
 if [[ "$APPLY" -eq 1 ]]; then
   verify_provenance || exit 1

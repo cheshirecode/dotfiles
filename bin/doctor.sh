@@ -35,6 +35,8 @@ absent()  { say "ABSENT"  "$1"; ABSENT=$((ABSENT+1)); }
 unknown() { say "UNKNOWN" "$1"; UNKNOWN=$((UNKNOWN+1)); }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=packages/worklog/bin/python-runtime.sh
+. "$REPO_ROOT/packages/worklog/bin/python-runtime.sh"
 MANIFEST="$REPO_ROOT/manifest/skills.yaml"
 CLAUDE_SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 AGENT_SKILLS_DIR="${AGENT_SKILLS_DIR:-$HOME/.agents/skills}"
@@ -48,7 +50,7 @@ echo "doctor: runtime deps"
 # that dispatches to the bundled ripgrep — so with the binary wiped this
 # printed "OK rg rg" (the doubled word is the tell) while no script could run
 # it. A path starting with / is the thing scripts actually need.
-for tool in python3 gh git rg jq direnv; do
+for tool in gh git rg jq direnv; do
   resolved="$(command -v "$tool" 2>/dev/null)"
   case "$resolved" in
     /*) ok "$tool $resolved" ;;
@@ -113,25 +115,37 @@ else
 fi
 
 echo "doctor: python"
-if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
-  ok "python3 $(python3 -V 2>&1 | awk '{print $2}') ≥ 3.10"
+DOTFILES_PYTHON="$(dotfiles_select_python)" || DOTFILES_PYTHON=""
+python_ready=0
+if dotfiles_python_version_ok "$DOTFILES_PYTHON"; then
+  ok "$("$DOTFILES_PYTHON" -V) at $DOTFILES_PYTHON"
+  if dotfiles_python_ok "$DOTFILES_PYTHON"; then
+    ok "PyYAML importable at $DOTFILES_PYTHON"
+    python_ready=1
+  else
+    fail "PyYAML unavailable at $DOTFILES_PYTHON (run bin/install-runtime-deps.sh)"
+  fi
 else
-  fail "python3 older than 3.10"
+  fail "${DOTFILES_PYTHON:-python3 on PATH} needs Python 3.10+ (run bin/install-runtime-deps.sh)"
 fi
-python3 -c 'import yaml' 2>/dev/null && ok "PyYAML importable" || fail "PyYAML not installed (pip3 install --user pyyaml)"
 
 echo "doctor: skills"
-if [[ -f "$MANIFEST" ]]; then
+if [[ ! -f "$MANIFEST" ]]; then
+  fail "manifest/skills.yaml missing"
+elif [[ "$python_ready" == 0 ]]; then
+  unknown "skill manifest requires a working Python with PyYAML"
+else
   # Validation moved to install-skills.sh (council item #3 — install-time is
   # the right layer). Doctor just confirms presence here.
   # Skill-list error capture: a broken manifest used to silently produce an
   # empty list which passed the loop with "0 failures". Now: stderr captured,
   # empty-result-with-stderr = FAIL.
   skill_list_err=$(mktemp)
-  skill_list=$(python3 -c "
+  skill_list=$("$DOTFILES_PYTHON" -c "
+import sys
 import yaml
-print('\n'.join(f\"{s['name']}\\t{str(bool(s.get('optional'))).lower()}\" for s in yaml.safe_load(open('$MANIFEST'))['skills']))
-" 2>"$skill_list_err")
+print('\n'.join(f\"{s['name']}\\t{str(bool(s.get('optional'))).lower()}\" for s in yaml.safe_load(open(sys.argv[1]))['skills']))
+" "$MANIFEST" 2>"$skill_list_err")
   if [[ -z "$skill_list" ]] && [[ -s "$skill_list_err" ]]; then
     fail "manifest parse error: $(cat "$skill_list_err")"
   fi
@@ -149,8 +163,6 @@ print('\n'.join(f\"{s['name']}\\t{str(bool(s.get('optional'))).lower()}\" for s 
       fi
     done
   done <<< "$skill_list"
-else
-  fail "manifest/skills.yaml missing"
 fi
 
 echo "doctor: worklog"
@@ -272,7 +284,7 @@ else
   # while the cache still looks perfectly healthy. Measured 2026-09-29: a token
   # that had refreshed silently for ~11.6h reported "present and refreshable"
   # here while every aws call returned 255.
-  aws_state="$(printf '%s\n' "$aws_tok" | python3 -c '
+  aws_state="$(printf '%s\n' "$aws_tok" | "$DOTFILES_PYTHON" -c '
 import json,sys,datetime
 now=datetime.datetime.now(datetime.timezone.utc)
 best=None
@@ -397,7 +409,7 @@ echo "doctor: impeccable on demand"
 # demand means the plugin stays disabled and the skill is a plain user link.
 # Overridable for the state fixtures.
 ch="${DOCTOR_CLAUDE_HOME:-$HOME/.claude}"
-imp_on="$(python3 -c '
+imp_on="$("$DOTFILES_PYTHON" -c '
 import json,sys
 try: print(json.load(open(sys.argv[1])).get("enabledPlugins",{}).get("impeccable@impeccable") is True)
 except Exception: print("unknown")' "$ch/settings.json" 2>/dev/null)"
