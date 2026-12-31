@@ -2,6 +2,7 @@ package station
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -55,6 +56,9 @@ type IdleCoordinatorObservation struct {
 	Name         string
 	Lineage      string
 	Lane         string
+	Scope        string
+	Space        string
+	Cwd          string
 	State        string
 	Status       string
 	LiveChildren int
@@ -152,6 +156,59 @@ func isCoordinatorLane(lane string) bool {
 	}
 }
 
+func normalizeScopeToken(s string) string {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(s), "/"))
+}
+
+func isDotfilesScopeToken(s string) bool {
+	s = normalizeScopeToken(s)
+	if s == "" {
+		return false
+	}
+	return s == "dotfiles" || strings.HasPrefix(s, "dotfiles/") ||
+		s == "fleet" || strings.HasPrefix(s, "fleet/")
+}
+
+func isDotfilesSpace(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "dotfiles", "sp_dotfiles", "fleet", "sp_fleet":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDotfilesCwd(cwd string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(cwd))
+	for _, seg := range strings.Split(strings.ToLower(slash), "/") {
+		if seg == "dotfiles" || seg == "herdr-fleet" {
+			return true
+		}
+	}
+	return false
+}
+
+// isDotfilesScopedCoordinator reports whether a coordinator observation is
+// scoped to global fleet/dotfiles pending work (board, merge-queue, startqueue).
+// Explicit Scope takes precedence, then Space, then Cwd. Observations with all
+// three empty remain eligible so legacy/unscoped fixtures preserve behavior.
+func isDotfilesScopedCoordinator(o IdleCoordinatorObservation) bool {
+	if scope := strings.TrimSpace(o.Scope); scope != "" {
+		return isDotfilesScopeToken(scope)
+	}
+	if space := strings.TrimSpace(o.Space); space != "" {
+		return isDotfilesSpace(space)
+	}
+	if cwd := strings.TrimSpace(o.Cwd); cwd != "" {
+		return isDotfilesCwd(cwd)
+	}
+	return true
+}
+
 // Observe advances the tracker for one tick and returns at most one nudge per
 // eligible live coordinator. A nudge is emitted only when ALL hold:
 //   - Enabled is true (opt-in; default disabled),
@@ -195,7 +252,7 @@ func (n *IdleCoordinatorNudger) Observe(obs []IdleCoordinatorObservation, now ti
 		if termState != "" && termState != "live" {
 			continue
 		}
-		if isCoordinatorLane(o.Lane) {
+		if isCoordinatorLane(o.Lane) && isDotfilesScopedCoordinator(o) {
 			hasCandidate = true
 			break
 		}
@@ -223,7 +280,7 @@ func (n *IdleCoordinatorNudger) Observe(obs []IdleCoordinatorObservation, now ti
 		if termState != "" && termState != "live" {
 			continue
 		}
-		if !isCoordinatorLane(o.Lane) {
+		if !isCoordinatorLane(o.Lane) || !isDotfilesScopedCoordinator(o) {
 			continue
 		}
 		seen[addr] = true
