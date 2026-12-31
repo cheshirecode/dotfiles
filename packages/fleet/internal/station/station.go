@@ -97,6 +97,11 @@ const (
 	// after Gemini exhausts and hand back soon after it refills.
 	DefaultQuotaInterval = 60 * time.Second
 
+	// DefaultQuotaCooldown is the minimum per-lineage interval between
+	// quota-triggered cutovers (failover or handback) to suppress flapping
+	// across repeated full threshold crossings (ADR-0028 F4).
+	DefaultQuotaCooldown = 10 * time.Minute
+
 	// idleCloseAdvisoryKind is the mail kind used for idle-close advisories.
 	idleCloseAdvisoryKind = "system"
 
@@ -841,6 +846,11 @@ type ServerOptions struct {
 	// is also non-nil — an explicit opt-in (T8/D5: nil=off); `fleet station
 	// serve` wires it only under HERDR_QUOTA_LOOP=1.
 	QuotaInterval time.Duration
+	// QuotaCooldown is the minimum per-lineage interval between
+	// quota-triggered cutovers (failover or handback) to suppress flapping
+	// across repeated full threshold crossings (ADR-0028 F4). Zero selects
+	// DefaultQuotaCooldown (10m); negative disables cooldown gating.
+	QuotaCooldown time.Duration
 	// QuotaFunc probes account-level Gemini quota (internal/quota). When set
 	// and QuotaInterval > 0, Serve spawns a third background loop that may
 	// fail the agy coordinator over to the opencode stand-in (Gemini <= 10%
@@ -925,15 +935,17 @@ type Server struct {
 	// instead of silently misclassifying a terminal as independent.
 	lastLifecycles map[string]string
 	// quotaLoop state: the Gemini quota failover/handback loop.
-	quotaInterval       time.Duration
-	quotaFunc           func(ctx context.Context) quota.QuotaSnapshot
-	budgetSnapsFunc     func(ctx context.Context) map[string]quota.ProviderBudgetSnapshot
-	quotaCycleFunc      func(ctx context.Context, addr, harness, model string) error
-	handbackPreflight   func(ctx context.Context) error
-	quotaMu             sync.Mutex
-	quotaFailedOver     bool                          // aggregate latch: true if any live orchestrator peer is failed over
-	quotaPeerFailedOver map[string]bool               // per-lineage failover latch for multi-orchestrator CheckQuota
-	quotaPeerEntries    map[string]QuotaFailoverEntry // per-lineage persisted failover metadata (ADR-0028)
+	quotaInterval        time.Duration
+	quotaCooldown        time.Duration
+	quotaFunc            func(ctx context.Context) quota.QuotaSnapshot
+	budgetSnapsFunc      func(ctx context.Context) map[string]quota.ProviderBudgetSnapshot
+	quotaCycleFunc       func(ctx context.Context, addr, harness, model string) error
+	handbackPreflight    func(ctx context.Context) error
+	quotaMu              sync.Mutex
+	quotaFailedOver      bool                          // aggregate latch: true if any live orchestrator peer is failed over
+	quotaPeerFailedOver  map[string]bool               // per-lineage failover latch for multi-orchestrator CheckQuota
+	quotaPeerEntries     map[string]QuotaFailoverEntry // per-lineage persisted failover metadata (ADR-0028)
+	quotaPeerLastCutover map[string]time.Time          // per-lineage last cutover timestamp for cooldown gating (ADR-0028 F4)
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
@@ -1040,6 +1052,10 @@ func NewServer(cfg ServerConfig) *Server {
 	if quotaInterval <= 0 {
 		quotaInterval = DefaultQuotaInterval
 	}
+	quotaCooldown := cfg.Options.QuotaCooldown
+	if quotaCooldown == 0 {
+		quotaCooldown = DefaultQuotaCooldown
+	}
 	quotaFunc := cfg.Options.QuotaFunc
 	quotaCycleFunc := cfg.Options.QuotaCycleFunc
 	if quotaCycleFunc == nil {
@@ -1101,6 +1117,7 @@ func NewServer(cfg ServerConfig) *Server {
 		idleCoordinatorNudger: newIdleCoordinatorNudgerFromConfig(initialCfg, getenv, stateDir),
 		lastLifecycles:        map[string]string{},
 		quotaInterval:         quotaInterval,
+		quotaCooldown:         quotaCooldown,
 		quotaFunc:             quotaFunc,
 		budgetSnapsFunc:       cfg.Options.BudgetSnapsFunc,
 		quotaCycleFunc:        quotaCycleFunc,
@@ -1396,19 +1413,24 @@ func resolveQuotaHandbackTarget(order []string, currentHarness string) (harness,
 // failover/handback edges:
 //
 //   - Failover edge: state ok AND GeminiMinFraction <= 0.10 AND not already
-//     failed over -> cycle the orchestrator to the first alternative harness
-//     in HARNESS_ORDER (opencode gets QuotaFailoverModel; others get "").
-//     Set the latch.
+//     failed over AND peer is on the primary handback harness (or unlabeled)
+//     AND outside the per-lineage cooldown -> cycle the orchestrator to the
+//     first alternative harness in HARNESS_ORDER (opencode gets
+//     QuotaFailoverModel; others get ""). Set the latch and record cooldown.
 //   - Handback edge: state ok AND GeminiMinFraction > 0.15 (5pt hysteresis)
-//     AND already failed over (by in-memory latch OR live fleet.harness label
-//     differing from the handback target) -> run bin/handback-preflight.sh;
-//     if it exits 0, cycle the orchestrator back to the handback target
-//     (model "" so the router re-resolves the lane default). Clear the latch.
+//     AND an explicit failover latch exists for this lineage AND outside the
+//     per-lineage cooldown -> run bin/handback-preflight.sh; if it exits 0,
+//     cycle the orchestrator back to the handback target (model "" so the
+//     router re-resolves the lane default). Clear the latch and record
+//     cooldown.
 //
+// Never infers failover or handback solely from a live non-primary harness
+// label when no explicit failover latch exists (ADR-0028 F3).
 // Never triggers when state != ok (absent/broken/unknown): a broken probe
 // never fails over nor hands back (absent: no agy = no Gemini quota to drain;
-// broken/unknown: do not act on unverifiable quota). The 5pt hysteresis
-// bounds flapping to at most one failover+handback per refill cycle.
+// broken/unknown: do not act on unverifiable quota). The 5pt hysteresis plus
+// per-lineage cooldown (DefaultQuotaCooldown) bound flapping across repeated
+// full threshold crossings (ADR-0028 F4).
 func (s *Server) CheckQuota(ctx context.Context) error {
 	if s.quotaFunc == nil {
 		return nil
@@ -1427,6 +1449,7 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 	}
 	order := quotaHarnessOrder()
 	mode := s.budgetMode()
+	now := s.nowFunc().UTC()
 	var firstErr error
 	anyFailedOver := false
 
@@ -1447,6 +1470,7 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		handbackHarness, handbackModel := resolveQuotaHandbackTarget(order, peer.harness)
 
 		curNorm := strings.ToLower(strings.TrimSpace(peer.harness))
+		handbackNorm := strings.ToLower(strings.TrimSpace(handbackHarness))
 		s.quotaMu.Lock()
 		if s.quotaPeerFailedOver == nil {
 			s.quotaPeerFailedOver = map[string]bool{}
@@ -1454,37 +1478,37 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		if s.quotaPeerEntries == nil {
 			s.quotaPeerEntries = map[string]QuotaFailoverEntry{}
 		}
+		if s.quotaPeerLastCutover == nil {
+			s.quotaPeerLastCutover = map[string]time.Time{}
+		}
 		failedOver, tracked := s.quotaPeerFailedOver[peer.lineage]
 		// Preserve single-peer callers/tests that pre-set s.quotaFailedOver directly.
 		if !tracked && s.quotaFailedOver && len(peers) == 1 {
 			failedOver = true
 			s.quotaPeerFailedOver[peer.lineage] = true
 		}
-		// Reconcile the in-memory latch against the live terminal's fleet.harness
-		// label so a station restart while an orchestrator is on a stand-in still
-		// recognizes failover state and hands back once quota refills.
-		reconciled := false
-		if !failedOver && curNorm != "" && curNorm != strings.ToLower(strings.TrimSpace(handbackHarness)) {
-			failedOver = true
-			s.quotaPeerFailedOver[peer.lineage] = true
-			s.quotaPeerEntries[peer.lineage] = QuotaFailoverEntry{
-				FailedOver:  true,
-				Provider:    snap.Source,
-				FromHarness: handbackHarness,
-				ToHarness:   peer.harness,
-				Reason:      "reconciled_from_live_label",
-				UpdatedAt:   s.nowFunc().UTC(),
+		inCooldown := false
+		if s.quotaCooldown > 0 {
+			if last, ok := s.quotaPeerLastCutover[peer.lineage]; ok && !last.IsZero() && now.Sub(last) < s.quotaCooldown {
+				inCooldown = true
 			}
-			reconciled = true
-		}
-		if reconciled {
-			_ = s.saveQuotaFailoverLocked()
 		}
 		s.quotaMu.Unlock()
+
+		// F3: Do NOT infer failover or handback solely from a live non-primary
+		// harness label when no explicit failover latch exists for this
+		// lineage. Preserve explicit non-primary selections (e.g. Claude) on
+		// both healthy and exhausted Gemini snapshots.
+		if !failedOver && curNorm != "" && curNorm != handbackNorm {
+			continue
+		}
 
 		// Failover edge: Gemini exhausted and this orchestrator is still on the
 		// primary harness (not on a stand-in).
 		if !failedOver && snap.GeminiMinFraction <= quota.FailoverThreshold {
+			if inCooldown {
+				continue
+			}
 			if err := s.quotaCycleFunc(ctx, peer.addr, failoverHarness, failoverModel); err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -1500,8 +1524,9 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 				FromHarness: peer.harness,
 				ToHarness:   failoverHarness,
 				Reason:      "quota_exhausted",
-				UpdatedAt:   s.nowFunc().UTC(),
+				UpdatedAt:   now,
 			}
+			s.quotaPeerLastCutover[peer.lineage] = now
 			s.quotaFailedOver = true
 			_ = s.saveQuotaFailoverLocked()
 			s.quotaMu.Unlock()
@@ -1509,6 +1534,10 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 			// Handback edge: already failed over and Gemini refilled past the 5pt
 			// hysteresis gap. The preflight is the gate; the quota probe is the
 			// trigger. Never hand back without the preflight.
+			if inCooldown {
+				anyFailedOver = true
+				continue
+			}
 			if err := s.handbackPreflight(ctx); err != nil {
 				anyFailedOver = true
 				continue // preflight failed: hold this peer on the stand-in
@@ -1524,6 +1553,7 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 			s.quotaMu.Lock()
 			s.quotaPeerFailedOver[peer.lineage] = false
 			delete(s.quotaPeerEntries, peer.lineage)
+			s.quotaPeerLastCutover[peer.lineage] = now
 			_ = s.saveQuotaFailoverLocked()
 			s.quotaMu.Unlock()
 		}

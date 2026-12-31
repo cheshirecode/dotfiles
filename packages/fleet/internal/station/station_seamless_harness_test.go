@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
@@ -129,6 +130,7 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 	}
 
 	var mu sync.Mutex
+	now := time.Date(2026, 12, 31, 11, 0, 0, 0, time.UTC)
 	currentFrac := 0.98
 	currentHarness := QuotaHandbackHarness
 	var currentPFErr error
@@ -157,6 +159,11 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 		HC:       hc.New(runner),
 		StateDir: t.TempDir(),
 		Options: ServerOptions{
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return now
+			},
 			QuotaFunc: func(_ context.Context) quota.QuotaSnapshot {
 				mu.Lock()
 				defer mu.Unlock()
@@ -182,6 +189,7 @@ func TestCheckQuota_FullSeamlessLifecycle(t *testing.T) {
 	for _, st := range steps {
 		t.Run(st.name, func(t *testing.T) {
 			mu.Lock()
+			now = now.Add(DefaultQuotaCooldown)
 			currentFrac = st.frac
 			currentPFErr = st.preflightErr
 			pfCalled = false

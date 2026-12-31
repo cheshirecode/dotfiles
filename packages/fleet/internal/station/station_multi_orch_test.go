@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/quota"
@@ -99,11 +100,13 @@ func TestCheckQuota_MultiOrchestrator(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var got []quotaCycleCall
+		now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
 		frac := 0.05
 		srv := NewServer(ServerConfig{
 			HC:       hc.New(runner),
 			StateDir: t.TempDir(),
 			Options: ServerOptions{
+				Now: func() time.Time { return now },
 				QuotaFunc: func(ctx context.Context) quota.QuotaSnapshot {
 					return quota.QuotaSnapshot{State: quota.StateOK, GeminiMinFraction: frac}
 				},
@@ -128,6 +131,7 @@ func TestCheckQuota_MultiOrchestrator(t *testing.T) {
 
 		got = nil
 		frac = 0.50
+		now = now.Add(DefaultQuotaCooldown)
 		if err := srv.CheckQuota(context.Background()); err != nil {
 			t.Fatalf("handback CheckQuota: %v", err)
 		}

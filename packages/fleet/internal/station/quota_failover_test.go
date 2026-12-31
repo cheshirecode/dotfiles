@@ -90,6 +90,7 @@ func TestQuotaFailoverLatch_PersistsAndClearsAcrossRestart(t *testing.T) {
 func TestCheckQuota_PersistsFailoverAndHandbackAcrossRestart(t *testing.T) {
 	t.Setenv("HERDR_HARNESS_ORDER", "agy opencode")
 	dir := t.TempDir()
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
 	runner := &fakeRunner{
 		terms: []hc.Terminal{
 			{
@@ -110,6 +111,7 @@ func TestCheckQuota_PersistsFailoverAndHandbackAcrossRestart(t *testing.T) {
 		HC:       hc.New(runner),
 		StateDir: dir,
 		Options: ServerOptions{
+			Now: func() time.Time { return now },
 			QuotaFunc: func(ctx context.Context) quota.QuotaSnapshot {
 				return quota.QuotaSnapshot{State: quota.StateOK, Source: "agy-usage", GeminiMinFraction: 0.05}
 			},
@@ -130,6 +132,7 @@ func TestCheckQuota_PersistsFailoverAndHandbackAcrossRestart(t *testing.T) {
 		HC:       hc.New(runner),
 		StateDir: dir,
 		Options: ServerOptions{
+			Now: func() time.Time { return now },
 			QuotaFunc: func(ctx context.Context) quota.QuotaSnapshot {
 				return quota.QuotaSnapshot{State: quota.StateOK, Source: "agy-usage", GeminiMinFraction: 0.05}
 			},
@@ -150,7 +153,8 @@ func TestCheckQuota_PersistsFailoverAndHandbackAcrossRestart(t *testing.T) {
 		t.Fatalf("restarted server double-failed-over: cycles=%+v, want 0", cycles)
 	}
 
-	// Refill past hysteresis triggers handback and persists cleared latch.
+	// Refill past hysteresis after cooldown elapses triggers handback and persists cleared latch.
+	now = now.Add(DefaultQuotaCooldown)
 	srv2.quotaFunc = func(ctx context.Context) quota.QuotaSnapshot {
 		return quota.QuotaSnapshot{State: quota.StateOK, Source: "agy-usage", GeminiMinFraction: 0.50}
 	}
