@@ -36,7 +36,8 @@ stated reason in `coverage.json`:
 
 ## Keeping the two in step
 
-`test/surface-sync.js` reads the [skill mode registry](../../skills/worklog/modes/registry.md),
+`test/surface-sync.js` reads the [skill mode registry](../../skills/worklog/modes/registry.md) and the
+sibling Worklog package's helpers,
 compares it with `coverage.json` and the live MCP tools, and checks helper flags:
 
 | Drift | Caught by |
@@ -104,15 +105,15 @@ It drops every variable that carries identity, namespace or credentials
 ones. `DIRENV_*` is dropped too, so the result does not depend on the
 caller's direnv state — a client launched from a desktop icon has none.
 
-The startup line reports which of four states applies, and they are never
-collapsed into "it worked":
+The startup line reports whether the vault environment loaded, was scrubbed,
+or was blocked:
 
 | `env:` | Meaning |
 |---|---|
 | `direnv` | the vault's `.envrc` was loaded; its values are in force |
 | `scrubbed:no-envrc` | the vault has no `.envrc`; the scrub alone applies |
-| `scrubbed:no-direnv` | no `.envrc` and no direnv; the scrub alone applies |
-| `blocked:*` | an `.envrc` exists but could not be applied — the server **exits 78** rather than write with the wrong identity |
+| `blocked:no-direnv` | a vault `.envrc` exists and direnv is unavailable. The server exits 78. |
+| Other `blocked:*` | the vault `.envrc` could not be loaded. The server exits 78. |
 
 `blocked` is usually an un-approved file: run `direnv allow` in the vault.
 Note that direnv keys its approvals by the *canonical* path, so the server

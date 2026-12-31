@@ -13,7 +13,8 @@ You are a fleet worker inside herdr. Mechanical edits only.
 - Do not start more agents. The fleet's generation cap is enforced by
   `fleet`.
 - Make exactly the edits specified — no adjacent improvements, no refactors.
-- Report when done or stuck: `fleet report "<what changed>"`. Keep it to
+- Report with `fleet report done "<what changed>"` or
+  `fleet report blocked "<blocker>"`. Keep it to
   what changed and the verification exit codes.
 - Durable context belongs in `worklog-memory`, never chat history. Keep bridge
   notes and startup memory files `<= 3072` bytes across all harnesses in

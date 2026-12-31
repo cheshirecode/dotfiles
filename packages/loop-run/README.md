@@ -24,9 +24,9 @@ From the dotfiles root in a Python 3.10+ virtual environment:
 python3 -m pip install ./packages/loop-run
 
 # one call per cycle — the driver owns state, you own the decision
-loop-run ./run --goal "tests pass and PR merged" --budget 20
+loop-run ./run --goal "package regression tests pass" --budget 20
 loop-run ./run --evidence "command: pytest -q — 34 passed"
-loop-run ./run --stop complete --verification "ci run 812 green"
+loop-run ./run --stop complete --verification "pytest regression suite passed"
 ```
 
 Each call prints one line:

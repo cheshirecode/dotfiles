@@ -37,9 +37,12 @@ For additional tools see [MCP setup](docs/mcp-servers.md).
 
 ## Upgrade
 
-Pull in the same checkout and rerun the installer you used. The normal host
-install removes the retired `agentic-dev` symlink when it is dangling and points to this
-checkout. Coder prunes dangling links into its checkout. Both preserve
-separate copies and links to other locations. If you intentionally kept a
-copy, it stays discoverable until you move it out of the host's skill roots
-or disable it in the host. Use `karpathy-guidelines` for new development work.
+Pull in the same checkout. For a host upgrade, preview with
+`bin/install-skills.sh --dry-run` and run `bin/install-skills.sh` without a
+skill name. This installs the default set and prunes the dangling managed
+`agentic-dev` link. If you only install one skill, inspect the old link
+separately. Coder prunes dangling links into its checkout on a normal rerun.
+
+Separate copies and links to other locations stay in place. To deactivate an
+intentional copy, move it out of the host's skill roots or disable it in that
+host. Use `karpathy-guidelines` for new development work.

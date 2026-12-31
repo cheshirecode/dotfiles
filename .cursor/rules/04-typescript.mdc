@@ -359,7 +359,7 @@ try {
 - ✅ Loading states for async operations
 - ✅ Disabled buttons during submission
 - ✅ Actionable error messages
-- ✅ Visual save indicators (required by challenge)
+- Show a save indicator when the product requirements call for one.
 
 ## Project Structure
 
@@ -553,7 +553,7 @@ TOTAL          177KB (67KB gz)
 
 **Environment Variables**: Set via `vercel env add` for production, preview, development
 
-**Auto-deploy**: Enabled on `git push origin master`
+For auto-deploy, follow the target repository's release branch and approval policy.
 
 ## Documentation
 

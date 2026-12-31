@@ -34,7 +34,6 @@ jobs:
           echo "  - Claude Code CLI install + login"
           echo "  - Codex CLI install + login"
           echo "  - gh-with-PAT push flows"
-          echo "These are verified manually after a fresh install — see README.md."
 
   static:
     # Calls the runner rather than re-implementing its checks. The two steps

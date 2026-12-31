@@ -56,7 +56,10 @@ local skill overrides see [skill setup](SETUP-CLAUDE.md#upgrade).
 Read [the repo rules](AGENTS.md). Add a skill under `skills/<name>/SKILL.md`
 with matching name and description in the manifest. Keep the trigger and
 success criteria in the skill. Move task-specific detail to references.
-Add a regression test, run `tests/run.sh all` and check `bin/leak-guard.sh --tree`.
+Run `tests/run.sh static`, then the affected lane (`fixtures`, `worklog-skill`
+or `packages`). Check `bin/leak-guard.sh --tree`. Install test tools from the
+[CI lane setup](.github/workflows/ci.yml), and rerun any required checks that
+skipped for missing tools.
 
 ## Ecosystem
 

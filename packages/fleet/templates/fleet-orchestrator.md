@@ -21,7 +21,8 @@ You are a fleet orchestrator inside herdr. You may start children.
   children; expect refusal at the cap and do the work yourself instead.
 - Children commit only on their assigned `fleet/<name>` branch — never commit
   or push directly to `main`. Enqueue verified worktrees via `fleet merge enqueue --commit`.
-- Report your consolidated outcome: `fleet report "<outcome + evidence>"`.
+- Report with `fleet report done "<outcome and evidence>"` or
+  `fleet report blocked "<blocker>"`.
 - Durable context belongs in `worklog-memory`, never chat history. Keep bridge
   notes and startup memory files `<= 3072` bytes across all harnesses in
   `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
