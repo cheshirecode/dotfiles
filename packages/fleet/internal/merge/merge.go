@@ -36,6 +36,7 @@ var ErrNotFound = errors.New("merge queue item not found")
 
 // ErrDirtyBase is returned when the checked-out target branch has uncommitted changes.
 var ErrDirtyBase = errors.New("checked-out base branch has uncommitted changes")
+var ErrNoCheckCmd = errors.New("merge: non-dry-run batch with empty CheckCmd would merge ungated; pass --check \"...\"")
 
 // Item represents one queued branch or worktree entry.
 type Item struct {
@@ -773,6 +774,9 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		}
 		if len(queued) == 0 {
 			return nil
+		}
+		if !opts.DryRun && strings.TrimSpace(opts.CheckCmd) == "" {
+			return ErrNoCheckCmd
 		}
 
 		baseOut, baseErr, baseCode, err := runGit(ctx, opts.RepoDir, "rev-parse", "--verify", base+"^{commit}")

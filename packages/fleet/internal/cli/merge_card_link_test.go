@@ -82,7 +82,7 @@ func TestMergeEnqueueAndRun_CardMovesToDoneAndPrunesWorktree(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	rc = cmdMergeRun(context.Background(), []string{"--base", "main", "--prune-worktree", "--json"}, deps)
+	rc = cmdMergeRun(context.Background(), []string{"--base", "main", "--check=true", "--prune-worktree", "--json"}, deps)
 	if rc != 0 {
 		t.Fatalf("merge run rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 	}
@@ -143,6 +143,7 @@ func TestMergeEnqueueCommit_CardAndConflictMovesToBlockedAndPreservesWorktree(t 
 	stderr.Reset()
 	rc = cmdMergeRun(context.Background(), []string{
 		"--base", "main",
+		"--check=true",
 		"--notify", "orch-card",
 		"--space", "card-test",
 		"--prune-worktree",
@@ -194,7 +195,7 @@ func TestMergeRun_CardAbsentBoardIsHarmless(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	rc = cmdMergeRun(context.Background(), []string{"--base", "main", "--json"}, deps)
+	rc = cmdMergeRun(context.Background(), []string{"--base", "main", "--check=true", "--json"}, deps)
 	if rc != 0 {
 		t.Fatalf("expected rc=0 even with absent board, got %d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 	}
@@ -281,7 +282,7 @@ func TestBoardAddAndMergeCard_EndToEndCLI(t *testing.T) {
 		}
 		stdout.Reset()
 		stderr.Reset()
-		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--json"}, deps); rc != 0 {
+		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--check", "true", "--json"}, deps); rc != 0 {
 			t.Fatalf("merge run rc=%d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 		}
 
@@ -320,7 +321,7 @@ func TestBoardAddAndMergeCard_EndToEndCLI(t *testing.T) {
 		}
 		stdout.Reset()
 		stderr.Reset()
-		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--json"}, deps); rc != 3 {
+		if rc := Run(context.Background(), []string{"merge", "run", "--base", "main", "--check", "true", "--json"}, deps); rc != 3 {
 			t.Fatalf("merge run rc=%d, want 3 (stdout=%s stderr=%s)", rc, stdout.String(), stderr.String())
 		}
 

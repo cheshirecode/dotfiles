@@ -65,7 +65,7 @@ func TestMergeRunEscalationMail_CleanMergeSendsZeroMail(t *testing.T) {
 	}
 
 	deps, stdout, stderr := mergeEscTestDeps(repo, xdgState, nil)
-	rc := cmdMergeRun(context.Background(), []string{"--base", "main", "--notify", "orch-alpha", "--space", "alpha", "--json"}, deps)
+	rc := cmdMergeRun(context.Background(), []string{"--base", "main", "--check=true", "--notify", "orch-alpha", "--space", "alpha", "--json"}, deps)
 	if rc != 0 {
 		t.Fatalf("expected rc=0, got %d stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
 	}
@@ -165,6 +165,7 @@ func TestMergeRunEscalationMail_ConflictIncludesConflictFiles(t *testing.T) {
 	deps, stdout, stderr := mergeEscTestDeps(repo, xdgState, nil)
 	rc := cmdMergeRun(context.Background(), []string{
 		"--base", "main",
+		"--check=true",
 		"--notify", "orch-gamma",
 		"--space", "gamma",
 		"--json",

@@ -101,6 +101,36 @@ func TestRun_DisjointTwoBranchesOneGateRun(t *testing.T) {
 	assertNoLeftoverWorktrees(t, repo)
 }
 
+func TestRun_RefusesUngatedNonDryRun(t *testing.T) {
+	t.Parallel()
+	repo := initTestRepo(t)
+	stateDir := t.TempDir()
+	ctx := context.Background()
+
+	makeBranch(t, repo, "feat-a", "a.txt", "alpha\n")
+	if _, err := Enqueue(ctx, repo, stateDir, "feat-a", "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeSHA := gitMust(t, repo, "rev-parse", "main")
+	_, err := Run(ctx, RunOptions{
+		RepoDir:  repo,
+		StateDir: stateDir,
+		Base:     "main",
+	})
+	if !errors.Is(err, ErrNoCheckCmd) {
+		t.Fatalf("expected ErrNoCheckCmd for non-dry-run with empty CheckCmd, got %v", err)
+	}
+	if afterSHA := gitMust(t, repo, "rev-parse", "main"); afterSHA != beforeSHA {
+		t.Fatalf("ungated refusal must not mutate main: before=%s after=%s", beforeSHA, afterSHA)
+	}
+	items, lerr := List(stateDir, repo)
+	if lerr != nil || len(items) != 1 || items[0].Status != StatusQueued {
+		t.Fatalf("item must stay queued after ungated refusal, got %+v err=%v", items, lerr)
+	}
+	assertNoLeftoverWorktrees(t, repo)
+}
+
 func TestRun_OverlappingNonConflictingHunksOneGateRun(t *testing.T) {
 	t.Parallel()
 	repo := initTestRepo(t)
