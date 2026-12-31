@@ -142,6 +142,16 @@ func (c *Client) Deliver(ctx context.Context, addr, text string, opts DeliverOpt
 	return res, lastErr
 }
 
+// EffectiveAgentState extracts the agent lifecycle state from an hc Terminal.
+func EffectiveAgentState(term Terminal) string {
+	return effectiveAgentState(term)
+}
+
+// BaselineTurn implements the ADR-0015 turn math for a terminal snapshot.
+func BaselineTurn(term Terminal) int {
+	return baselineTurn(term)
+}
+
 // effectiveAgentState extracts the agent lifecycle state from an hc Terminal.
 // Real `hc get --json` puts "live"/"exited" in term.State and the agent status
 // ("idle", "done", "blocked", "working", "error") in term.Status.State.
