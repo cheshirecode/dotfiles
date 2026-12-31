@@ -191,7 +191,7 @@ next_action: ""
 
 ## Context
 
-Archived 2026-07-18: $reason: fixture archive.
+Archived 2026-07-18: $reason.
 EOF
   git -C "$WORKLOG_FIXTURE" add -A
   git -C "$WORKLOG_FIXTURE" commit -q -m "demo-task: archive ($reason)" -m $'Worklog-Slug: demo-task\nWorklog-PR: 42'
@@ -209,6 +209,24 @@ PY
 write_archived_task abandoned
 archived_abandoned_json="$(GH_FIXTURE_STATE=CLOSED GH_FIXTURE_MERGED_AT=null run_helper)"
 python3 - "$archived_abandoned_json" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["expected"]["github_states"] == ["CLOSED", "MERGED"]
+assert data["mismatches"] == []
+PY
+
+write_archived_task "superseded by other-task"
+archived_superseded_json="$(GH_FIXTURE_STATE=CLOSED GH_FIXTURE_MERGED_AT=null run_helper)"
+python3 - "$archived_superseded_json" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["expected"]["github_states"] == ["CLOSED", "MERGED"]
+assert data["mismatches"] == []
+PY
+
+write_archived_task obsolete
+archived_obsolete_json="$(GH_FIXTURE_STATE=CLOSED GH_FIXTURE_MERGED_AT=null run_helper)"
+python3 - "$archived_obsolete_json" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 assert data["expected"]["github_states"] == ["CLOSED", "MERGED"]

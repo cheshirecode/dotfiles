@@ -40,11 +40,10 @@
         },
         {
           "name": "WORKLOG_LDAP",
-          "description": "Namespace under people/ in the vault. Defaults to 'oss'.",
+          "description": "Namespace under people/ in the vault. Not defaulted here; resolved from the vault's .envrc or resolve_ldap so tasks are never routed into a wrong namespace.",
           "format": "string",
           "isRequired": false,
-          "isSecret": false,
-          "default": "oss"
+          "isSecret": false
         }
       ]
     }

@@ -9,18 +9,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
-CODEX_SKILL_PATH="${CODEX_SKILL_PATH:-$HOME/.codex/skills/worklog/SKILL.md}"
-PACKAGE_BIN="$(cd "$SCRIPT_DIR" && pwd -P)"
-SOURCE_SKILL="$PACKAGE_BIN/../../../skills/worklog"
-MODE_INIT_PATH="${MODE_INIT_PATH:-$SOURCE_SKILL/modes/init.md}"
-MODE_REGISTRY_PATH="${MODE_REGISTRY_PATH:-$SOURCE_SKILL/modes/registry.md}"
-
 case "${1:-}" in
   -h|--help)
     cat <<'EOF'
@@ -43,6 +31,23 @@ EOF
     exit 2
     ;;
 esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
+
+if [[ -z "${CODEX_SKILL_PATH:-}" ]]; then
+  CODEX_SKILL_PATH="${AGENT_SKILLS_DIR:-$HOME/.agents/skills}/worklog/SKILL.md"
+  if [[ ! -f "$CODEX_SKILL_PATH" && -f "$HOME/.codex/skills/worklog/SKILL.md" ]]; then
+    CODEX_SKILL_PATH="$HOME/.codex/skills/worklog/SKILL.md"
+  fi
+fi
+PACKAGE_BIN="$(cd "$SCRIPT_DIR" && pwd -P)"
+SOURCE_SKILL="$PACKAGE_BIN/../../../skills/worklog"
+MODE_INIT_PATH="${MODE_INIT_PATH:-$SOURCE_SKILL/modes/init.md}"
+MODE_REGISTRY_PATH="${MODE_REGISTRY_PATH:-$SOURCE_SKILL/modes/registry.md}"
 
 if [[ ! -f "$MODE_REGISTRY_PATH" ]]; then
   echo "codex-surface-check: mode registry not found at $MODE_REGISTRY_PATH" >&2

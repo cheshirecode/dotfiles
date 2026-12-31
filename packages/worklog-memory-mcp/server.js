@@ -436,8 +436,8 @@ server.tool(
       if (file.includes(`${path.sep}archive${path.sep}`)) {
         return text({ ok: false, out: `task ${slug} is already archived` });
       }
-      // archive.sh only warns when a summary is missing, and the vault has
-      // five archived tasks with none. An agent has no excuse, so require it.
+      // archive.sh refuses with exit 2 when --summary is missing unless
+      // WORKLOG_ARCHIVE_NO_SUMMARY=1 is set. Require it here as well.
       const why = reason === "superseded" && superseded_by ? `superseded by ${superseded_by}` : reason;
       const args = [slug, `--reason=${why}`, `--summary=${summary}`];
       if (pr) args.push(`--pr=${pr}`);

@@ -23,6 +23,17 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+usage: bin/checkpoint-batch.sh < records.json
+
+Reads a JSON array from stdin: [{"slug": "...", "next": "...", "status": "...", "pr": N}, ...]
+Updates frontmatter atomically in one commit and pushes once.
+Required per record: slug. Optional: status, next, pr.
+EOF
+  exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"
@@ -41,14 +52,20 @@ pull_before_edit checkpoint-batch || exit 1
 
 # Validate JSON + drive frontmatter rewrites via Python.
 # Output: TSV per record — slug, action_summary, status_flipped (true/false), task_file
-PLAN="$(BATCH_LDAP="$LDAP" python3 - "$INPUT" <<'PY'
+PLAN="$(BATCH_LDAP="$LDAP" BATCH_SCHEMA="$SCRIPT_DIR/../task-schema.json" BATCH_BIN="$SCRIPT_DIR" python3 - "$INPUT" <<'PY'
 import json, sys, re, pathlib, datetime, os, subprocess
 records = json.loads(sys.argv[1])
 if not isinstance(records, list):
     print("checkpoint-batch: input must be a JSON array", file=sys.stderr)
     sys.exit(2)
 today = datetime.date.today().isoformat()
-STATUSES = {"draft", "ready", "in-progress", "in-review", "blocked", "shipping"}
+schema_path = pathlib.Path(os.environ["BATCH_SCHEMA"])
+schema = json.loads(schema_path.read_text(encoding="utf-8"))
+STATUSES = set(schema["statuses"]["agent_writable"])
+ALL_STATUSES = set(schema["statuses"]["valid"])
+
+sys.path.insert(0, os.environ["BATCH_BIN"])
+from _integrity import problems as integrity_problems
 
 ldap = os.environ["BATCH_LDAP"]
 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", ldap):
@@ -106,6 +123,7 @@ def merge_prs(text, requested):
     return sub(text, "pr", "[" + ", ".join(merged) + "]"), requested_vals
 
 errors = []
+integrity_errors = []
 plan = []
 seen = set()
 for rec in records:
@@ -138,9 +156,25 @@ for rec in records:
             errors.append(f"{slug}: status=archived is not supported by checkpoint-batch; use archive.sh")
             continue
         if requested_status not in STATUSES:
-            errors.append(f"{slug}: status '{requested_status}' not in FSM: {sorted(STATUSES | {'archived'})}")
+            errors.append(f"{slug}: status '{requested_status}' not in FSM: {sorted(ALL_STATUSES)}")
             continue
     text = p.read_text()
+    damage = integrity_problems(text)
+    if damage:
+        for line_no, what in damage:
+            integrity_errors.append(f"{p}:{line_no}: {what}")
+        continue
+    if requested_status == "blocked":
+        candidate = rec.get("next")
+        if not candidate:
+            nm = re.search(r'^next_action:\s*(.*)$', text, re.MULTILINE)
+            candidate = nm.group(1).strip().strip('"') if nm else ""
+        if not candidate.startswith("Waiting on"):
+            errors.append(
+                f"{slug}: status=blocked needs a next_action starting with 'Waiting on' "
+                f"(current: {candidate or '<none>'})"
+            )
+            continue
     text = sub(text, "last_updated", today)
     flipped = False
     summary_parts = []
@@ -172,6 +206,11 @@ unexpected = [os.fsdecode(p) for p in staged.split(b"\0") if p and os.fsdecode(p
 if unexpected:
     errors.append("unexpected staged paths outside batch scope: " + ", ".join(unexpected))
 
+if integrity_errors:
+    for e in integrity_errors:
+        print(f"checkpoint-batch: {e}", file=sys.stderr)
+    sys.exit(1)
+
 if errors:
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -193,6 +232,14 @@ SLUGS=()
 FILES=()
 while IFS=$'\t' read -r slug summary flipped file status; do
   [[ -z "$slug" ]] && continue
+  if [[ -x "$SCRIPT_DIR/_claim.py" ]]; then
+    if [[ -z "${SID_FOR_TICK:-}" ]]; then
+      SID_FOR_TICK="$(resolve_session_id 2>/dev/null || true)"
+    fi
+    if [[ -n "$SID_FOR_TICK" ]]; then
+      python3 "$SCRIPT_DIR/_claim.py" tick "$file" --session="$SID_FOR_TICK" 2>/dev/null || true
+    fi
+  fi
   git add "$file"
   COUNT=$((COUNT + 1))
   SUBJECT_LINES+=("- $slug — $summary")

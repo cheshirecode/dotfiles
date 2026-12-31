@@ -57,14 +57,10 @@ def _write(path: pathlib.Path, text: str) -> None:
 
 
 def _repo_namespace(root: pathlib.Path) -> str:
-  env_ns = os.environ.get("WORKLOG_NAMESPACE")
-  if env_ns:
-    return env_ns
-  parts = root.resolve().parts
-  if "Documents" in parts and "oss" in parts and root.name == "_worklog":
-    return "oss"
-  if "Documents" in parts and "projects" in parts and root.name == "_worklog":
-    return "projects"
+  for var in ("WORKLOG_LDAP", "WORKLOG_NS", "WORKLOG_NAMESPACE"):
+    env_ns = os.environ.get(var)
+    if env_ns:
+      return env_ns
   if root.name == "_worklog":
     return root.parent.name
   return root.name
@@ -243,7 +239,7 @@ def sync_task_text(
     raise ValueError(f"{path} is not under people/*/{{active,archive}}/")
 
   _owner, _state, slug_from_path = task
-  kind = str(fm.get("kind") or fm.get("type") or "task")
+  kind = str(fm.get("kind") or fm.get("type") or "impl")
   slug = str(fm.get("slug") or slug_from_path)
   timestamp = _timestamp_for_file(root, path, fm, date_override=date_override)
   timestamp_date = _date_from_timestamp(timestamp)

@@ -46,8 +46,8 @@
 
   "required_frontmatter": ["slug", "kind", "status", "last_updated", "next_action"],
   "deprecated_frontmatter": {
-    "worklog_id": "Deprecated on write (read-compatible). Duplicates slug on modern tasks.",
-    "timestamp": "Deprecated on write (read-compatible). Duplicates created/last_updated.",
-    "type": "Deprecated on write (read-compatible). Duplicates kind."
+    "worklog_id": "Active OKF sync field written by checkpoint.sh/archive.sh via okf.py sync-task (deprecated for manual authoring; duplicates slug on modern tasks).",
+    "timestamp": "Active OKF sync field written by checkpoint.sh/archive.sh via okf.py sync-task (deprecated for manual authoring; duplicates created/last_updated).",
+    "type": "Active OKF sync field written by checkpoint.sh/archive.sh via okf.py sync-task (deprecated for manual authoring; mirrors kind)."
   }
 }

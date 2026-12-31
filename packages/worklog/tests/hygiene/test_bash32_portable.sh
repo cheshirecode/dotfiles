@@ -37,6 +37,7 @@ RULES = [
     ("pipe-stderr shorthand", re.compile(r'[|]&')),
     ("append-both redirection", re.compile(r'&>[>]')),
     ("coprocess", re.compile(r'(^|[\s;&|(])co[p]roc\b')),
+    ("negative substring offset", re.compile(r'\$\{\w+(\[[^]]*\])?:\s+-\d+|\$\{\w+(\[[^]]*\])?:\(-\d+\)')),
 ]
 
 def is_bash(path):
@@ -82,6 +83,7 @@ controls = [
     'cmd |' + '& tee log',
     'cmd &>' + '> log',
     'co' + 'proc worker { cat; }',
+    'echo "' + D + '{raw' + ': -1}"',
 ]
 plant = os.path.join(tmp, "planted.sh")
 with open(plant, "w") as f:
@@ -118,6 +120,6 @@ ck("no bash-3.2-incompatible construct in packages/worklog", not findings,
    "\n".join(findings))
 
 print(f"bash32-portable: {passed} passed, {failed} failed")
-# Inert-lane floor: 8 controls + quiet + 3 tree checks.
-sys.exit(0 if failed == 0 and passed >= 12 else 1)
+# Inert-lane floor: 9 controls + quiet + 3 tree checks.
+sys.exit(0 if failed == 0 and passed >= 13 else 1)
 PY

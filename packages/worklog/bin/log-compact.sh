@@ -39,12 +39,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 SLUG=""
 KEYWORD=""
 SINCE=""
@@ -70,6 +64,12 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 # Pre-flight
 if [[ "$APPLY" -eq 1 ]]; then
@@ -97,7 +97,7 @@ fi
 parse_window() {
   local raw="$1"
   local n="${raw%[hmd]}"
-  local unit="${raw: -1}"
+  local unit="${raw#${raw%?}}"
   case "$unit" in
     h) echo $((n * 3600)) ;;
     m) echo $((n * 60)) ;;
