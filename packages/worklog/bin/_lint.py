@@ -49,6 +49,7 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _frontmatter import FRONTMATTER_RE, split_frontmatter  # noqa: E402
 from _integrity import problems as integrity_problems  # noqa: E402
 
 # Directories under people/<ldap>/ that hold content rather than tasks.
@@ -104,7 +105,6 @@ ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{
 PROJECT_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SLUG_RE = re.compile(r"^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$")
 
-FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 BODY_SLUG_RE = re.compile(r"(?<![A-Za-z0-9_/-])(?:eng-\d+-)?[a-z][a-z0-9]+(?:-[a-z0-9]+){1,}(?![A-Za-z0-9_/])")
 STALE_REVIEW_DAYS = 14
 
@@ -158,10 +158,10 @@ def _task_slug(
       return str(fm["slug"])
     return path.stem
   text = path.read_text()
-  match = FRONTMATTER_RE.match(text)
-  if match:
+  raw, _body = split_frontmatter(text)
+  if raw is not None:
     try:
-      frontmatter = yaml.safe_load(match.group(1)) or {}
+      frontmatter = yaml.safe_load(raw) or {}
     except yaml.YAMLError:
       frontmatter = {}
     if isinstance(frontmatter, dict) and frontmatter.get("slug"):
@@ -375,12 +375,9 @@ def _apply_fix_related(path: pathlib.Path, missing: list[str]) -> bool:
   if not missing:
     return False
   text = path.read_text()
-  m = FRONTMATTER_RE.match(text)
-  if not m:
+  fm_text, body_after = split_frontmatter(text)
+  if fm_text is None:
     return False
-  fm_text = m.group(1)
-  fm_end = m.end()  # position of char after the closing "---\n"
-  body_after = text[fm_end:]
 
   lines = fm_text.split("\n")
   # Find existing related: block (block-style only). Look for a line that is
@@ -760,7 +757,7 @@ def _lint_file(
     if isinstance(na, str) and not na.lstrip().lower().startswith("waiting on"):
       errors.append("status 'blocked' but next_action does not start with 'Waiting on' (FSM contract, AGENTS.md § Status lifecycle)")
 
-  body = text[m.end():]
+  body = m.group(2)
   if state == "active":
     # A `kind: project` file is a program, not a task. It carries ## Goal,
     # ## Objective and ## Tasks — strictly more orientation than ## Context —
@@ -902,7 +899,7 @@ def main() -> None:
       if not m or fm is None:
         continue
       slug = fm.get("slug") or path.stem
-      body = text[m.end():]
+      body = m.group(2)
       missing = _missing_related_slugs(fm, body, str(slug), known_slugs, declared_repos)
       if missing and _apply_fix_related(path, missing):
         parsed_cache.pop(path, None)
