@@ -39,22 +39,34 @@ ensure_index
 
 TODAY=$(date +%Y-%m-%d)
 
-jq -r \
-  --arg today "$TODAY" \
-  --argjson days "$DAYS" \
-  --arg ldap "$LDAP" \
-  --arg status "$STATUS" '
-  def to_epoch_days($d):
-    ($d | split("-") | map(tonumber)) as $p
-    | ($p[0] * 365 + $p[1] * 30 + $p[2]);
+python3 - "$INDEX" "$TODAY" "$DAYS" "$LDAP" "$STATUS" <<'PY'
+import datetime, json, sys
 
-  . as $r
-  | select($r.state == "active")
-  | select($r.last_updated != "" and ($r.last_updated | test("^\\d{4}-\\d{2}-\\d{2}$")))
-  | select($ldap == "" or $r.ldap == $ldap)
-  | select($status == "" or $r.status == $status)
-  | (to_epoch_days($today) - to_epoch_days($r.last_updated)) as $age
-  | select($age >= $days)
-  | [$r.last_updated, ($age | tostring), $r.slug, $r.status, $r.ldap, $r.file]
-  | @tsv
-' "$INDEX" | sort
+index_path, today_s, days_s, ldap, status = sys.argv[1:6]
+today = datetime.date.fromisoformat(today_s)
+min_days = int(days_s)
+rows = []
+with open(index_path, encoding="utf-8") as fh:
+  for line in fh:
+    line = line.strip()
+    if not line:
+      continue
+    r = json.loads(line)
+    if r.get("state") != "active":
+      continue
+    if ldap and r.get("ldap") != ldap:
+      continue
+    if status and r.get("status") != status:
+      continue
+    lu = r.get("last_updated") or ""
+    try:
+      updated = datetime.date.fromisoformat(lu)
+    except ValueError:
+      continue
+    age = (today - updated).days
+    if age >= min_days:
+      rows.append((lu, str(age), r.get("slug", ""), r.get("status", ""), r.get("ldap", ""), r.get("file", "")))
+rows.sort()
+for row in rows:
+  print("\t".join(row))
+PY

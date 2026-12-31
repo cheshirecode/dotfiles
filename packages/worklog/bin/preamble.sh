@@ -88,8 +88,9 @@ if [[ "$mode" == "--full" ]]; then
     fi
     # No --autostash: a dirty file upstream also changed makes the pull
     # refuse (PULL=failed) instead of stashing it and popping a conflict.
-    if git rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 &&
-        pull_before_edit preamble >/dev/null; then
+    if ! git rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
+      printf 'PULL=skip (no upstream)\n'
+    elif pull_before_edit preamble >/dev/null; then
       mkdir -p .cache
       touch "$PULL_STAMP"
       printf 'PULL=fresh\n'
@@ -99,6 +100,8 @@ if [[ "$mode" == "--full" ]]; then
   else
     printf 'PULL=skip (age=%ss<300s)\n' "$pull_age"
   fi
+elif [[ "$mode" == "--light" ]]; then
+  printf 'PULL=skip (light)\n'
 else
   printf 'PULL=skip (minimal)\n'
 fi

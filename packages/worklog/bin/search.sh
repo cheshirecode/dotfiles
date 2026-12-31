@@ -42,6 +42,7 @@ SEMANTIC=0
 TOP_K=10
 PATTERN=""
 declare -a JQ_FILTERS=()
+declare -a JQ_ARGS=()
 declare -a RG_EXTRA=()
 
 usage() {
@@ -73,21 +74,33 @@ while [ "$#" -gt 0 ]; do
     --archive) SCOPE="archive" ;;
     --json) JSON=1 ;;
     --list) LIST_ONLY=1 ;;
-    --kind=*)    JQ_FILTERS+=("select(.kind == \"${1#--kind=}\")") ;;
-    --status=*)  JQ_FILTERS+=("select(.status == \"${1#--status=}\")") ;;
-    --project=*) JQ_FILTERS+=("select(.project == \"${1#--project=}\")") ;;
-    --ldap=*)    JQ_FILTERS+=("select(.ldap == \"${1#--ldap=}\")") ;;
+    --kind=*)
+      JQ_ARGS+=(--arg kind_v "${1#--kind=}")
+      JQ_FILTERS+=('select(.kind == $kind_v)')
+      ;;
+    --status=*)
+      JQ_ARGS+=(--arg status_v "${1#--status=}")
+      JQ_FILTERS+=('select(.status == $status_v)')
+      ;;
+    --project=*)
+      JQ_ARGS+=(--arg project_v "${1#--project=}")
+      JQ_FILTERS+=('select(.project == $project_v)')
+      ;;
+    --ldap=*)
+      JQ_ARGS+=(--arg ldap_v "${1#--ldap=}")
+      JQ_FILTERS+=('select(.ldap == $ldap_v)')
+      ;;
     --linear=*)
-      v="${1#--linear=}"
-      JQ_FILTERS+=("select(.linear == \"$v\" or ((.body_refs.linear // []) | index(\"$v\")))")
+      JQ_ARGS+=(--arg linear_v "${1#--linear=}")
+      JQ_FILTERS+=('select(.linear == $linear_v or ((.body_refs.linear // []) | index($linear_v)))')
       ;;
     --pr=*)
-      v="${1#--pr=}"
-      JQ_FILTERS+=("select(((.pr // []) | map(tostring) | index(\"$v\")) or ((.body_refs.prs // []) | map(tostring) | index(\"$v\")))")
+      JQ_ARGS+=(--arg pr_v "${1#--pr=}")
+      JQ_FILTERS+=('select(((.pr // []) | map(tostring) | index($pr_v)) or ((.body_refs.prs // []) | map(tostring) | index($pr_v)))')
       ;;
     --repo=*)
-      v="${1#--repo=}"
-      JQ_FILTERS+=("select((.repos // []) | index(\"$v\"))")
+      JQ_ARGS+=(--arg repo_v "${1#--repo=}")
+      JQ_FILTERS+=('select((.repos // []) | index($repo_v))')
       ;;
     --) shift; while [ "$#" -gt 0 ]; do RG_EXTRA+=("$1"); shift; done; break ;;
     -*) RG_EXTRA+=("$1") ;;
@@ -125,9 +138,9 @@ if [ "$LIST_ONLY" = "1" ]; then
     exit 2
   fi
   if [ "$JSON" = "1" ]; then
-    LIST_OUT=$(jq -c "$JQ_PIPE | {slug, ldap, state, kind, status, project, linear, pr, last_updated}" < "$INDEX")
+    LIST_OUT=$(jq -c "${JQ_ARGS[@]}" "$JQ_PIPE | {slug, ldap, state, kind, status, project, linear, pr, last_updated}" < "$INDEX")
   else
-    LIST_OUT=$(jq -r "$JQ_PIPE | \"\(.state)  \(.status)  \(.slug)\"" < "$INDEX" | sort)
+    LIST_OUT=$(jq -r "${JQ_ARGS[@]}" "$JQ_PIPE | \"\(.state)  \(.status)  \(.slug)\"" < "$INDEX" | sort)
   fi
   if [ -z "$LIST_OUT" ]; then
     echo "(no tasks match filters)" >&2
@@ -138,7 +151,7 @@ if [ "$LIST_ONLY" = "1" ]; then
 fi
 
 # Materialize candidate files.
-CANDIDATE_FILES=$(jq -r "$JQ_PIPE | .file" < "$INDEX")
+CANDIDATE_FILES=$(jq -r "${JQ_ARGS[@]}" "$JQ_PIPE | .file" < "$INDEX")
 
 if [ -z "$CANDIDATE_FILES" ]; then
   echo "(no tasks match filters)" >&2
@@ -180,12 +193,20 @@ else
   SEARCH_CMD=(grep -EnH)
 fi
 RG_ERR=$(mktemp) || true
+RG_RC=0
 RG_OUT=$(printf '%s\n' "$CANDIDATE_FILES" | \
-  xargs "${SEARCH_CMD[@]}" -e "$PATTERN" 2>"$RG_ERR" || true)
+  xargs "${SEARCH_CMD[@]}" -e "$PATTERN" 2>"$RG_ERR") || RG_RC=$?
 if [[ -s "$RG_ERR" ]]; then
   cat "$RG_ERR" >&2
+  if (( RG_RC != 0 )) && [[ -z "$RG_OUT" ]]; then
+    rm -f "$RG_ERR"
+    exit 2
+  fi
 fi
 rm -f "$RG_ERR"
+if (( RG_RC == 2 || RG_RC == 124 || RG_RC == 126 || RG_RC == 127 )); then
+  exit 2
+fi
 
 if [ -z "$RG_OUT" ]; then
   echo "(no hits for /$PATTERN/)" >&2

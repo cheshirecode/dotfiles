@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import tempfile
 import subprocess
@@ -180,21 +181,21 @@ def cell(text):
     return " ".join(text.split()).replace("|", "/")
 
 
-def resolve_project_sh():
-    """Locate the worklog skill's project.sh, or return (None, reason).
+def resolve_project_cmd():
+    """Locate the worklog project command argv prefix, or return (None, reason).
 
     $WORKLOG_BIN is the source of truth, but two worklog checkouts can exist
     on one machine (an installed skill and a working tree) and a profile can
     export the variable at the wrong one. Honour the variable first, then fall
-    back to the installed skill roots so the driver works in development, and
-    say which candidates were tried when none resolves -- "not found" and
+    back to the installed skill roots, then the compiled `worklog` CLI on PATH,
+    and say which candidates were tried when none resolves -- "not found" and
     "found the other copy" must not read the same.
     """
     env_bin = os.environ.get("WORKLOG_BIN")
     if env_bin:
         candidate = Path(env_bin) / "project.sh"
         if candidate.exists():
-            return candidate, None
+            return [str(candidate)], None
         return None, "WORKLOG_BIN=%s has no project.sh" % env_bin
     home = Path(os.path.expanduser("~"))
     roots = [
@@ -206,8 +207,11 @@ def resolve_project_sh():
     for root in roots:
         candidate = root / "project.sh"
         if candidate.exists():
-            return candidate, None
-    return None, "no WORKLOG_BIN and no worklog skill at %s" % ", ".join(
+            return [str(candidate)], None
+    cli = shutil.which("worklog")
+    if cli:
+        return [cli, "project"], None
+    return None, "no WORKLOG_BIN, no worklog CLI on PATH, and no worklog skill at %s" % ", ".join(
         str(r) for r in roots
     )
 
@@ -220,11 +224,11 @@ def queue_line(project):
     # not an idle one. Reporting it as "off" -- the same word used when no
     # --project was passed -- hides a mistyped or wrongly-pointed WORKLOG_BIN
     # behind a cell that reads as "nothing to do here".
-    project_sh, why = resolve_project_sh()
-    if project_sh is None:
+    project_cmd, why = resolve_project_cmd()
+    if project_cmd is None:
         return "queue: error=%s" % cell(why), None
     try:
-        proc = run_probe([str(project_sh), "next", project, "--json"], QUEUE_TIMEOUT)
+        proc = run_probe(project_cmd + ["next", project, "--json"], QUEUE_TIMEOUT)
     except subprocess.TimeoutExpired:
         return "queue: error=timeout", None
     except OSError as exc:

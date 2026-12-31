@@ -38,12 +38,12 @@ while [[ $# -gt 0 ]]; do
     --rename=*)  RENAME_FROM="${1#--rename=}" ;;
     --include=*) INCLUDES+=("${1#--include=}") ;;
     --evidence=*) EVIDENCE+=("${1#--evidence=}") ;;
-    --status)    STATUS="$2"; shift ;;
-    --next)      NEXT="$2"; shift ;;
-    --pr)        PR="$2"; shift ;;
-    --rename)    RENAME_FROM="$2"; shift ;;
-    --include)   INCLUDES+=("$2"); shift ;;
-    --evidence)  EVIDENCE+=("$2"); shift ;;
+    --status)    STATUS="${2:?--status requires a value}"; shift ;;
+    --next)      NEXT="${2:?--next requires a value}"; shift ;;
+    --pr)        PR="${2:?--pr requires a value}"; shift ;;
+    --rename)    RENAME_FROM="${2:?--rename requires a value}"; shift ;;
+    --include)   INCLUDES+=("${2:?--include requires a value}"); shift ;;
+    --evidence)  EVIDENCE+=("${2:?--evidence requires a value}"); shift ;;
     -h|--help)
       cat <<EOF
 usage: checkpoint.sh <slug> [--status=X] [--next="..."] [--pr=N]
@@ -79,7 +79,7 @@ fi
 if [[ "$STATUS" == "archived" ]]; then
   cat >&2 <<EOF
 checkpoint: --status=archived is the wrong tool. Use:
-  "$SCRIPT_DIR/archive.sh" $SLUG --reason=<shipped|superseded|abandoned|merged|obsolete>
+  "$SCRIPT_DIR/archive.sh" $SLUG --reason=<shipped|superseded|abandoned|merged|obsolete|declined>
   "$SCRIPT_DIR/archive.sh" moves active/ → archive/, clears next_action, runs the
 orphan-check, prepends the Archived line to ## Context, and emits the
 retro prompt. checkpoint.sh would only flip frontmatter and leave a

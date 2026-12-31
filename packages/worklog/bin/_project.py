@@ -83,7 +83,7 @@ def render_project_body(slug: str, goal: str, objective: str, stale_after: str,
     "owner: " + ldap,
     f"created: {today}",
     f"last_updated: {today}",
-    f"next_action: {yaml_quote('Kick off — claim first eligible child task with bin/project.sh next ' + slug)}",
+    f"next_action: {yaml_quote('Kick off — claim first eligible child task with worklog project next ' + slug)}",
     f"goal: {yaml_quote(goal)}",
     f"objective: {yaml_quote(objective)}",
     "mutex:",
@@ -126,7 +126,7 @@ def render_project_body(slug: str, goal: str, objective: str, stale_after: str,
     "",
     "## Next",
     "",
-    f"- [ ] Run `bin/project.sh next {slug}` to pick the first claim-eligible child.",
+    f"- [ ] Run `worklog project next {slug}` to pick the first claim-eligible child.",
     "",
   ]
   return "\n".join(lines) + "\n"
@@ -157,7 +157,7 @@ def render_child_body(child_slug: str, parent_slug: str, ldap: str, today: str,
     "",
     "## Next",
     "",
-    "- [ ] Claim via `bin/project.sh claim " + child_slug + "` (phase 2)",
+    "- [ ] Claim via `worklog project claim " + child_slug + "` (phase 2)",
     "",
   ]
   return "\n".join(lines) + "\n"
@@ -504,6 +504,7 @@ def cmd_plan_add_child() -> None:
                                      child_slug, deps,
                                      kind_raw or None, today)
   child_repos = repos or (pfm.get("repos") if isinstance(pfm.get("repos"), list) else [])
+  child_status = (cfm.get("status") or "draft") if adopt else "draft"
   plan = {
     "mode": "adopt" if adopt else "create",
     "project_slug": proj_slug,
@@ -527,7 +528,7 @@ def cmd_plan_add_child() -> None:
       "Worklog-Kind: project",
       f"Worklog-Slug: {child_slug}",
       f"Worklog-Kind: {kind}",
-      "Worklog-Status: draft",
+      f"Worklog-Status: {child_status}",
     ]),
   }
   if not adopt:
