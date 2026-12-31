@@ -8,7 +8,7 @@ For a specific workflow choose from [the manifest](manifest/skills.yaml).
 
 ## Try one skill
 
-Use Bash and Python 3 with PyYAML. From a stable checkout, run
+From a stable checkout with Bash and Python 3.10+ with PyYAML, run
 
 ```bash
 bin/install-skills.sh --dry-run karpathy-guidelines
@@ -25,31 +25,27 @@ karpathy-guidelines. State the constraints and the check the change must pass.
 | OpenCode | Shared `~/.agents/skills` or Claude compatibility directory |
 | Cursor | `~/.cursor/skills` |
 
-Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
+If the preview asks for Python or PyYAML, run `bin/install-runtime-deps.sh` and retry. Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
 
 ## Install the environment
 
-Back up local configuration. From the checkout root, use Bash and check
-[the Python and PyYAML prerequisite](SETUP-CLAUDE.md#prerequisites) before
-`bin/install.sh --dry-run`. Wire the clone's Git hooks with
-`bin/install-hooks.sh --write`, then run `bin/install.sh` for dependencies,
-default skills, OpenCode agents and Fleet hooks. Go 1.24 or newer is needed
-to build Worklog and Fleet. Full Fleet setup needs a running [herdr-core](https://herdr.dev/core/)
-and a supported harness such as Codex or OpenCode on PATH. On a fresh shell,
-put `$HOME/.local/bin` on PATH
-if your shell profile has not added it. Keep credentials
-[local](docs/machine-local-secrets.md).
+Choose a route from the checkout root.
 
-Use `bin/install-skills.sh` alone for default manifest skills. Name an
-optional skill to install it, for example `bin/install-skills.sh job-search`.
+| Goal | Command |
+| --- | --- |
+| Prepare development tools and default manifest skills | `bin/install.sh --core` |
+| Preview core setup with existing Python and PyYAML | `bin/install.sh --core --dry-run` |
+| Add one skill | `bin/install-skills.sh <name>` |
+| Configure Git hooks for this clone | `bin/install-hooks.sh --write` |
+| Run the legacy automation, including Worklog and client setup | `bin/install.sh` |
 
-Build the Worklog CLI with `bin/install-worklog.sh --cli-only`. See the
-[Worklog package](packages/worklog/README.md) for setup and compatibility.
+The legacy route needs Go 1.24+ for Worklog and Fleet and an explicit
+Worklog vault selection when joining a vault. Use `--no-worklog` or
+`--no-gws` to skip those stages. Coder uses root `./install.sh` to project
+bundled skills and home configuration and repair links on later starts.
 
-Coder workspaces invoke the root `./install.sh` to install home dotfiles and
-app configuration. It links every bundled skill, including optional ones,
-and removes dangling links into this checkout's `skills/`. For upgrades and
-local skill overrides see [skill setup](SETUP-CLAUDE.md#upgrade).
+For platform verification, Python recovery and the optional commands each
+skill needs, see [development skill setup](SETUP-CLAUDE.md).
 
 ## Contribute
 

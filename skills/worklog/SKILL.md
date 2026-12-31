@@ -33,9 +33,13 @@ flags detail: see modes/<name>.md
 
 ## Mode routing
 
-Read only `modes/<mode>.md` for the selected mode. Use the installed `worklog`
-CLI in the target clone's environment. Read the [preamble reference](references/preamble.md)
-when running a preamble or resolving the clone environment.
+Read only `modes/<mode>.md` for the selected mode. If the mode uses the CLI,
+check `command -v worklog` before operating on a vault. If it is missing, use
+Go 1.24+ and run `bin/install-worklog.sh --cli-only` from the dotfiles checkout.
+If needed, add `export PATH="$HOME/.local/bin:$PATH"` to the shell configuration
+for this terminal or agent and open a new shell. Check `worklog help` before
+selecting a vault. Read the [preamble reference](references/preamble.md) when
+running a preamble or resolving the clone environment.
 
 - `init`: select the `--light` preamble by default or with `--light`.
   An explicit `--full` selects the full preamble.

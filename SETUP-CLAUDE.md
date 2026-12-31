@@ -1,14 +1,40 @@
 # Set up development skills
 
-[Prerequisites](#prerequisites) · [Verify](#check-the-installation) · [Upgrade](#upgrade)
+[Prerequisites](#prerequisites) · [First use](#first-use) · [Verify](#check-the-installation) · [Upgrade](#upgrade) · [Platforms](#platforms)
 
 ## Prerequisites
 
-Clone to a stable path and use Bash, Python 3 and PyYAML. On WSL use the
-Linux checkout and Linux tools. For both installers' previews run
-`python3 -c 'import yaml'`. If PyYAML is missing, install it with your
-package manager or into an active Python virtual environment. A dry run
-skips dependency installation. For one skill follow the [quick start](README.md#try-one-skill).
+Clone to a stable path. Run `bin/install.sh --core` to prepare the baseline
+tools and default skills. For package, venv, or release installation in a
+noninteractive shell, set `INSTALL_RUNTIME_DEPS_YES=1` when invoking that
+command. Use `--skip-deps` with existing prerequisites. A preview requires
+working Python 3.10+ with PyYAML and performs no provisioning.
+
+Setup reuses working caller Python when possible. When an isolated Python is
+needed, setup uses `$HOME/.local/share/dotfiles/python/bin/python3`. Skill
+installation, doctor and Worklog use this path when the managed runtime exists.
+To fix a Python or PyYAML error, run `bin/install-runtime-deps.sh`. On macOS,
+if setup cannot find usable Homebrew Python, run `brew install python` first.
+
+If a terminal or agent cannot find commands installed to `~/.local/bin`, add
+this line to its shell configuration and open a new shell.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## First use
+
+| Task | Check and setup |
+| --- | --- |
+| Install, preview or diagnose skills, or use Worklog YAML helpers | Run `bin/install-skills.sh --dry-run <name>` to check the Python selection and target paths. Run `bin/install-runtime-deps.sh` to prepare prerequisites. |
+| Use the Worklog CLI | Check `command -v worklog`. With Go 1.24+, run `bin/install-worklog.sh --cli-only` if absent or after moving the checkout. Check `worklog help`, then use Worklog’s setup to select or join a vault separately. |
+| Manage Fleet sessions or use Fleet-backed routing | Check `command -v fleet`. With Go 1.24+, run `bin/install-herdr.sh` if absent. Use `fleet doctor` to check the user-installed herdr-core and chosen harness. Configure client login and hooks when needed. |
+| Review, digest, ship or push | Use the project’s forge CLI (`gh` or `glab`) and verify the account for the target clone. Runtime setup provides Git, gh, jq, rg, direnv and gitleaks. Run `bin/install-hooks.sh --write` to configure clone hooks. Forge login and project identity are user-managed. |
+| Browser setup, form filling or LinkedIn sourcing | Check `browser-use --version`. Run `skills/browser-use-setup/bin/install-browser-use.sh`, adding `--bootstrap-uv` if you choose to install uv. The browser, CDP URL, profile, login and vendor skill registration are separate. |
+| Bulk or rendered crawling | Run `python3 skills/fast-crawl/bin/fcrawl.py doctor`. Run `skills/fast-crawl/bin/install-fast-crawl.sh` for the default engines or pass `--engines crawl4ai` after setting up uv. |
+| Job application using a Google Drive source | Check `gws --version`. Run `bin/install-gws.sh` if needed and complete OAuth separately, or use the manual PDF path. Public job boards use Python and HTTP. |
+| Artifact checks and other script-backed skills | Follow the invoked helper’s prerequisites. For artifact-gate design review, preview with `bin/install-impeccable.sh` and pass `--write` to apply. Follow the loop driver, optional MCP server and provider setup guides when needed. Slack and model accounts, API keys and project-specific Go tooling are user-managed. |
 
 ## Check the installation
 
@@ -43,6 +69,16 @@ skill name. This installs the default set and prunes the dangling managed
 `agentic-dev` link. If you only install one skill, inspect the old link
 separately. Coder prunes dangling links into its checkout on a normal rerun.
 
-Separate copies and links to other locations stay in place. To deactivate an
-intentional copy, move it out of the host's skill roots or disable it in that
-host. Use `karpathy-guidelines` for new development work.
+User-owned copies and links to other locations stay in place. The installer
+reports each refused skill and finishes other eligible installs. To use the
+bundled skill in an occupied location, move the existing entry out of the
+host’s skill roots and rerun setup. Use `CLAUDE_SKILLS_DIR` for a custom default
+Claude skill directory.
+
+## Platforms
+
+macOS arm64 and Linux arm64 are the validation targets. macOS shell fixtures
+exercise Bash 3.2 and the isolated Python route with an installed Homebrew
+interpreter. Linux guest checks cover GNU Bash and Ubuntu. Intel, WSL, other
+distro package provisioning, proprietary client sign-in and production Coder
+mounts have yet to be verified for this setup.
