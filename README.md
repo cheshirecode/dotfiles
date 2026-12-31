@@ -5,6 +5,8 @@ Use one set of skills in Claude Code, Codex and OpenCode. Start with
 a change and evidence. For a specific job, choose a skill directly from
 [the manifest](manifest/skills.yaml).
 
+[Quick start](#try-one-skill) · [Install](#install-the-environment) · [Contribute](#contribute) · [Repository layout](#ecosystem) · [Guides](#documentation)
+
 ## Try one skill
 
 Use Bash and Python 3 with PyYAML. From a stable checkout, run
@@ -14,21 +16,18 @@ bin/install-skills.sh --dry-run agentic-dev
 bin/install-skills.sh agentic-dev
 ```
 
-Start a fresh session in the project. Ask “Use agentic-dev to trace a failing
-test. Show the cause and a regression check. Stop before editing.” For an
-implementation, specify the behavior to change and what must stay the same.
-The skill resolves facts first, asks about open decisions and reports the
-checks it ran. It grants no permission to publish.
+Start a fresh session and ask agentic-dev to trace a failing test, propose
+a regression check, and stop before editing. For implementation, specify
+the requested change and constraints. Publishing requires separate permission.
 
 | Host | User skill directory |
 | --- | --- |
 | Claude Code | `~/.claude/skills` |
 | Codex | `~/.agents/skills` |
 | OpenCode | Shared `~/.agents/skills` or Claude compatibility directory |
+| Cursor | `~/.cursor/skills` |
 
-The installer also maintains Cursor links. Keep the checkout in place.
-If discovery fails, open the installed `agentic-dev/SKILL.md` directly and
-check the host's skill settings. See [setup](SETUP-CLAUDE.md) for details.
+Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
 
 ## Install the environment
 
@@ -42,8 +41,10 @@ optional skill to install it, for example `bin/install-skills.sh job-search`.
 
 Build the Worklog CLI with `bin/install-worklog.sh --cli-only`. See the
 [Worklog package](packages/worklog/README.md) for setup and compatibility.
-The separate root script `./install.sh` links every local skill, including
-optional ones. It removes dangling links that point into this repo's `skills/`.
+
+Coder workspaces invoke the root `./install.sh` to install home dotfiles and
+app configuration. It links every bundled skill, including optional ones,
+and removes dangling links into this checkout's `skills/`.
 
 ## Contribute
 
@@ -54,7 +55,12 @@ Add a regression test, run `tests/run.sh all` and check `bin/leak-guard.sh --tre
 
 ## Ecosystem
 
-In this repo:
+Root dotfiles, `.config/`, and `.cursor/` are sources for home and app
+configuration. Bash and zsh share `.shell_common`. `bin/` holds installers,
+launchers, and hooks.
+`tools/` holds repository checks and maintenance commands. `tests/run.sh`
+runs the repository suites locally and in CI. Repo-wide guides and decisions
+live in `docs/`. Package and skill references live with their components.
 
 - `skills/` — agent skills (loop-engineering, worklog, evidence-gate, council,
   ship-hygiene, …), each with tests wired into `tests/run.sh all`.
@@ -70,30 +76,15 @@ In this repo:
 - `packages/worklog-memory-mcp` — MCP agent-memory server over a worklog
   vault; wraps the sibling Worklog package's helpers (no cross-repo dependency).
 
-Satellite repos (each exists because its channel requires a standalone repo):
+Companion repositories ship through their own channels.
 
 - [evidence-gate-action](https://github.com/cheshirecode/evidence-gate-action)
-  — GitHub Actions Marketplace requires a dedicated repo with root
-  `action.yml`. Shares the evidence-kind contract with `skills/evidence-gate`.
+  publishes the skill's GitHub Marketplace action.
 - [transcript-export](https://github.com/cheshirecode/transcript-export)
-  — pre-commit.com hooks pin rev tags on the hook repo; PyPI package. Its
-  scrubber findings flow back here (worklog `scrub()` gained JWT/PEM from its
-  red-proof).
+  provides the pre-commit hook and PyPI package.
 - [srt-policy-packs](https://github.com/cheshirecode/srt-policy-packs)
-  — weekly fence-replay cron plus consumer drift wiring; the
-  [sandbox](https://github.com/cheshirecode/sandbox) vendors its
+  checks policy drift weekly and supplies the [sandbox](https://github.com/cheshirecode/sandbox)
   `generic-agent` pack.
-
-## Shell Configurations
-
-### Features
-
-- **Shared configuration**: Common functions and aliases in `.shell_common`
-- **SSH agent management**: Automatic SSH agent setup
-- **Git integration**: Enhanced git aliases and helpers
-- **NVM support**: Node Version Manager integration
-- **Docker helpers**: Cleanup and management aliases
-- **WSL compatibility**: Works seamlessly in WSL environments
 
 ## Documentation
 

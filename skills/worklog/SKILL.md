@@ -3,13 +3,14 @@ name: worklog
 description: Manage the shared _worklog journal across machines. Use /worklog MODE [args] for planning, status, context, sync and handoffs; bare /worklog or unknown args show help.
 ---
 
-# worklog
+# Worklog
 
-Single entry point for the shared `_worklog` protocol. Canonical protocol lives in `_worklog/AGENTS.md`. This file is a thin router. Mode detail lives in `modes/<name>.md`; the compact protocol reference lives in `references/protocol.md`. Load both only when routed below.
+[Help](#help) · [Mode routing](#mode-routing) · [Maintenance](#maintenance)
 
-## Routing — first thing, before anything else
+## Help
 
-Parse the first argument. If empty, `help`, `-h`, `--help`, or unknown, print the menu verbatim and **stop** — no preamble, no tool calls, no file reads.
+Parse the first argument. If it is empty, `help`, `-h`, `--help`, or unknown,
+print this menu verbatim and stop. Make no tool calls or file reads.
 
 ```
 /worklog — shared cross-machine work journal
@@ -30,43 +31,28 @@ Parse the first argument. If empty, `help`, `-h`, `--help`, or unknown, print th
 flags detail: see modes/<name>.md
 ```
 
-Once a known mode is parsed: run preamble (per table), read `modes/<mode>.md`, follow it. Read `references/protocol.md` only when the table says so or the selected mode explicitly directs it. Do not preload other mode or reference files.
+## Mode routing
 
-## Mode → preamble requirement
+Read only `modes/<mode>.md` for the selected mode. Use the installed `worklog`
+CLI in the target clone's environment. Read the [preamble reference](references/preamble.md)
+when running a preamble or resolving the clone environment.
 
-| Mode    | Preamble | `references/protocol.md` | Reads AGENTS.md? | lessons.md? |
-|---------|----------|--------------------------|------------------|-------------|
-| init    | `--minimal` (default and `--light`); `--full` (explicit `--full`) | no | yes | no |
-| sync    | `--full` | only when creating or hand-editing a task | only for an edge case the reference does not answer | no |
-| status  | `--minimal` | no                    | no               | no |
-| context | `--minimal` | no                    | no               | no |
-| plan    | none     | no                       | no               | no |
-| spawn   | none     | no                       | no               | no |
-| export  | none     | no                       | no               | no |
-| import  | none     | no                       | no               | no |
-| lint    | none     | no                       | no               | no |
-| project | none for supported `--dry-run`; `--minimal` (read-only subs: `list`, `verify`, `next`); `--full` (mutating: `new`, `add-child`, `claim`, `release`, `reap`) | no | no | no |
-| review  | none     | no                       | yes              | full |
+- `init`: select `--minimal` (default and `--light`) or `--full` (explicit `--full`).
+  Follow the mode's bootstrap path if no vault resolves. Read the vault's `AGENTS.md`.
+- `status`, `context`: minimal preamble.
+- `sync`: full preamble. [Sync mode](modes/sync.md) selects the save path and task-writing reference.
+- `project`: follow the selected subcommand's preamble in [project mode](modes/project.md).
+- `review`: no preamble. Read the vault's `AGENTS.md` and `docs/lessons.md`.
+- Other modes: no preamble or additional reading unless the selected mode asks.
 
-## Run the CLI in the target clone
+The vault's `AGENTS.md` owns the protocol. Follow the selected mode's tracker rules.
+If a helper fails, report its error verbatim and stop. Sync lint warnings are advisory.
 
-Read [references/preamble.md](references/preamble.md) for environment loading,
-the mode's preamble, and tracker hydration. Use the installed `worklog`
-binary for deterministic commands. Each clone supplies its own data path
-and identity.
-
-Follow [references/protocol.md](references/protocol.md) when writing task
-files. Keep durable decisions and specs in Worklog, current execution in
-Fleet, and only resume pointers in bridge notes.
-
-## Skill maintenance opt-in
+## Maintenance
 
 For brittle outputs, invoke `$example-led-instructions`: 0/1/few-shot gate, max 1-3 examples, skip if obvious.
 
 Do not invoke it for normal `/worklog` runtime.
 
-## Codex / Cursor / other agents
-
-Codex agents may invoke this skill directly. Hydrate live progress with Codex `update_plan` wherever this protocol says Claude Code should use `TaskCreate`; `modes/init.md`, `modes/context.md`, and `modes/sync.md` carry the mode-specific tracker rules.
-
-Cursor and other agents without this skill should read `README.md` and `AGENTS.md` directly. Subcommand hints for them live in `README.md` § Helpers — keep that list in sync with the menu above when modes change.
+Agents without this skill use the vault's `README.md` and `AGENTS.md`.
+Keep the README's helper list in sync when adding or removing modes.

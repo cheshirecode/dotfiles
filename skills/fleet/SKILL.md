@@ -1,62 +1,33 @@
 ---
 name: fleet
-description: "Drive a model- and harness-agnostic fleet of persistent agent sessions through herdr-core (new, ls, read, send, stop, close, report, agent-exec) using fleet-* templates."
+description: Launch, inspect, steer, and coordinate persistent coding-agent sessions through herdr-core.
 ---
 
-# fleet
+# Fleet
 
-`fleet` (Go binary from `packages/fleet/`) manages persistent child agent
-sessions through `herdr-core` (`hc`), regardless of CLI harness (`claude`,
-`codex`, `opencode`, `gemini`, `agy`, or custom) or model.
+[Session work](#session-work) · [Read by task](#read-by-task)
 
-## Commands
+## Session work
 
-| Need | Run |
-| --- | --- |
-| Check ground | `fleet doctor` |
-| Link templates | `fleet setup [--dry-run]` |
-| Launch a session | `fleet new [--role NAME] [--harness CMD] [--model ID] [--brief FILE | --worklog-context FILE] [--lineage ID] [--worktree] [--on MACHINE] [--max-tabs N] -- TASK...` |
-| List / hierarchy | `fleet ls [--all] [--json]` / `fleet tree [--all] [--json]` |
-| Wait without polling | `fleet await [--children all|any | --pr N | --run ID [--repo O/R]]` |
-| Context telemetry | `fleet telemetry NAME [--json]` |
-| Inspect one | `fleet get NAME` |
-| Read output | `fleet read NAME [--lines N]` |
-| Steer a session | `fleet send NAME "additional instruction"` |
-| Interrupt turn | `fleet stop NAME` |
-| Kill and remove | `fleet close NAME` |
-| Report (child-side) | `fleet report "result or blocker"` |
-| Current depth | `fleet gen` |
-| Preview resolution | `fleet agent-exec [--lane NAME] --print-cmd` |
-| Respawn ready / busy | `fleet ready-to-cycle [--note TEXT] [--worklog-slug SLUG]` / `fleet busy [--ttl 10m] [--reason TEXT] [--clear]` |
-| Bridge note (<= 3 KB) | `fleet bridge write\|read\|check [options]` |
+- Check the installation with `fleet doctor`. Preview template and hook setup with `fleet setup --dry-run`, then apply with `fleet setup`.
+- Start with `fleet new --brief FILE`. Include Goal, Done when, Report to, and Limits. For a Worklog context pack use `--worklog-context FILE`, or give exact task text after `--`. Use `--worktree` when the brief calls for isolation.
+- Verify the live record with `fleet get NAME`, including the requested harness. Use `fleet ls`, `fleet tree`, and `fleet read NAME` as needed. Wait with `fleet await`. Steer with `fleet send NAME "instruction"`.
+- Report with `fleet report progress "message"`, using `blocked`, `done`, or `failed` when appropriate. Keep reports within 300 characters and put long details in a file. A done report leaves the tab open for the parent to review and close.
+- Use `fleet stop NAME` to interrupt a turn and `fleet close NAME` to remove a reviewed session. The parent verifies and ports changes. Workers commit or push only with explicit authority.
 
-Role templates: `fleet-coder` (default), `fleet-mechanic`, `fleet-reviewer`,
-`fleet-orchestrator`. Short aliases (`coder`, `mechanic`, `reviewer`,
-`orchestrator`) resolve to `fleet-<name>` when installed.
+If launch reports `first_message.sent: false`, check the live screen before
+intervening. Fleet has a settle and fingerprint check to avoid double delivery.
+Sessions outlive the parent by default. Use `--bound` to bind one to a live owner.
+The generation cap defaults to two. Generation and tab-cap refusals exit with code 3.
 
-## Harness and model selection
+## Read by task
 
-`fleet agent-exec` resolves harness and model in strict precedence:
-
-1. Explicit CLI flags (`--harness`, `--model`, `--lane`)
-2. Herdr terminal labels (`fleet.harness`, `fleet.model`, `fleet.lane`)
-3. Config file `${HERDR_FLEET_CONFIG:-${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config}`:
-   - `LANE_<UPPER_SHORT_LANE>_HARNESS` / `LANE_<UPPER_SHORT_LANE>_MODEL`
-   - `HARNESS_<KEY>_SETTLE` / `HARNESS_<KEY>_ARGS` (per-harness startup settle seconds and extra flags; defaults: `opencode` 4s, `agy` 12s)
-   - `RESPAWN_TOKENS` (default `150000`, reported by `fleet telemetry`)
-   - `DEFAULT_HARNESS` / `DEFAULT_MODEL`
-   - `HARNESS_ORDER` (default: `claude opencode codex gemini agy`)
-   - `MAX_TABS` (optional concurrent `fl*` session cap)
-4. Environment variables (`HERDR_HARNESS`, `HERDR_MODEL`, `HERDR_HARNESS_ORDER`)
-5. First executable found on `PATH` from `HARNESS_ORDER`
-
-## Rules
-
-- Pass a structured `--brief FILE` (`Goal`, `Done when`, `Report to`, `Limits`) or exact task text after `--`.
-- Status-silent TUIs withhold the launch task (`first_message.sent: false`); `fleet new` waits the per-harness settle window (`HERDR_FLEET_SETTLE_<KEY>` > `HARNESS_<KEY>_SETTLE` > `HERDR_FLEET_SETTLE` > default), checks screen fingerprint to avoid duplicate sends, and delivers once via `hc send` only if still missing. Never blind-resend.
-- Children never commit or push. Verify results yourself, port changes, and commit by concern.
-- `fleet new` refuses at `--gen-cap` (default `2`, exit `3`) and `--max-tabs` (exit `3`).
-- Children die with their parent unless launched with `--outlive`.
-- Children report back via `fleet report "result or blocker"` (exit `3` if parentless).
-- Durable context goes to `worklog-memory`, never chat history. Bridge notes and harness startup memory files are hard-capped at `<= 3072` bytes across every harness in `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
-- Busy sessions defer auto-respawn via `fleet busy` (bounded lease, default `10m`, max `60m`) and signal safe boundaries via `fleet ready-to-cycle` (pairs with `fleet bridge write` when `--note`/`--worklog-slug` is supplied).
+- **Routing** — preview harness and model selection with `fleet route --lane LANE`.
+  To inspect the resolved launcher, use `fleet agent-exec --print-cmd`.
+  For overrides read [routing precedence](../../packages/fleet/docs/adr/0025-deterministic-harness-and-model-routing.md#1-explicit-deterministic-precedence).
+- **Respawn** — inspect `fleet telemetry NAME`. Use `fleet busy` for a bounded
+  deferral and `fleet ready-to-cycle` at a safe boundary. See the [respawn decision](../../packages/fleet/docs/adr/0008-script-first-context-budget-and-stateless-respawn.md).
+- **Handoff** — keep durable context in Worklog and resume pointers in `fleet bridge`.
+  Bridge and startup memory each have a 3,072-byte cap. See the [bridge contract](../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md).
+- **Install or configure** — see the [Fleet package guide](../../packages/fleet/README.md).
+  For other commands or flags use the installed binary's `fleet --help`.

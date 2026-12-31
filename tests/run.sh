@@ -277,10 +277,10 @@ required_modes = {
 missing_modes = sorted(mode for mode in required_modes if not (skill / "modes" / f"{mode}.md").is_file())
 checks = {
     "thin root": len(root.splitlines()) <= 120,
-    "protocol route": "read `references/protocol.md` only when the table says so" in root.lower(),
-    "no eager references": "Do not preload other mode or reference files" in root,
-    "sync conditional route": "only when creating or hand-editing a task" in root,
-    "sync reads protocol before task writes": "Read `references/protocol.md`" in sync,
+    "root selects one mode": "Read only `modes/<mode>.md` for the selected mode" in root,
+    "root does not preload task protocol": "references/protocol.md" not in root,
+    "sync reads protocol before task writes": "Before creating or hand-editing a task, read the [task protocol](../references/protocol.md)" in sync,
+    "sync skips protocol for checkpoint": "Skip this read for an existing-slug checkpoint that only invokes a helper" in sync,
     "ownership boundary moved": "Edit only `$WORKLOG_REPO/people/$LDAP/`" in protocol,
     "ownership boundary not duplicated": "Edit only `$WORKLOG_REPO/people/$LDAP/`" not in root,
     "export carries references": export_setup.count("worklog/references/*.md") == 2,
