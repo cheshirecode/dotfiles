@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cheshirecode/fleet/internal/board"
 	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
@@ -3271,6 +3272,19 @@ func hasPendingQueueWork(stateDir string) (bool, string) {
 		}
 		if queued > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d queued start(s)", queued))
+		}
+	}
+
+	// Check board snapshot: <stateDir>/board.json (read-only, zero exec).
+	if snap, readState, err := board.ReadSnapshotOnly(stateDir); err == nil && readState == board.ReadStateOK && snap != nil {
+		ready := 0
+		for _, card := range snap.Cards {
+			if strings.ToLower(strings.TrimSpace(card.Column)) == board.ColumnReady {
+				ready++
+			}
+		}
+		if ready > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d ready board card(s)", ready))
 		}
 	}
 
