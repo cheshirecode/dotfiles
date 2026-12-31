@@ -63,7 +63,8 @@ func TestHandbackPreflightScript(t *testing.T) {
 	notFound := func(string) (string, error) { return "", os.ErrNotExist }
 	emptyGetenv := func(string) string { return "" }
 	home := func() (string, error) { return "/home/tester", nil }
-	exeDir := func() (string, error) { return "/home/user/.local/bin", nil }
+	emptyExeDir := filepath.Join(t.TempDir(), "bin")
+	exeDir := func() (string, error) { return emptyExeDir, nil }
 
 	t.Run("explicit HERDR_HANDBACK_PREFLIGHT wins verbatim", func(t *testing.T) {
 		t.Parallel()
