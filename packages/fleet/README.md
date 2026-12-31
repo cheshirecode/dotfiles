@@ -50,6 +50,7 @@ packages/fleet/
 │   ├── lineage/       # Lineage hierarchy and generation cap tracking
 │   ├── mail/          # Station mail envelopes and triage helpers
 │   ├── merge/         # Optimistic batch merge queue for worktrees
+│   ├── pending/       # Read-only unified pending-work feed (board, start, merge)
 │   ├── quota/         # Quota tracking and backoff helpers
 │   ├── router/        # Deterministic harness/model routing and catalog cache
 │   ├── serve/         # Event-driven read-only live fleet dashboard
