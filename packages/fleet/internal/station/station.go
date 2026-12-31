@@ -876,6 +876,7 @@ type Server struct {
 	mailRings          map[string]time.Time
 	wakeDebounceWindow time.Duration
 	wakeStates         map[string]wakeTrack
+	cmdDeadlineWarned  map[string]int64
 	// lastLifecycles caches the last verified lifecycle per terminal address
 	// so transient hc get failures preserve known bound/legacy-bound state
 	// instead of silently misclassifying a terminal as independent.
@@ -1032,6 +1033,7 @@ func NewServer(cfg ServerConfig) *Server {
 		mailRings:          map[string]time.Time{},
 		wakeDebounceWindow: wakeDebounceWindow,
 		wakeStates:         map[string]wakeTrack{},
+		cmdDeadlineWarned:  map[string]int64{},
 		lastLifecycles:     map[string]string{},
 		quotaInterval:      quotaInterval,
 		quotaFunc:          quotaFunc,
@@ -1968,6 +1970,9 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	// ADR-0024: evaluate the fail-closed idle-close gate before the respawn
 	// loop, so a finished leaf worker is closed rather than respawned.
 	s.evaluateIdleClosesWithSnapshot(ctx, snaps, now, ts)
+	// Evaluate non-LLM command-tab deadlines separately so fleet.kind=cmd tabs
+	// remain excluded from isFleetPeer, LLM budgets, idle-close, and auto-respawn.
+	s.checkCmdDeadlines(ts, now)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
@@ -2910,6 +2915,100 @@ func (s *Server) peerAbsentForWake(snap BudgetSnapshot) bool {
 		return false
 	}
 	return retired[addr]
+}
+
+// checkCmdDeadlines emits one debounced system advisory mail to
+// fleet.parent_lineage when a live fleet.kind=cmd tab reaches or passes its
+// fleet.deadline_ms label. It never closes or respawns the tab, and stays
+// outside isFleetPeer so cmd tabs remain excluded from LLM budgets, idle-close,
+// and auto-respawn.
+func (s *Server) checkCmdDeadlines(ts *tickSnapshot, now time.Time) {
+	if ts == nil {
+		return
+	}
+	nowMs := now.UnixMilli()
+	seen := make(map[string]bool, len(ts.terms))
+	type notice struct {
+		addr      string
+		name      string
+		parentLin string
+		deadline  int64
+	}
+	var pending []notice
+
+	s.budgetMu.Lock()
+	if s.cmdDeadlineWarned == nil {
+		s.cmdDeadlineWarned = map[string]int64{}
+	}
+	for _, detail := range ts.terms {
+		addr := strings.TrimSpace(detail.Address)
+		if addr == "" {
+			continue
+		}
+		if detail.State != "" && detail.State != "live" {
+			continue
+		}
+		if detail.Labels["fleet.kind"] != "cmd" {
+			continue
+		}
+		seen[addr] = true
+		parentLin := strings.TrimSpace(detail.Labels["fleet.parent_lineage"])
+		if parentLin == "" {
+			continue
+		}
+		rawDeadline := strings.TrimSpace(detail.Labels["fleet.deadline_ms"])
+		if rawDeadline == "" {
+			continue
+		}
+		deadlineMs, err := strconv.ParseInt(rawDeadline, 10, 64)
+		if err != nil || deadlineMs <= 0 || nowMs < deadlineMs {
+			continue
+		}
+		if warned, ok := s.cmdDeadlineWarned[addr]; ok && warned == deadlineMs {
+			continue
+		}
+		pending = append(pending, notice{
+			addr:      addr,
+			name:      strings.TrimSpace(detail.Name),
+			parentLin: parentLin,
+			deadline:  deadlineMs,
+		})
+	}
+	for addr := range s.cmdDeadlineWarned {
+		if !seen[addr] {
+			delete(s.cmdDeadlineWarned, addr)
+		}
+	}
+	s.budgetMu.Unlock()
+
+	if len(pending) == 0 || strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	notified := false
+	for _, n := range pending {
+		label := n.addr
+		if n.name != "" {
+			label = fmt.Sprintf("%s (%s)", n.name, n.addr)
+		}
+		body := fmt.Sprintf("cmd tab %s exceeded deadline (fleet.deadline_ms=%d)", label, n.deadline)
+		if _, err := mail.Append(s.stateDir, n.parentLin, mail.Message{
+			From:    "station",
+			To:      n.parentLin,
+			Kind:    systemNoticeKind,
+			Body:    body,
+			PeerRef: n.addr,
+		}); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "station: cmd deadline advisory for %s to %s failed: %v\n", n.addr, n.parentLin, err)
+			continue
+		}
+		s.budgetMu.Lock()
+		s.cmdDeadlineWarned[n.addr] = n.deadline
+		s.budgetMu.Unlock()
+		notified = true
+	}
+	if notified {
+		s.triggerMailNotify()
+	}
 }
 
 // maybeNotifyPeerState emits a debounced parent notification when a peer

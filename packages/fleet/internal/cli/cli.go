@@ -2021,9 +2021,11 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 		space   string
 		noSpace bool
 		on      string
-		labels  []string
-		jsonOut bool
-		argv    []string
+		labels     []string
+		timeoutRaw string
+		timeoutSet bool
+		jsonOut    bool
+		argv       []string
 	)
 	hasDoubleDash := false
 	for i := 0; i < len(args); i++ {
@@ -2091,10 +2093,20 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 			i = next
 		case strings.HasPrefix(arg, "--label="):
 			labels = append(labels, strings.TrimPrefix(arg, "--label="))
+		case arg == "--timeout":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+				return 2
+			}
+			timeoutRaw, timeoutSet, i = v, true, next
+		case strings.HasPrefix(arg, "--timeout="):
+			timeoutRaw = strings.TrimPrefix(arg, "--timeout=")
+			timeoutSet = true
 		case arg == "--json":
 			jsonOut = true
 		case arg == "-h", arg == "--help":
-			_, _ = fmt.Fprintf(deps.Stdout, "usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>\n\nEnv:\n  %s=N   Max concurrent live fleet.kind=cmd tabs (default %d; 0 disables)\n", EnvMaxCmdTabs, DefaultMaxCmdTabs)
+			_, _ = fmt.Fprintf(deps.Stdout, "usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--timeout DUR] [--label K=V] [--json] -- <command...>\n\nEnv:\n  %s=N   Max concurrent live fleet.kind=cmd tabs (default %d; 0 disables)\n", EnvMaxCmdTabs, DefaultMaxCmdTabs)
 			return 0
 		default:
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: unknown option %s (put command after --)\n", arg)
@@ -2102,8 +2114,18 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	if !hasDoubleDash || len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: run: usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: run: usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--timeout DUR] [--label K=V] [--json] -- <command...>")
 		return 2
+	}
+
+	var timeoutDur time.Duration
+	if timeoutSet {
+		d, err := time.ParseDuration(strings.TrimSpace(timeoutRaw))
+		if err != nil || d <= 0 {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: --timeout must be a positive duration, got %q\n", timeoutRaw)
+			return 2
+		}
+		timeoutDur = d
 	}
 
 	maxCmdTabs, err := resolveMaxCmdTabs(deps.Getenv)
@@ -2138,7 +2160,7 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 
 	// Non-LLM command tabs carry fleet.kind=cmd and MUST NOT carry fleet=1 so
 	// they do not count toward LLM --max-tabs or get treated as LLM sessions.
-	runLabels := make([]string, 0, len(labels)+3)
+	runLabels := make([]string, 0, len(labels)+4)
 	if !hasLabelKey(labels, "fleet.kind") {
 		runLabels = append(runLabels, "fleet.kind=cmd")
 	}
@@ -2147,6 +2169,10 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 	}
 	if parentLineage != "" && !hasLabelKey(labels, "fleet.parent_lineage") {
 		runLabels = append(runLabels, "fleet.parent_lineage="+parentLineage)
+	}
+	if timeoutDur > 0 && !hasLabelKey(labels, "fleet.deadline_ms") {
+		deadlineMs := time.Now().Add(timeoutDur).UnixMilli()
+		runLabels = append(runLabels, "fleet.deadline_ms="+strconv.FormatInt(deadlineMs, 10))
 	}
 	runLabels = append(runLabels, labels...)
 
@@ -3932,6 +3958,14 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 3
 	}
+	deliverBody := msgBody
+	if term.Labels["fleet.kind"] == "cmd" {
+		addr := term.Address
+		if addr == "" {
+			addr = termID
+		}
+		deliverBody = fmt.Sprintf("[%s] %s", addr, msgBody)
+	}
 	target := term.Parent
 	isBound := station.DeriveLifecycle(term.Labels, term.DiesWithParent()) == "bound"
 	// ADR-0014 §2 / ADR-0022: bound sessions resolve term.Parent first, falling
@@ -3987,7 +4021,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 			}
 		}
 		if listErr == nil && len(matches) == 1 {
-			if _, deliverErr := deps.Client.Deliver(ctx, matches[0].Address, msgBody, hc.DeliverOptions{AllowNonFleet: true}); deliverErr == nil {
+			if _, deliverErr := deps.Client.Deliver(ctx, matches[0].Address, deliverBody, hc.DeliverOptions{AllowNonFleet: true}); deliverErr == nil {
 				if ackErr := mail.Ack(stateDir, parentLin, msg.ID); ackErr != nil {
 					_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: warning: ack %s: %v\n", msg.ID, ackErr)
 				}
@@ -4012,7 +4046,7 @@ func cmdReport(ctx context.Context, args []string, deps Deps) int {
 		_, _ = fmt.Fprintln(deps.Stderr, "report: no parent terminal to receive it — write findings to a file instead")
 		return 3
 	}
-	if _, err := deps.Client.Deliver(ctx, target, msgBody, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
+	if _, err := deps.Client.Deliver(ctx, target, deliverBody, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: report: %v\n", err)
 		return 1
 	}
