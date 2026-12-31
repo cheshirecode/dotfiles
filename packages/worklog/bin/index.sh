@@ -29,6 +29,7 @@ EOF
   *) echo "index.sh: unknown arg: $1" >&2; exit 2 ;;
 esac
 
+dotfiles_require_python "worklog index" || exit 1
 if [[ "$STDOUT" == "1" ]]; then
   exec python3 "$SCRIPT_DIR/_index.py"
 fi

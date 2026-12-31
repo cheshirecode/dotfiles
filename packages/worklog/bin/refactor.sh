@@ -35,6 +35,7 @@ if [[ -z "$NEW_SLUG" || -z "$OLD_SLUG" ]]; then
   exit 2
 fi
 
+dotfiles_require_python "worklog refactor" || exit 1
 if [[ "$APPLY" -eq 1 ]]; then
   verify_provenance || exit 1
 fi

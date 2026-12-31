@@ -50,6 +50,7 @@ esac
 
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"
+dotfiles_require_python "worklog project" || exit 1
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
 

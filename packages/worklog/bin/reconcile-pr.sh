@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"
+dotfiles_require_python "worklog reconcile-pr" || exit 1
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 
 exec python3 "$SCRIPT_DIR/_reconcile_pr.py" "$REPO_ROOT" "$@"

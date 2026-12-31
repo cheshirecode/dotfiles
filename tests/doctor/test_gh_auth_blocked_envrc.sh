@@ -32,8 +32,9 @@ trap 'rm -rf "$T"' EXIT
 # which is the blocked state. Do NOT `direnv deny` it: direnv 2.37 treats an
 # explicitly denied .envrc as "skip", runs the command with the caller's env
 # and prints no error, so the fixture would measure the caller's token.
-mkdir -p "$T/repo/bin"
+mkdir -p "$T/repo/bin" "$T/repo/packages/worklog/bin"
 cp "$DOCTOR" "$T/repo/bin/doctor.sh"
+cp "$ROOT/packages/worklog/bin/python-runtime.sh" "$T/repo/packages/worklog/bin/"
 printf 'export PROBE=1\n' > "$T/repo/.envrc"
 
 # Scrub the caller's direnv state and tokens. `direnv exec` first reverts the

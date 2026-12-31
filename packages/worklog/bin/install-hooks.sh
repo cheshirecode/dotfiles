@@ -175,7 +175,8 @@ fi
 if (( GIT_HOOKS_ONLY )); then
   echo "install-hooks: --git-hooks-only, leaving $SETTINGS untouched"
 else
-python3 - "$SETTINGS" "$AUTOSAVE" "$FLUSH" "$KERNELS" "$MODE" "$WRITE" "$REPO_ROOT" "$WORKLOG_LDAP_FROM_ENVRC" "$DISPATCH" "$GUARDS_DIR" <<'PY'
+dotfiles_require_python "worklog install-hooks" || exit 1
+"$DOTFILES_PYTHON" - "$SETTINGS" "$AUTOSAVE" "$FLUSH" "$KERNELS" "$MODE" "$WRITE" "$REPO_ROOT" "$WORKLOG_LDAP_FROM_ENVRC" "$DISPATCH" "$GUARDS_DIR" <<'PY'
 import json, os, pathlib, shlex, sys
 
 settings_path, autosave, flush, kernels, mode, write_flag, repo_root, worklog_ldap, dispatch, guards_dir = sys.argv[1:11]
@@ -227,7 +228,8 @@ def entry_references_worklog_script(entry):
 def build_command(script, event):
   command_path = shlex.quote(script)
   if script == dispatch:
-    return f"WORKLOG_GUARDS_PATH={shlex.quote(guards_dir)} python3 {command_path}"
+    runtime = shlex.quote(str(pathlib.Path(script).with_name("python-runtime.sh")))
+    return f"WORKLOG_GUARDS_PATH={shlex.quote(guards_dir)} {runtime} {command_path}"
   env_parts = [f"WORKLOG_REPO={shlex.quote(repo_root)}"]
   if worklog_ldap:
     env_parts.append(f"WORKLOG_LDAP={shlex.quote(worklog_ldap)}")

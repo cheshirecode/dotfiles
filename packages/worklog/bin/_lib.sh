@@ -2,6 +2,15 @@
 # Shared helpers for bin/ scripts. Source with `. "$(dirname "$0")/_lib.sh"`.
 # Not executable on its own.
 
+# shellcheck source=python-runtime.sh
+. "$(dirname "${BASH_SOURCE[0]}")/python-runtime.sh"
+if dotfiles_has_python_runtime; then
+  case "$PATH" in
+    "$DOTFILES_PYTHON_HOME/bin":*) ;;
+    *) export PATH="$DOTFILES_PYTHON_HOME/bin:$PATH" ;;
+  esac
+fi
+
 # Resolve the active worklog data repo. Precedence:
 #   1. $WORKLOG_REPO env (set by per-clone .envrc — the SoT)
 #   2. git rev-parse --show-toplevel, if cwd is inside a clone with people/

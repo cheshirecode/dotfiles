@@ -1,24 +1,17 @@
 #!/usr/bin/env bash
 # Install runtime dependencies the agent-skill bootstrap requires.
 #
-# Deps: python3 (≥3.10), gh, git, rg (ripgrep), jq, direnv, gitleaks.
-# Optional: gcloud (only if you'll talk to BigQuery / GCP).
-#
-# gitleaks backs the pre-push gate (bin/git-hooks/pre-push): without it the
-# gate fails closed and every push to a public remote is refused. On
-# brew/dnf it comes from the package manager; on apt/pacman/apk there is no
-# reliable package, so we install the upstream release binary to
-# ~/.local/bin (the documented method in docs/two-upstreams.md).
-#
-# Supports macOS (Homebrew) and Linux (apt / dnf / pacman / apk).
-# Windows users: run inside WSL2 — native Windows is best-effort only.
-#
-# Idempotent. Re-running on a fully-installed machine is a no-op.
+# Prepare Git, gh, rg, jq, direnv, gitleaks and Python 3.10+ with PyYAML.
+# Provisioning routes are documented in SETUP-CLAUDE.md.
+# Noninteractive installation requires INSTALL_RUNTIME_DEPS_YES=1.
 
 set -euo pipefail
 
-REQUIRED=(python3 gh git rg jq direnv gitleaks)
-OPTIONAL=(gcloud)
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=packages/worklog/bin/python-runtime.sh
+. "$REPO_ROOT/packages/worklog/bin/python-runtime.sh"
+
+REQUIRED=(gh git rg jq direnv gitleaks)
 
 detect_pkg_manager() {
   case "$(uname -s)" in
@@ -46,9 +39,11 @@ detect_pkg_manager() {
 pkg_for() {
   local tool="$1" pm="$2"
   case "$tool:$pm" in
-    rg:brew|rg:dnf|rg:pacman) echo ripgrep ;;
-    rg:apt) echo ripgrep ;;
-    rg:apk) echo ripgrep ;;
+    rg:*) echo ripgrep ;;
+    python3:pacman) echo python ;;
+    yaml:pacman) echo python-yaml ;;
+    yaml:apt|yaml:dnf) echo python3-yaml ;;
+    yaml:apk) echo py3-yaml ;;
     direnv:apt|direnv:dnf|direnv:pacman|direnv:apk) echo direnv ;;
     # No gitleaks package in apt/pacman (AUR only)/apk — release binary instead.
     gitleaks:apt|gitleaks:pacman|gitleaks:apk) echo "" ;;
@@ -58,79 +53,178 @@ pkg_for() {
 
 install_with() {
   local pm="$1"; shift
-  local pkgs=("$@")
-  case "$pm" in
-    brew)   brew install "${pkgs[@]}" ;;
-    apt)    sudo apt-get update -qq && sudo apt-get install -y "${pkgs[@]}" ;;
-    dnf)    sudo dnf install -y "${pkgs[@]}" ;;
-    pacman) sudo pacman -S --needed --noconfirm "${pkgs[@]}" ;;
-    apk)    sudo apk add --no-cache "${pkgs[@]}" ;;
-  esac
-}
-
-# gitleaks on a package manager that does not ship it: install the upstream
-# release binary into ~/.local/bin. Idempotent: a usable gitleaks on PATH
-# short-circuits before this is ever called.
-install_gitleaks_release() {
-  local version=8.30.1
-  local arch base dir
-  case "$(uname -m)" in
-    x86_64)  arch=x64 ;;
-    aarch64) arch=arm64 ;;
-    *) echo "install-runtime-deps: no gitleaks release for $(uname -m) — install manually from https://github.com/gitleaks/gitleaks/releases" >&2; return 1 ;;
-  esac
-  base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
-  dir="$HOME/.local/bin"
-  mkdir -p "$dir"
-  curl -fsSL "$base/gitleaks_${version}_linux_${arch}.tar.gz" | tar -xz -C "$dir" gitleaks
-  chmod +x "$dir/gitleaks"
-  echo "install-runtime-deps: gitleaks ${version} installed to $dir/gitleaks"
-  echo "install-runtime-deps: ensure $dir is on PATH (the pre-push gate needs gitleaks)"
-}
-
-PM=$(detect_pkg_manager)
-echo "install-runtime-deps: detected package manager: $PM"
-
-MISSING=()
-for tool in "${REQUIRED[@]}"; do
-  command -v "$tool" >/dev/null && continue
-  pkg=$(pkg_for "$tool" "$PM")
-  if [[ -n "$pkg" ]]; then
-    MISSING+=("$pkg")
-  elif [[ "$tool" == "gitleaks" ]]; then
-    install_gitleaks_release
+  local elevate=()
+  if [[ "$pm" != brew && "$EUID" != 0 ]]; then
+    elevate=(sudo)
   fi
-done
+  case "$pm" in
+    brew)   brew install "$@" ;;
+    apt)    "${elevate[@]+"${elevate[@]}"}" apt-get update -qq &&
+              "${elevate[@]+"${elevate[@]}"}" apt-get install -y "$@" ;;
+    dnf)    "${elevate[@]+"${elevate[@]}"}" dnf install -y "$@" ;;
+    pacman) "${elevate[@]+"${elevate[@]}"}" pacman -S --needed --noconfirm "$@" ;;
+    apk)    "${elevate[@]+"${elevate[@]}"}" apk add --no-cache "$@" ;;
+  esac
+}
 
-if [[ ${#MISSING[@]} -eq 0 ]]; then
-  echo "install-runtime-deps: all required tools present — nothing to do"
-else
-  echo "install-runtime-deps: installing: ${MISSING[*]}"
-  # Council guardrail: non-TTY → require explicit --yes. Stops a CI image
-  # from silently installing packages it didn't intend to consent to.
-  if [[ ! -t 0 && "${INSTALL_RUNTIME_DEPS_YES:-}" != "1" ]]; then
-    echo "install-runtime-deps: refusing sudo install in non-TTY context." >&2
-    echo "  Set INSTALL_RUNTIME_DEPS_YES=1 to proceed (or run interactively)." >&2
+install_gitleaks_release() (
+  local version=8.30.1 arch expected staging archive actual
+  # https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+  case "$(uname -m)" in
+    x86_64)  arch=x64
+             expected=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+    aarch64|arm64) arch=arm64
+             expected=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+    *) echo "install-runtime-deps: install gitleaks manually for $(uname -m) and verify its published checksum at https://github.com/gitleaks/gitleaks/releases" >&2
+       exit 1 ;;
+  esac
+  staging="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$staging"' EXIT
+  archive="gitleaks_${version}_linux_${arch}.tar.gz"
+  curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/$archive" -o "$staging/$archive" || exit 1
+  actual="$(sha256sum "$staging/$archive")" || exit 1
+  if [[ "${actual%% *}" != "$expected" ]]; then
+    echo "install-runtime-deps: checksum mismatch for $archive" >&2
     exit 4
   fi
-  install_with "$PM" "${MISSING[@]}"
+  tar -xz -C "$staging" -f "$staging/$archive" gitleaks || exit 1
+  [[ -f "$staging/gitleaks" && ! -L "$staging/gitleaks" ]] || exit 1
+  mkdir -p "$local_bin" || exit 1
+  install -m 755 "$staging/gitleaks" "$local_bin/gitleaks" || exit 1
+  echo "install-runtime-deps: gitleaks $version installed at $local_bin/gitleaks"
+)
+
+local_bin="$HOME/.local/bin"
+local_bin_on_path=1
+case ":$PATH:" in
+  *":$local_bin:"*) ;;
+  *) local_bin_on_path=0 ;;
+esac
+# Discover an already-installed fallback on retries, without changing the
+# caller's PATH or the caller Python selected below.
+selected="$(dotfiles_select_python)" || selected=""
+caller_python="$(type -P python3)" || caller_python=""
+python_needed=0
+dotfiles_python_ok "$selected" || python_needed=1
+
+missing=()
+for tool in "${REQUIRED[@]}"; do
+  type -P "$tool" >/dev/null && continue
+  if [[ "$tool" == gitleaks && -x "$local_bin/gitleaks" && -f "$local_bin/gitleaks" ]]; then
+    continue
+  fi
+  missing+=("$tool")
+done
+
+if (( python_needed || ${#missing[@]} )); then
+  if [[ ! -t 0 && "${INSTALL_RUNTIME_DEPS_YES:-}" != 1 ]]; then
+    echo "install-runtime-deps: provisioning requires INSTALL_RUNTIME_DEPS_YES=1 in a noninteractive shell." >&2
+    exit 4
+  fi
+
+  pm=""
+  if (( ${#missing[@]} )) || [[ "$(uname -s)" == Darwin ]] ||
+      ! dotfiles_python_version_ok "$caller_python" ||
+      [[ "$caller_python" == /usr/bin/python3 && "$(uname -s)" == Linux ]]; then
+    pm="$(detect_pkg_manager)"
+    echo "install-runtime-deps: detected package manager: $pm"
+  fi
+
+  packages=()
+  release=0
+  for tool in "${missing[@]+"${missing[@]}"}"; do
+    package="$(pkg_for "$tool" "$pm")"
+    if [[ -n "$package" ]]; then
+      packages+=("$package")
+    else
+      release=1
+    fi
+  done
+
+  if (( python_needed )) && [[ "$pm" != brew && -n "$pm" ]]; then
+    if ! dotfiles_python_version_ok "$caller_python"; then
+      packages+=("$(pkg_for python3 "$pm")")
+    fi
+    case "$caller_python" in
+      /usr/bin/python3|"") packages+=("$(pkg_for yaml "$pm")") ;;
+    esac
+  fi
+
+  if (( ${#packages[@]} )); then
+    echo "install-runtime-deps: installing: ${packages[*]}"
+    install_with "$pm" "${packages[@]}"
+  fi
+
+  selected="$(dotfiles_select_python)" || selected=""
+  if ! dotfiles_python_ok "$selected"; then
+    if [[ "$pm" == brew ]]; then
+      prefix="$(brew --prefix python)" || prefix=""
+      base_python=""
+      if [[ -n "$prefix" ]]; then
+        for interpreter in "$prefix/libexec/bin/python3" "$prefix/bin/python3"; do
+          if dotfiles_python_version_ok "$interpreter"; then
+            base_python="$interpreter"
+            break
+          fi
+        done
+      fi
+      if [[ -z "$base_python" ]]; then
+        prefix="$(brew --prefix)" || prefix=""
+        [[ -z "$prefix" ]] || base_python="$prefix/bin/python3"
+      fi
+      if ! dotfiles_python_version_ok "$base_python"; then
+        echo 'install-runtime-deps: run brew install python, then retry bin/install-runtime-deps.sh.' >&2
+        exit 1
+      fi
+    else
+      base_python="$(type -P python3)" || base_python=""
+      if ! dotfiles_python_version_ok "$base_python" && dotfiles_python_version_ok /usr/bin/python3; then
+        base_python=/usr/bin/python3
+      fi
+    fi
+    if ! dotfiles_python_version_ok "$base_python"; then
+      echo "install-runtime-deps: install Python 3.10+ and retry bin/install-runtime-deps.sh." >&2
+      exit 1
+    fi
+    if [[ "$pm" == apt && "$base_python" == /usr/bin/python3 ]]; then
+      install_with apt python3-venv
+    fi
+    managed_python="$DOTFILES_PYTHON_HOME/bin/python3"
+    if [[ -L "$managed_python" && ! "$managed_python" -ef "$base_python" ]]; then
+      # venv preserves existing interpreter aliases on a rerun. Drop only
+      # the stale managed alias so it can be recreated with this base Python.
+      unlink "$managed_python"
+    fi
+    "$base_python" -I -m venv "$DOTFILES_PYTHON_HOME"
+    if ! "$managed_python" -I -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 10))'; then
+      echo "install-runtime-deps: could not repair the venv at $DOTFILES_PYTHON_HOME." >&2
+      exit 1
+    fi
+    "$managed_python" -I -m pip install PyYAML
+  fi
+  if (( release )); then
+    install_gitleaks_release
+  fi
 fi
 
-# Optional: tell the user what's missing but don't auto-install.
-for tool in "${OPTIONAL[@]}"; do
-  if ! command -v "$tool" >/dev/null; then
-    echo "install-runtime-deps: optional tool '$tool' not installed (skip unless you need it)"
+dotfiles_require_python install-runtime-deps
+echo "install-runtime-deps: Python with PyYAML at $DOTFILES_PYTHON"
+
+if [[ -f "$local_bin/gitleaks" && -x "$local_bin/gitleaks" ]]; then
+  export PATH="$local_bin:$PATH"
+  if (( ! local_bin_on_path )); then
+    echo 'install-runtime-deps: add export PATH="$HOME/.local/bin:$PATH" to your shell configuration and open a new shell.'
+  fi
+fi
+for tool in "${REQUIRED[@]}"; do
+  if ! type -P "$tool" >/dev/null; then
+    echo "install-runtime-deps: $tool is still missing from PATH." >&2
+    exit 1
   fi
 done
 
-# Council guardrail #11: Python <3.10 is a hard fail, not a warning.
-# Downstream worklog lint dies far from the cause when 3.10+ syntax is missing.
-if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-  PYVER=$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo "?")
-  echo "install-runtime-deps: FAIL — python3 is $PYVER, need ≥3.10." >&2
-  echo "  Remediation: pyenv install 3.11 && pyenv global 3.11   (macOS/Linux)" >&2
-  echo "              brew install python@3.11                   (macOS)" >&2
-  exit 1
+if ! type -P gcloud >/dev/null; then
+  echo "install-runtime-deps: optional tool 'gcloud' not installed (skip unless you need it)"
 fi
 
 # Council guardrail (NICE): minimum-version assertions for gh + git.
