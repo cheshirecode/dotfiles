@@ -11,8 +11,12 @@
 #   --remote <remote>    Git remote to push to (default: origin)
 #   --base <ref>         Base ref for default leak-guard range (default: origin/main)
 #   --range <range>      Explicit rev-list range for leak-guard (default: <base>..<branch>)
-#   --log <path>         Optional log file for diagnostics in addition to stderr
+#   --log <path>         Optional log file for diagnostics and live watch output
+#   --notify-start       Emit a progress fleet report with run_id before watching
 #   -h, --help           Show this help text
+#
+# Environment:
+#   FLEET_PUSH_WATCH_TIMEOUT  Timeout for `gh run watch` when `timeout` exists (default: 20m)
 
 set -uo pipefail
 
@@ -21,9 +25,11 @@ BASE="${FLEET_PUSH_BASE:-origin/main}"
 BRANCH="${FLEET_PUSH_BRANCH:-}"
 RANGE="${FLEET_PUSH_RANGE:-}"
 LOG_FILE="${FLEET_PUSH_LOG:-}"
+WATCH_TIMEOUT="${FLEET_PUSH_WATCH_TIMEOUT:-20m}"
+NOTIFY_START=0
 
 usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -43,6 +49,8 @@ while [ "$#" -gt 0 ]; do
     --log)
       [ "$#" -ge 2 ] || { echo "fleet-push-ci: --log requires a value" >&2; exit 2; }
       LOG_FILE="$2"; shift 2 ;;
+    --notify-start)
+      NOTIFY_START=1; shift ;;
     -h|--help)
       usage
       exit 0 ;;
@@ -84,7 +92,7 @@ import re
 import sys
 
 MAX_RUNES = 300
-body = sys.stdin.read()
+body = sys.stdin.buffer.read().decode("utf-8", errors="replace")
 run_id = os.environ.get("FPC_RUN_ID", "")
 exit_code = os.environ.get("FPC_EXIT", "0")
 
@@ -296,15 +304,63 @@ if [ -z "$run_id" ]; then
   exit 0
 fi
 
-# Step 4: watch the CI run and report exact exit status and run_id.
-watch_out=""
-if watch_out="$(run_gh run watch "$run_id" --exit-status 2>&1)"; then
+if [ "$NOTIFY_START" -eq 1 ]; then
+  emit_report "progress" "ci-watching branch=$BRANCH sha=$short_sha" "$run_id" 0
+fi
+
+# Step 4: watch the CI run with timeout + live tee streaming, and report exact
+# exit status and run_id.
+watch_cmd=()
+if [ -f "$REPO_ROOT/.envrc" ]; then
+  if ! command -v direnv >/dev/null 2>&1; then
+    msg="direnv is required when .envrc is present"
+    emit_diag "fleet-push-ci: ERROR $msg"
+    emit_report failed "$msg" "$run_id" 127
+    exit 127
+  fi
+  watch_cmd=(env -u DIRENV_DIFF -u DIRENV_DIR -u DIRENV_WATCHES -u DIRENV_FILE \
+    direnv exec . gh run watch "$run_id" --exit-status)
+else
+  watch_cmd=(gh run watch "$run_id" --exit-status)
+fi
+
+if [ -n "$WATCH_TIMEOUT" ] && command -v timeout >/dev/null 2>&1; then
+  watch_cmd=(timeout "$WATCH_TIMEOUT" "${watch_cmd[@]}")
+fi
+
+watch_log="$(mktemp "${TMPDIR:-/tmp}/fleet-push-ci-watch.XXXXXX" 2>/dev/null || true)"
+if [ -z "$watch_log" ]; then
+  msg="failed to create temp file for gh run watch output"
+  emit_diag "fleet-push-ci: ERROR $msg"
+  emit_report failed "$msg" "$run_id" 1
+  exit 1
+fi
+trap 'rm -f "${watch_log:-}"' EXIT
+
+if [ -n "$LOG_FILE" ]; then
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+  "${watch_cmd[@]}" 2>&1 | tee -a "$LOG_FILE" "$watch_log"
+  watch_rc="${PIPESTATUS[0]}"
+else
+  "${watch_cmd[@]}" 2>&1 | tee "$watch_log"
+  watch_rc="${PIPESTATUS[0]}"
+fi
+
+watch_tail="$(tail -c 4096 "$watch_log" 2>/dev/null || true)"
+rm -f "$watch_log"
+trap - EXIT
+
+if [ "$watch_rc" -eq 0 ]; then
   msg="ci-passed branch=$BRANCH sha=$short_sha"
   emit_report "done" "$msg" "$run_id" 0
   exit 0
+elif [ "$watch_rc" -eq 124 ]; then
+  msg="ci-watch-timeout after $WATCH_TIMEOUT branch=$BRANCH sha=$short_sha${watch_tail:+: $watch_tail}"
+  emit_diag "fleet-push-ci: ERROR $msg"
+  emit_report failed "$msg" "$run_id" "$watch_rc"
+  exit "$watch_rc"
 else
-  watch_rc=$?
-  msg="ci-failed branch=$BRANCH sha=$short_sha: ${watch_out:-no output}"
+  msg="ci-failed branch=$BRANCH sha=$short_sha: ${watch_tail:-no output}"
   emit_diag "fleet-push-ci: ERROR $msg"
   emit_report failed "$msg" "$run_id" "$watch_rc"
   exit "$watch_rc"

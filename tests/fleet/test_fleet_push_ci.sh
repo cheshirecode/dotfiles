@@ -14,6 +14,9 @@
 #   (j) direnv stderr noise does not break gh run list JSON parsing
 #   (k) gh run list fails -> stderr error message is still reported
 #   (l) >250KB gh run watch output -> no ARG_MAX error; clean <=300-rune report preserving run_id and exit code
+#   (m) gh run watch timeout -> exits 124 and reports failed with run_id and exit=124
+#   (n) gh run watch output streamed via tee to stdout and --log while tail lands in report
+#   (o) --notify-start emits progress report with run_id before watch completes (default off)
 
 set -uo pipefail
 
@@ -127,6 +130,9 @@ if [ "${1:-}" = "run" ] && [ "${2:-}" = "watch" ]; then
     cat "$STUB_GH_WATCH_OUT_FILE" >&2
   elif [ -n "${STUB_GH_WATCH_OUT:-}" ]; then
     printf '%s\n' "$STUB_GH_WATCH_OUT" >&2
+  fi
+  if [ -n "${STUB_GH_WATCH_SLEEP:-}" ]; then
+    exec sleep "$STUB_GH_WATCH_SLEEP"
   fi
   exit "${STUB_GH_WATCH_RC:-0}"
 fi
@@ -403,6 +409,100 @@ if [ "$rc" -eq 5 ] \
   pass "(l) >250KB gh run watch output truncated <=300 runes without ARG_MAX ($rune_check)"
 else
   fail "(l) >250KB gh run watch output" "rc=$rc reports_line=$(printf '%s' "$reports" | head -c 200) rune_check=$rune_check out_head=$(printf '%s' "$out" | head -c 200)"
+fi
+
+# (m) gh run watch timeout -> fails loudly with exit=124 and run_id
+d="$(make_case watch_timeout)"
+if command -v timeout >/dev/null 2>&1; then
+  out="$(run_case "$d" HC_TERMINAL_ID=t1 \
+    FLEET_PUSH_WATCH_TIMEOUT=1s \
+    STUB_GH_LIST_JSON='[{"databaseId":11223344,"status":"in_progress"}]' \
+    STUB_GH_WATCH_OUT="still waiting on job build" \
+    STUB_GH_WATCH_SLEEP=10 2>&1)"
+  rc=$?
+  reports="$(cat "$d/reports.log")"
+  if [ "$rc" -eq 124 ] \
+    && printf '%s' "$reports" | grep -q '^failed|' \
+    && printf '%s' "$reports" | grep -q 'ci-watch-timeout' \
+    && printf '%s' "$reports" | grep -q 'run_id=11223344' \
+    && printf '%s' "$reports" | grep -q 'exit=124'; then
+    pass "(m) gh run watch timeout -> exits 124 and reports failed with run_id and exit=124"
+  else
+    fail "(m) gh run watch timeout" "rc=$rc reports=$reports out=$out"
+  fi
+else
+  fail "(m) gh run watch timeout" "timeout command not available in test environment"
+fi
+
+# (n) live tee streaming to stdout and --log while preserving failure tail in report
+d="$(make_case watch_tee_stream)"
+live_log="$d/live.log"
+stream_out="line-1-starting
+line-2-middle-noise
+line-3-final-failure-marker"
+out="$(
+  cd "$d/repo" && \
+  env \
+    PATH="$d/stubs:$PATH" \
+    STUB_CALLS="$d/calls.log" \
+    STUB_REPORTS="$d/reports.log" \
+    HC_TERMINAL_ID=t1 \
+    STUB_GH_LIST_JSON='[{"databaseId":88990011,"status":"in_progress"}]' \
+    STUB_GH_WATCH_OUT="$stream_out" \
+    STUB_GH_WATCH_RC=6 \
+    bash "$SCRIPT" --log "$live_log" 2>&1
+)"
+rc=$?
+log_content="$(cat "$live_log" 2>/dev/null || true)"
+reports="$(cat "$d/reports.log")"
+if [ "$rc" -eq 6 ] \
+  && printf '%s' "$out" | grep -q 'line-1-starting' \
+  && printf '%s' "$out" | grep -q 'line-3-final-failure-marker' \
+  && printf '%s' "$log_content" | grep -q 'line-1-starting' \
+  && printf '%s' "$log_content" | grep -q 'line-3-final-failure-marker' \
+  && printf '%s' "$reports" | grep -q '^failed|' \
+  && printf '%s' "$reports" | grep -q 'line-3-final-failure-marker' \
+  && printf '%s' "$reports" | grep -q 'run_id=88990011' \
+  && printf '%s' "$reports" | grep -q 'exit=6'; then
+  pass "(n) tee streams watch output to stdout and --log, tail preserved in report"
+else
+  fail "(n) tee stream and capture" "rc=$rc out=$out log=$log_content reports=$reports"
+fi
+
+# (o) --notify-start emits progress report with run_id before watch; default off does not
+d_on="$(make_case notify_start_on)"
+out_on="$(
+  cd "$d_on/repo" && \
+  env \
+    PATH="$d_on/stubs:$PATH" \
+    STUB_CALLS="$d_on/calls.log" \
+    STUB_REPORTS="$d_on/reports.log" \
+    HC_TERMINAL_ID=t1 \
+    STUB_GH_LIST_JSON='[{"databaseId":66778899,"status":"in_progress"}]' \
+    STUB_GH_WATCH_RC=0 \
+    bash "$SCRIPT" --notify-start 2>&1
+)"
+rc_on=$?
+reports_on="$(cat "$d_on/reports.log")"
+first_on="$(printf '%s\n' "$reports_on" | sed -n '1p')"
+second_on="$(printf '%s\n' "$reports_on" | sed -n '2p')"
+
+d_off="$(make_case notify_start_off)"
+out_off="$(run_case "$d_off" HC_TERMINAL_ID=t1 \
+  STUB_GH_LIST_JSON='[{"databaseId":66778899,"status":"in_progress"}]' \
+  STUB_GH_WATCH_RC=0 2>&1)"
+rc_off=$?
+reports_off="$(cat "$d_off/reports.log")"
+
+if [ "$rc_on" -eq 0 ] \
+  && [ "$rc_off" -eq 0 ] \
+  && printf '%s' "$first_on" | grep -q '^progress|' \
+  && printf '%s' "$first_on" | grep -q 'run_id=66778899' \
+  && printf '%s' "$second_on" | grep -q '^done|' \
+  && ! printf '%s' "$reports_off" | grep -q '^progress|'; then
+  pass "(o) --notify-start emits progress report with run_id; default off omits it"
+else
+  fail "(o) --notify-start" "rc_on=$rc_on reports_on=$reports_on rc_off=$rc_off reports_off=$reports_off out_on=$out_on out_off=$out_off"
 fi
 
 echo "test_fleet_push_ci: $PASS pass, $FAIL fail"
