@@ -2,35 +2,24 @@
 description: React TypeScript development guide - strict typing, atomic commits, architecture, testing, and project-specific tech decisions
 ---
 
----
-title: React TypeScript Development Guide
-category: development
-tags: [react, typescript, vite, testing, performance]
-last_updated: 2025-10-17
----
-
 # React TypeScript Development Guide
-
-> Comprehensive guide for React + TypeScript development with Vite, including strict typing, performance optimization, safe vendor chunking, and project-specific tech decisions.
 
 ## Table of Contents
 
-1. [TypeScript Best Practices](#typescript-best-practices)
-2. [React Best Practices](#react-best-practices)
-3. [Project-Specific Tech Stack](#project-specific-tech-stack)
-4. [Forms & Validation](#forms--validation)
-5. [Error Handling & UX](#error-handling--ux)
-6. [Project Structure](#project-structure)
-7. [Git & Commits](#atomic-commits--git)
-8. [Pre-commit Automation](#pre-commit-automation)
-9. [Performance & Bundle Size](#performance--bundle-size)
-10. [Accessibility](#accessibility)
-11. [Environment Variables](#environment-variables)
-12. [Deployment](#deployment)
-13. [Documentation](#documentation)
-14. [Quality Checklist](#quality-checklist)
-15. [Anti-Patterns](#anti-patterns)
-16. [Quick Reference](#quick-reference)
+- [TypeScript Best Practices](#typescript-best-practices)
+- [React Best Practices](#react-best-practices)
+- [Project-Specific Tech Stack](#project-specific-tech-stack)
+- [Forms & Validation](#forms--validation)
+- [Error Handling & UX](#error-handling--ux)
+- [Project Structure](#project-structure)
+- [Git & Commits](#atomic-commits--git)
+- [Pre-commit Automation](#pre-commit-automation)
+- [Performance & Bundle Size](#performance--bundle-size)
+- [Accessibility](#accessibility)
+- [Deployment](#deployment)
+- [Documentation](#documentation)
+- [Quality Checklist](#quality-checklist)
+- [Anti-Patterns](#anti-patterns)
 
 ---
 
@@ -655,48 +644,3 @@ Before completing work:
 | Testing for critical paths | Confidence in deploys |
 | JSDoc for public APIs | Documentation |
 | `dedupe: ['react', 'react-dom']` | Single React instance |
-
-## Quick Reference
-
-### Component Boilerplate
-```typescript
-interface Props {
-  value: string;
-  onChange: (value: string) => void;
-}
-
-export function Component({ value, onChange }: Props): JSX.Element {
-  return <div>{value}</div>;
-}
-```
-
-### Test Boilerplate
-```typescript
-describe('Component', () => {
-  it('renders correctly', () => {
-    render(<Component value="test" onChange={vi.fn()} />);
-    expect(screen.getByText('test')).toBeInTheDocument();
-  });
-});
-```
-
-### API Client
-```typescript
-export async function fetcher<T>(
-  url: string,
-  init?: RequestInit
-): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${url}`, {
-    ...DEFAULT_HEADERS,
-    ...init,
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, response.statusText);
-  }
-  return response.json() as Promise<T>;
-}
-```
-
----
-
-**Philosophy**: Write code for humans first, computers second. Prioritize clarity, maintainability, and type safety over cleverness.

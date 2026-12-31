@@ -22,12 +22,15 @@ The generation cap defaults to two. Generation and tab-cap refusals exit with co
 
 ## Read by task
 
+Package docs live under `packages/fleet` in the dotfiles checkout. The links
+below also work from an installed or copied skill.
+
 - **Routing** — preview harness and model selection with `fleet route --lane LANE`.
   To inspect the resolved launcher, use `fleet agent-exec --print-cmd`.
-  For overrides read [routing precedence](../../packages/fleet/docs/adr/0025-deterministic-harness-and-model-routing.md#1-explicit-deterministic-precedence).
+  For overrides read [routing precedence](https://github.com/cheshirecode/dotfiles/blob/main/packages/fleet/docs/adr/0025-deterministic-harness-and-model-routing.md#1-explicit-deterministic-precedence).
 - **Respawn** — inspect `fleet telemetry NAME`. Use `fleet busy` for a bounded
-  deferral and `fleet ready-to-cycle` at a safe boundary. See the [respawn decision](../../packages/fleet/docs/adr/0008-script-first-context-budget-and-stateless-respawn.md).
+  deferral and `fleet ready-to-cycle` at a safe boundary. See the [respawn decision](https://github.com/cheshirecode/dotfiles/blob/main/packages/fleet/docs/adr/0008-script-first-context-budget-and-stateless-respawn.md).
 - **Handoff** — keep durable context in Worklog and resume pointers in `fleet bridge`.
-  Bridge and startup memory each have a 3,072-byte cap. See the [bridge contract](../../packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md).
-- **Install or configure** — see the [Fleet package guide](../../packages/fleet/README.md).
+  Bridge and startup memory each have a 3,072-byte cap. See the [bridge contract](https://github.com/cheshirecode/dotfiles/blob/main/packages/fleet/docs/adr/0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md).
+- **Install or configure** — see the [Fleet package guide](https://github.com/cheshirecode/dotfiles/blob/main/packages/fleet/README.md).
   For other commands or flags use the installed binary's `fleet --help`.

@@ -1,22 +1,11 @@
-## What
-<!-- One-paragraph summary. What changed and why. -->
+## What changed
 
-## Karpathy checklist
-<!-- Apply karpathy-guidelines. Tick honestly. -->
+<!-- Explain the requested change and its scope. Use skills/karpathy-guidelines/SKILL.md for review criteria. -->
 
-- [ ] **Think Before** — assumptions surfaced; multiple interpretations named where present.
-- [ ] **Simplicity First** — minimum diff that solves the asked problem; no speculative abstractions; no error handling for impossible cases.
-- [ ] **Surgical Changes** — every changed line traces to the PR's stated scope; no drive-by refactors; matching existing style.
-- [ ] **Goal-Driven** — for new guardrail/behavior: red-path fixture in `tests/run.sh` (or commit body cites the verify-command + exit code).
+## Verification
 
-## Verification evidence
-<!-- Paste actual command output, not "ran it locally". -->
+<!-- Record the command, exit status, and relevant result. For a new guard, show the expected failure on the old behavior. Use tests/run.sh for repo suites and bin/doctor.sh when validating setup. -->
 
-```
-$ ./tests/run.sh all
-$ ./bin/doctor.sh | tail -3
-…
-```
+## Risks and follow-ups
 
-## Risks / follow-ups
-<!-- What might break? What did you intentionally defer? -->
+<!-- Name unresolved behavior, deferred work, or limitations reviewers need to know. -->

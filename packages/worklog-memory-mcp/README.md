@@ -1,42 +1,25 @@
 # worklog-memory-mcp
 
-> Part of [cheshirecode/dotfiles](https://github.com/cheshirecode/dotfiles) (`packages/worklog-memory-mcp`), next to the worklog skill it wraps — `WORKLOG_BIN` defaults to that sibling.
+Expose a Git-backed Worklog vault to an MCP client. The server uses the
+[sibling Worklog package](../worklog/README.md) for task operations.
 
-An MCP agent-memory server where memories are **task files with a state
-machine**, not embeddings soup.
-
-A git worklog vault holds durable work memory: what task was in flight,
-what evidence proved progress, and the next action. This server exposes it
-over MCP.
+[Use](#use) · [Tools](#tools) · [Identity](#identity-comes-from-the-vault-not-from-your-shell) · [Checks](#keeping-the-two-in-step)
 
 ## Tools
 
-These tools cover one task's whole life. Read the table top to bottom: that
-is the order a cold session uses them.
+| Tool | Use |
+| --- | --- |
+| `memory_status` | Find current work when the task slug is unknown. |
+| `memory_related` | Find prior work and project slugs before creating a task. |
+| `memory_search` | Find a task by phrase. |
+| `memory_context` | Resume a known task. The client owns tracker hydration. |
+| `memory_task_create` | Create a task from the vault schema and checkpoint it. |
+| `memory_checkpoint` | Save typed evidence and update an active task. |
+| `memory_archive` | Close a task with a summary and move it to the archive. |
+| `memory_lint` | Validate a task or sweep the vault without writing. |
 
-| Tool | Use it when | Wraps | What it costs to maintain |
-|---|---|---|---|
-| `memory_status` | resuming with no slug in hand — "what was I doing?" | `status.sh` | Widest flag surface (`--since --slug --project --format --include-meta`); most exposed to flag drift |
-| `memory_related` | before creating a task, to find prior art and the project slugs in use | `related-search.sh` | Two flags. Output is a grep report, so its shape is loose by design |
-| `memory_search` | you know a phrase but not the slug | `search.sh` | No flags passed. The safest wrapper |
-| `memory_context` | you know the slug and want the resume pack | `context.sh` | One flag. `--tracker` is not exposed — the caller is the tracker |
-| `memory_task_create` | no task file exists yet | writes the file, then `checkpoint.sh` | **Highest.** The frontmatter template lives in this server, so a vault schema change breaks it silently. `memory_lint` is the guard |
-| `memory_checkpoint` | record one typed evidence line; optionally flip status | `checkpoint.sh` | Two flags. Refuses an archived task |
-| `memory_archive` | the task is done — the FSM's terminal transition | `archive.sh` | Three flags. Requires a summary, which the script only warns about |
-| `memory_lint` | check a task, or sweep the vault, without writing | `lint.sh` | Three flags. Read-only |
-
-Every write goes through the worklog skill's own scripts, so vault lint and
-commit hooks apply — the server invents no second rule surface. Writes are
-serialized in-process (the vault lock is a single coarse lock by design; run
-one server per vault).
-
-Two rules worth knowing before you call anything:
-
-- **`archived` is reachable only through `memory_archive`.** Setting the status
-  in frontmatter is not the transition: the file has to move from `active/` to
-  `archive/`. That is why `memory_checkpoint`'s status list stops at `shipping`.
-- **An archived task is a closed record.** `memory_checkpoint` refuses one
-  rather than appending to it.
+Run one server per vault. The server serializes writes and uses Worklog's
+lint and commit checks. Archive is terminal. Checkpoint refuses archived tasks.
 
 ## What still needs the worklog skill
 
@@ -53,10 +36,8 @@ stated reason in `coverage.json`:
 
 ## Keeping the two in step
 
-The skill is upstream and moves on its own schedule. Nothing here can stop
-that, so `test/surface-sync.js` makes drift loud instead. It reads the skill's
-own `modes/registry.md` — the same marked block `codex-surface-check.sh`
-consumes — and checks four directions plus the flags:
+`test/surface-sync.js` reads the [skill mode registry](../../skills/worklog/modes/registry.md),
+compares it with `coverage.json` and the live MCP tools, and checks helper flags:
 
 | Drift | Caught by |
 |---|---|
@@ -83,9 +64,9 @@ did not assert.
 
 ## Use
 
-The npm package is not published yet, so point at the checkout directly.
-`WORKLOG_BIN` defaults to the sibling worklog package, so one variable is
-enough inside a dotfiles checkout:
+Use the checkout directly. Install dependencies from the dotfiles root
+with `npm ci --prefix packages/worklog-memory-mcp`. `WORKLOG_BIN` defaults
+to the sibling Worklog package. Set `WORKLOG_REPO` to the intended vault:
 
 ```json
 {

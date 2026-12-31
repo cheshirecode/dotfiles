@@ -1,148 +1,56 @@
-# _worklog
+# Worklog vault
+
+A Git-backed journal shared across machines and agent sessions. The
+[local protocol](AGENTS.md) defines task state and editing rules.
+
+[Quickstart](#quickstart-fresh-machine-or-login) · [Agent commands](#agent-commands) · [Vault and sync](#vault-and-sync)
 
 ## Quickstart (fresh machine or login)
 
-```bash
-export WORKLOG_BIN="${WORKLOG_BIN:-$HOME/.claude/skills/worklog/bin}"
-"$WORKLOG_BIN/bootstrap.sh" probe          # read-only: tools, identity, vaults
-"$WORKLOG_BIN/bootstrap.sh" apply --repo <path> --remote <this-vault-url> \
-  --ns <namespace> --email <author-email>
-```
+Install the CLI from the dotfiles checkout with `bin/install-worklog.sh --cli-only`.
+Make sure `$HOME/.local/bin` is on PATH. On the new machine, run the read-only
+`worklog bootstrap probe` to find tools, local vaults and the configured author.
 
-`apply` writes this clone's namespace, instance and author to its own
-`.git/config`, so hooks and agent tool calls resolve them without direnv.
-A `.envrc` with `WORKLOG_REPO` stays useful for interactive shells.
+To join an existing vault, use `worklog bootstrap apply --repo PATH --remote URL
+--ns NAMESPACE --email AUTHOR_EMAIL` with the intended values. Apply records the
+clone's identity in its own Git configuration. Load the selected clone's
+environment before running Worklog commands. Set `WORKLOG_REPO` in the
+clone-specific `.envrc` when commands need to run from another directory.
 
-Then in a fresh Claude Code session: `/worklog init`.
-Helpers and no-preamble modes (`plan` / `spawn` / `lint` / `export` / `import`) still need
-`WORKLOG_BIN` + `WORKLOG_REPO` in the shell — empty env is the common cold-session miss.
+Start a fresh Claude Code session with `/worklog init`, or ask Codex to run
+`worklog init`. See [Codex setup](docs/codex-setup.md) for its skill installation
+and manual session-end steps. With no local skill, follow [AGENTS.md](AGENTS.md)
+and use the installed CLI for the deterministic steps. Use `worklog init-scan
+--format=json` for a read-only scan seed. A result with zero tasks means there
+is no local task history for the selected namespace. Confirm new tasks with the
+user and check for matching shipped work before writing.
 
----
+## Agent commands
 
-Cross-machine, cross-agent work journal for a work engineering org. Git is the sync fabric so laptops, desktops, and LLM sessions (Claude Code, Codex, Cursor) share the same task state.
+Bare `/worklog` or `worklog help` in the agent shows the skill menu. The shell
+CLI's `worklog help` lists its deterministic subcommands.
 
-- **Protocol:** see [`AGENTS.md`](./AGENTS.md). Auto-loaded by Codex; read by Cursor; loaded by Claude Code via the kickoff prompt below.
-- **Layout:** `people/<ldap>/active/<slug>.md` per in-flight task; `people/<ldap>/archive/<slug>.md` once terminal.
-- **Branching:** none. Commit to `main` from every machine. Linear history during normal sync — `git pull --no-rebase`, never rebase. Maintenance ops (log compaction, cache purge) *do* rewrite history; they tag `pre-<op>-<ts>` and `"$WORKLOG_BIN/post-rewrite-prompt.sh"` emits the recovery prompt for other clones. See `AGENTS.md` § Editing rules.
-- **Helpers:** shipped by the dotfiles skill, not this data repo's `bin/`: `"$WORKLOG_BIN/checkpoint.sh"` (per-task update), `"$WORKLOG_BIN/archive.sh"` (ship/supersede), `"$WORKLOG_BIN/autosave.sh"` (slugless snapshot), `"$WORKLOG_BIN/status.sh"` (standup summary), `"$WORKLOG_BIN/context.sh"` (per-task context pack), `"$WORKLOG_BIN/init-scan.sh"` (read-only exact-scan seeds for `/worklog init --full`), `"$WORKLOG_BIN/lint.sh"` (per-file format + `--cross-task` for stale-review / blocked-FSM / undeclared-body-ref drift), `"$WORKLOG_BIN/boundary-lint.sh"` (clone-boundary drift when `.worklog-boundary.json` exists).
-- **Vault shape:** `_worklog/` opens as an Obsidian vault — folder of `.md` files with YAML frontmatter; no `.obsidian/` is checked in, so a fresh open creates a default workspace. The primary value is **Dataview queries over frontmatter** (consistent `slug` / `status` / `kind` / `last_updated` / `project` etc.). Caveat: relational edges (`parent_slug`, `related`, `supersedes`, `superseded_by`, `reopens`, project `tasks[].depends_on`) are stored as **bare slugs** because grep-as-index is load-bearing (see `AGENTS.md` "Slug as join key"). Obsidian's core graph won't traverse bare-slug frontmatter values — use `worklog-manager graph` for the protocol graph, or install Dataview (link-coercion via `dv.pages()`) / a plugin like *Frontmatter Links* for Obsidian-native views. Backlinks are sparse today since body text rarely uses `[[wikilinks]]` (the `auto-slug-link` idea in `archive/worklog-review-brainstorm.md` is the future path). Slug-grep + `git log --grep="Worklog-Slug: <slug>"` remains the authoritative join.
+- `worklog init` onboards a session. Add `--full` for the external scan.
+- `worklog sync` selects checkpoint, archive, backfill or autosave.
+- `worklog status` summarizes recorded progress.
+- `worklog context` reads one task's context.
+- `worklog plan` drafts a verifiable plan.
+- `worklog spawn` writes a handoff prompt.
+- `worklog export` writes a sanitized setup artifact.
+- `worklog import` reads and merges a setup artifact.
+- `worklog lint` validates tasks. Add `--cross-task` for drift checks.
+- `worklog project` runs the multi-task workflow.
+- `worklog review` reviews the protocol and tooling.
 
-## Claude Code users
+## Vault and sync
 
-Install the shell command with `bin/install-worklog.sh --cli-only` from dotfiles.
-The agent skill has twelve modes — see `~/.claude/skills/worklog/SKILL.md`. Bare `/worklog` (or `/worklog help`) prints the subcommand menu.
+Active work lives in `people/<namespace>/active/` and terminal work in
+`people/<namespace>/archive/`. Work directly on `main` in the data vault.
+For normal sync use `git pull --no-rebase`, without autostash. Authorized
+history-rewriting maintenance records a recovery tag. Run the package helper
+`post-rewrite-prompt.sh` from the Worklog helper directory for other clones.
 
-First parse on a new machine/session:
-
-- If `~/.claude/skills/worklog/SKILL.md` exists, use it. It is the
-  first-class Claude entry point for this repo.
-- If it does not exist yet, use the kickoff prompt below to work from the
-  repo directly, then install or sync the Claude skill before relying on
-  `/worklog`.
-
-- `/worklog init` — first-time onboarding on a new machine (optionally `--full` to scan GitHub/Linear/Notion). For non-Claude agents, prefer `bin/init-scan.sh --format=json` as the deterministic seed pack before calling external tools.
-- `/worklog sync [<slug>]` — contextual save: checkpoint, archive, backfill, or autosave — picks the right path from context.
-- `/worklog status [--since=... --slug=... --project=... --format=...]` — read-only standup summary from `git log` + `Worklog-*` trailers.
-- `/worklog context <slug> [--for=resume|review]` — single-shot context pack for one task.
-- `/worklog plan <task>` — emit a structured CoT/ToT/Reflexion plan block for a new task (paste-ready into a task body).
-- `/worklog spawn <task>` — emit a self-contained handoff prompt for a fresh session.
-- `/worklog export` — emit the sanitized setup artifact for repo + local agent skills; agent settings stay advisory-only.
-- `/worklog import <path>` — merge an export artifact into this machine with per-file judgment and advisory-only settings handling.
-- `/worklog lint [--cross-task]` — validate task files (per-file format; `--cross-task` adds FSM/stale-review/undeclared-ref drift checks).
-- `/worklog project <subcommand>` — multi-task project workflow (`new|next|claim|release|reap|verify|list`).
-- `/worklog review` — periodic protocol review across structure, skills, commands, performance, and cross-session friction.
-
-## Codex users
-
-See [`docs/codex-setup.md`](./docs/codex-setup.md) for install + the manual session-end flow (Codex has no hooks equivalent; `"$WORKLOG_BIN/autosave.sh"` + `"$WORKLOG_BIN/compact-kernels.sh"` are run by hand before ending a conversation).
-
-
-Codex does not have Claude's custom slash-command runtime, so `_worklog`
-defines a **prompt-level first-class command** instead:
-
-- `worklog help` — explain the available subcommands
-- `worklog init [--full]` — onboarding / read-only init scan
-- `worklog sync [<slug>]` — contextual save: checkpoint, archive,
-  backfill, or autosave
-- `worklog status [--since=... --slug=... --project=... --format=...]`
-  — read-only standup/status summary
-- `worklog context <slug> [--for=resume|review]` — single-task context
-  pack
-- `worklog plan <task>` — emit a structured CoT/ToT/Reflexion plan block
-  for a new task
-- `worklog spawn <task>` — emit a self-contained handoff prompt for a fresh
-  session
-- `worklog export` — emit the sanitized setup artifact
-- `worklog import <path>` — analyze or merge a setup artifact into this
-  machine
-- `worklog lint [--cross-task]` — validate task files (per-file format;
-  `--cross-task` adds drift checks)
-- `worklog project <subcommand>` — multi-task project workflow
-- `worklog review` — periodic protocol review; Codex uses `update_plan`
-  instead of Claude `TaskCreate`
-
-First parse on a new machine/session:
-
-- If `~/.codex/skills/worklog/SKILL.md` exists, treat it as the
-  Codex-native first-class interface for `worklog`.
-- If it does not exist yet, read this repo's `AGENTS.md`, use the kickoff
-  prompt below, and route `worklog ...` to the `$WORKLOG_BIN/*` helpers
-  directly until the skill is installed.
-- After installing or updating the Codex skill, restart Codex so it can be
-  discovered by name.
-
-When a user types one of the forms above in Codex, interpret it as an
-explicit request to run the corresponding `_worklog` workflow, using the
-helpers in `$WORKLOG_BIN` plus the protocol in `AGENTS.md`. Do not answer with a
-generic explanation of what the command *would* do — actually perform the
-workflow unless the user is clearly asking how it works.
-
-Command mapping:
-
-- `worklog init` → repo setup + LDAP resolution + `"$WORKLOG_BIN/init-scan.sh"`
-- `worklog sync <slug>` → usually `"$WORKLOG_BIN/checkpoint.sh" <slug> ...` or
-  `"$WORKLOG_BIN/archive.sh" <slug> ...`; if no slug is discoverable, `"$WORKLOG_BIN/autosave.sh"`
-- `worklog status ...` → `"$WORKLOG_BIN/status.sh" ...`, then synthesize the result
-  into prose per `AGENTS.md`
-- `worklog context <slug> ...` → `"$WORKLOG_BIN/context.sh" <slug> ...`
-- `worklog plan <task>` → render a fenced CoT/ToT/Reflexion plan block; do not execute it
-- `worklog spawn <task>` → render a fenced handoff prompt; do not execute it
-- `worklog project <subcommand>` → route to `"$WORKLOG_BIN/project.sh" <subcommand> ...`
-- `worklog review` → create/update a review task and checkpoint iterations
-
-For a fresh Codex session, start with the kickoff prompt below.
-
-## Other agents (Codex kickoff, Cursor, …) — paste this prompt
-
-```
-Set up <work-org>/_worklog as a sibling of the current repo. If the clone is
-missing, clone it into the parent of the current repo (or ~/Documents/projects /
-~/projects / ~/code — else ask). Then:
-
-  export WORKLOG_BIN="${WORKLOG_BIN:-$HOME/.claude/skills/worklog/bin}"
-  export WORKLOG_REPO="<resolved-_worklog-path>"
-  # export WORKLOG_LDAP=<ldap>   # pin for writes; omit --ldap on discovery sweeps
-  cd "$WORKLOG_REPO"
-  git config pull.rebase false && git config pull.ff true
-  git pull --no-rebase   # no --autostash: a dirty task file makes it refuse, not stash and pop a conflict
-  read AGENTS.md and follow it
-  # Prefer: direnv exec "$WORKLOG_REPO" "$WORKLOG_BIN/<helper>.sh" …
-
-Resolve LDAP using the AGENTS.md order (gcloud account -> git email -> $USER)
-and echo it. Treat these cold-start cases as normal:
-- no local people/<ldap>/ directory yet
-- no commits in _worklog authored by that LDAP yet
-
-For read-only init --full:
-- run `"$WORKLOG_BIN/init-scan.sh" --format=json`
-- if it returns zero tasks, do not treat that as an error; it just means no
-  worklog tasks exist yet for this LDAP
-- in that case, widen outward and survey GitHub / Linear / Notion directly
-  instead of relying on worklog history
-- before proposing a task from a Linear/Notion hit, check merged/closed GitHub
-  PRs for matching issue IDs or title keywords; shipped work is history, not a
-  new active task
-- show grouped candidate task files and wait for confirmation before writing
-
-Helpers live in `$WORKLOG_BIN` — each script self-documents via `--help`:
-```
+The vault opens in Obsidian without a checked-in workspace. Use
+[Dataview queries](docs/dataview.md) for frontmatter views. Relations use bare
+slugs so Git and search can look them up. Obsidian's link graph requires a
+plugin or query that resolves those slugs.

@@ -10,10 +10,15 @@ Run helpers from a shell that has the target clone's environment loaded. Prefer 
 ## Preamble — single call
 
 ```bash
-cd "$WORKLOG_REPO" && worklog preamble [--minimal|--full]
+vault=/absolute/path/to/_worklog
+(cd "$vault" && direnv exec . worklog preamble --minimal)
 ```
 
-Emits `LDAP=`, `PROJECTS_DIR=`, `NAMESPACE=`, `PULL=` key/value lines plus a `### roster` block (top 15 active tasks by `last_updated`, one tab-separated line each). Both paths resolve LDAP and inspect the namespace/roster. Full mode additionally handles the rate-limited pull and dirty-tree autosave.
+Use the resolved clone path and substitute `--full` when the mode requires it.
+For a clone without `.envrc`, run `worklog preamble --minimal` from that
+clone after loading its environment.
+
+The command emits `LDAP=`, `PROJECTS_DIR=`, `NAMESPACE=`, `PULL=` key/value lines plus a `### roster` block (top 15 active tasks by `last_updated`, one tab-separated line each). Both paths resolve LDAP and inspect the namespace/roster. Full mode additionally handles the rate-limited pull and dirty-tree autosave.
 
 Skip re-invocation within the same session — preamble.sh is idempotent but the tool turns aren't free.
 

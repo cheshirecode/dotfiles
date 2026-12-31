@@ -54,5 +54,6 @@ For brittle outputs, invoke `$example-led-instructions`: 0/1/few-shot gate, max 
 
 Do not invoke it for normal `/worklog` runtime.
 
-Agents without this skill use the vault's `README.md` and `AGENTS.md`.
+Codex agents may invoke this skill directly. Agents without it use the vault's
+`README.md` and `AGENTS.md`.
 Keep the README's helper list in sync when adding or removing modes.

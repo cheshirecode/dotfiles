@@ -2,7 +2,7 @@
 
 Compact vault entrypoint for any session (human or agent) editing `_worklog`.
 
-**Canonical quick reference:** `$WORKLOG_BIN/../references/protocol.md` (shipped by the `worklog` skill in `dotfiles`; usually `~/.claude/skills/worklog/references/protocol.md`). Do not duplicate the full manual here — keep this file a compact skeleton (`<= 16,000 B`) and point to skill-owned references for detail:
+Keep this vault entry point under 16,000 bytes. The Worklog skill owns the full protocol.
 
 - Quick reference (slugs, FSM, editing rules, hooks, search ladder): `$WORKLOG_BIN/../references/protocol.md`
 - Mode & preamble routing: `$WORKLOG_BIN/../SKILL.md` and `$WORKLOG_BIN/../references/preamble.md`

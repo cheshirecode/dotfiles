@@ -1,9 +1,8 @@
 # Cursor configuration
 
-Coder's [dotfiles installer](../../install.sh) copies this directory to
-`~/.cursor/rules` and the [MCP configuration](../mcp.json) to
-`~/.cursor/mcp.json`. The [skill installer](../../bin/install-skills.sh)
-maintains the separate `~/.cursor/skills` directory.
+Coder's root `install.sh` copies these rules and the [MCP configuration](../mcp.json)
+into `~/.cursor`. The checkout's `bin/install-skills.sh` maintains the
+separate `~/.cursor/skills` directory.
 
 ## Rules
 
@@ -20,4 +19,4 @@ maintains the separate `~/.cursor/skills` directory.
 
 See [MCP configuration](../mcp.json) for the server definitions. Review the
 commands and permissions before enabling servers. Keep credentials local.
-See the [MCP setup guide](../../docs/mcp-servers.md).
+For setup, open `docs/mcp-servers.md` in the dotfiles checkout.

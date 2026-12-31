@@ -3,7 +3,9 @@ name: council
 description: Run independent, multi-angle research and voting for /council, requested multiple opinions or audited research, or an authorized loop escalation.
 ---
 
-# council
+# Council
+
+[Stages](#stages) · [Scheduling](#scheduling-and-cost) · [Voting](#council-voting-criteria) · [Execution](#execution)
 
 Resolve `<skill-dir>` as this `SKILL.md` file's directory.
 
@@ -26,31 +28,19 @@ Skip if: the question has a clear single right answer, you already know the trad
 | 2 | **Findings** | Orchestrator collects and tags findings per angle. | (none, orchestrator) | sync |
 | 3 | **Discussion** | One sub-agent reads all findings, flags agreements/disagreements/gaps/contradictions, and may propose additional candidate items surfaced by cross-angle gaps. | 1 | sync |
 | 4 | **Candidate collation** | The orchestrator gathers the union of candidate items proposed by Stage 1 angles and Stage 3 discussion. **No invention authority**: it may only dedupe and normalize phrasing. | (none, orchestrator) | sync |
-| 5 | **Voting** | Exactly 3 independent voters each fill a structured ballot per candidate item: APPROVE / REJECT-with-citation / QUALIFY-with-condition. Voters do not see other voters' ballots. | 3 in parallel | sync |
+| 5 | **Voting** | Independent voters each fill a structured ballot per candidate item: APPROVE / REJECT-with-citation / QUALIFY-with-condition. Voters do not see other voters' ballots. | 3 in parallel, or 5 on request | sync |
 | 6 | **Tally + conclude** | Orchestrator validates ballots, counts support per item, resolves QUALIFY conditions, and publishes an outcome-first final report. | (none, orchestrator) | sync |
 
-## Cost defaults
+## Scheduling and cost
 
-A full council is 6 sub-agents: 2 research angles, 1 discussion agent and 3 voters.
-Every sub-agent starts with roughly 90k tokens of fixed context before it reads
-anything, so the number of agents is the main cost lever; model choice is the second.
+Before fanout, state the agent count, [model tiers](references/tiering.md),
+and estimated research tokens. Refuse simultaneous research above 20k tokens
+without approval. Pass scratch-file paths to later stages. Limit each research
+or discussion return to 600 words and each worker prompt to about 800 words.
 
-- **Models (Claude Code `model` argument):** Stage 1 `sonnet` (`haiku` for a pure
-  inventory/grep angle); Stage 3 `haiku`; Stage 5 `haiku`. Never `opus` for a sub-agent.
-  Escalate one step (haiku -> sonnet) only for a retry after a malformed or empty return.
-- **Pass paths, not pastes:** write Stage 2 findings, the Stage 3 discussion and the
-  Stage 4 list to files in the scratchpad, and give later agents the paths.
-- **Short returns:** ask each angle and the discussion agent for at most 600 words.
-- **Budget line:** before fanout, state the agent count and models, e.g.
-  `6 agents: 2 sonnet, 4 haiku`.
-
-## Sync vs async
-
-Default to foreground. Use background for Stage 1 only when
-`N_research_angles * estimated_minutes_per_angle > 10`; Stages 2-6 stay
-foreground. The user can override with `/council --bg X` or `/council --fg X`.
-Announce `<mode> <estimated total>min > 10min threshold` (background) or
-`<mode> <estimated total>min <= 10min threshold` (foreground).
+Keep Stages 2–6 in the foreground. Run Stage 1 in the background only when
+angle count × estimated minutes per angle exceeds ten. Announce the mode and
+estimate. The user may override Stage 1 with `/council --bg X` or `/council --fg X`.
 
 ## Timeout and retry defaults
 
@@ -103,14 +93,9 @@ Before tallying, validate every ballot:
 - QUALIFY condition resolved before conclusion -> count as 0.5 support and state the resolution.
 - QUALIFY condition not resolved -> count that ballot as non-support and mark the item `UNVERIFIED` if unresolved conditions determine the outcome. Do not silently count unresolved conditions.
 
-Use 3 voters; use 5 only when the user asks for it. Threshold examples: M=3 threshold 3, M=5 threshold 4,
+Threshold examples: M=3 threshold 3, M=5 threshold 4,
 M=7 threshold 5. M=2 or M=4 is `UNVERIFIED` until a replacement restores an
-odd count. Keep each agent prompt under about 800 words; split oversized angles.
-
-## Model tiering per stage
-
-Read `references/tiering.md` before choosing a model for a stage: it holds the per-stage tier
-mapping, the cheap-token expansion rule, and the escalate-only-after-failure rule.
+odd count.
 
 ## Candidate item contract
 
@@ -125,7 +110,7 @@ a survival status never reaches the ballot.
 
 ## Execution
 
-Follow the Stages table and the matching prompt in `references/templates.md`.
+Follow the Stages table and the matching [stage prompt](references/templates.md).
 Collect Stage 1 IDs and evidence into Stage 2; preserve candidate fields through
 Stage 4, with Stage 3 assigning survival status. Save ballots verbatim in system temp.
 At Stage 6 apply the validator and tally rules above before reporting.
@@ -141,7 +126,6 @@ stage progress; the final answer is the decision, not the progress log.
 
 ## Meta-orchestration
 
-- **Token budget line before fanout.** Before spawning N sub-agents, emit a one-line estimate. Refuse >20k tokens of simultaneous research without explicit user OK.
 - **Verify absence claims before voters see them.** Any "verified fact" of absence fed to voters (zero callers, zero tests, unused) must be orchestrator-verified with a concrete search first — one angle's absence claim can be contradicted by another angle's findings, and a REJECT veto resting on an unverified absence claim is invalid. If a veto's factual basis turns out false at tally time, mark the item UNVERIFIED and state the correction rather than honoring the veto.
 - **Fresh-agent invocations per stage.** Siblings in the same stage share no parent context beyond their prompt. Across stages, pass only the explicit deliverable.
 - **Worklog default.** If the user says no worklog tracking, do not create,
