@@ -192,6 +192,35 @@ PY
   else
     fail_with_output "fleet install.sh calls station restart (not reload) after mv -f" "$out"
   fi
+  if out="$(python3 - <<'PY' 2>&1
+import pathlib, re, sys
+root = pathlib.Path("packages/fleet")
+if not root.is_dir():
+    sys.exit(f"missing {root}")
+pat = re.compile(r"//\s*gitleaks\s*:\s*allow\b")
+scanned = 0
+hits = []
+for p in sorted(root.rglob("*")):
+    if not p.is_file() or p.suffix.lower() in {".md", ".txt"}:
+        continue
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        continue
+    scanned += 1
+    for i, line in enumerate(text.splitlines(), 1):
+        if pat.search(line):
+            hits.append(f"{p}:{i}: {line.strip()}")
+if scanned == 0:
+    sys.exit(f"no source files scanned under {root}")
+if hits:
+    sys.exit("found gitleaks:allow suppression(s) in packages/fleet/:\n" + "\n".join(hits))
+PY
+)"; then
+    ok "no '// gitleaks:allow' suppressions in packages/fleet/"
+  else
+    fail_with_output "no '// gitleaks:allow' suppressions in packages/fleet/" "$out"
+  fi
 }
 
 test_fixtures() {
