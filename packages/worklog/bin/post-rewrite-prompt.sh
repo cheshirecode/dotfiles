@@ -43,11 +43,15 @@ done
 
 # Default tag: most recent pre-* on origin (covers pre-squash-*, pre-cache-purge-*, pre-compact-*).
 if [[ -z "$TAG" ]]; then
-  TAG="$(git ls-remote --tags origin 'pre-*' 2>/dev/null | awk '{print $2}' | sed 's|refs/tags/||' | sort -r | head -1)"
+  TAG="$(git ls-remote --refs --tags origin 'pre-*' 2>/dev/null | awk '{print $2}' | sed 's|refs/tags/||' | sort -r | sed -n '1p')"
 fi
 
 if [[ -z "$TAG" ]]; then
   echo "post-rewrite-prompt: no pre-* safety tag found on origin; pass one explicitly" >&2
+  exit 2
+fi
+if ! git check-ref-format "refs/tags/$TAG"; then
+  echo "post-rewrite-prompt: invalid safety tag: $TAG" >&2
   exit 2
 fi
 
@@ -68,6 +72,7 @@ if git ls-remote --exit-code origin "refs/heads/${TAG}-snapshot" >/dev/null 2>&1
     branch: ${SNAPSHOT_REF}"
   RECOVERY_REF="refs/heads/${SNAPSHOT_REF}"
 fi
+printf -v RECOVERY_ARG '%q' "$RECOVERY_REF"
 
 cat <<EOF
 To sync a clone after a _worklog history rewrite${REASON_LINE}, first confirm the rewrite completed and verify the intended tree changes against the safety ref below. Then run these commands in the destination clone:
@@ -83,7 +88,7 @@ Notes:
 - If you had local commits not yet pushed: still in your reflog (\`git reflog\`). Cherry-pick them onto the new main: \`git cherry-pick <sha>\`.
 - Original pre-rewrite history preserved on origin at:
     tag:    $TAG${SNAPSHOT_LINE}
-- Recovery if anything looks corrupted: \`git fetch origin && git reset --hard origin/${RECOVERY_REF}\`.
+- Recovery if anything looks corrupted: \`git fetch origin $RECOVERY_ARG && git reset --hard FETCH_HEAD\`.
 - Going forward: just keep using \`bin/checkpoint.sh\` as before. No further action needed.
 
 For Claude / Codex / Cursor sessions, prepend: "_worklog history was force-pushed; sync this clone by:" then the block above.
