@@ -2730,7 +2730,7 @@ func (s *Server) notifyStormTripped(key, parentLineage string) {
 	}
 }
 
-// canDeliverStatus reports whether FlushPending may ring a peer in status.
+// canDeliverStatus reports whether delivery may ring a peer in status.
 // Peers that are working, blocked, error, unknown, or missing status are
 // skipped so queued notices wait until the terminal is ready.
 func canDeliverStatus(status string) bool {
@@ -2740,6 +2740,25 @@ func canDeliverStatus(status string) bool {
 	default:
 		return true
 	}
+}
+
+// mailTriageState computes the ShouldRingKind inputs for lineageKey given its
+// mailbox snapshot msgs and the current time now. Caller must hold s.mu.
+func (s *Server) mailTriageState(lineageKey string, msgs []mail.Message, now time.Time) (subtreeQuiet, digestDue bool) {
+	subtreeQuiet = true
+	for _, m := range msgs {
+		if m.Acked || !mail.IsDue(m, now) {
+			continue
+		}
+		k := normalizeKind(m.Kind)
+		if k != "status" && k != "done" {
+			subtreeQuiet = false
+			break
+		}
+	}
+	last := s.lastDigest[lineageKey]
+	digestDue = !last.IsZero() && !now.Before(last.Add(s.digestInterval))
+	return subtreeQuiet, digestDue
 }
 
 // shouldWake gates parent wake-up notifications for blocked/error states so
@@ -2865,19 +2884,7 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		subtreeQuiet := true
-		for _, m := range msgs {
-			if m.Acked || !mail.IsDue(m, now) {
-				continue
-			}
-			k := normalizeKind(m.Kind)
-			if k != "status" && k != "done" {
-				subtreeQuiet = false
-				break
-			}
-		}
-		last := s.lastDigest[lineageKey]
-		digestDue := !last.IsZero() && !now.Before(last.Add(s.digestInterval))
+		subtreeQuiet, digestDue := s.mailTriageState(lineageKey, msgs, now)
 		var batch []mail.Message
 		for _, m := range msgs {
 			// Acked mail is read; delivered mail was already pasted into the
@@ -3249,6 +3256,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 
 	delivered := false
 	targetAddr := ""
+	needNotify := false
 	// Serialize with FlushPending (which holds s.mu for its whole pass) so the
 	// immediate delivery here and a flush tick cannot both deliver the same
 	// message. A concurrent flush pass may have delivered it between Append
@@ -3256,9 +3264,13 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if live && targetPeer.Address != "" {
 		targetAddr = targetPeer.Address
-		if !strings.EqualFold(targetPeer.Status, "working") && s.hc != nil && mail.IsDue(msg, s.nowFunc().UTC()) {
+		now := s.nowFunc().UTC()
+		if !canDeliverStatus(targetPeer.Status) {
+			needNotify = true
+		} else if s.hc != nil && mail.IsDue(msg, now) {
 			deliverNow := true
 			flushDelivered := false
+			digestDue := false
 			if cur, err := mail.Inbox(s.stateDir, lineageID, false); err == nil {
 				for _, m := range cur {
 					if m.ID == msg.ID && m.Delivered {
@@ -3267,18 +3279,35 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
+				if deliverNow {
+					var subtreeQuiet bool
+					subtreeQuiet, digestDue = s.mailTriageState(lineageID, cur, now)
+					if !ShouldRingKind(msg.Kind, subtreeQuiet, digestDue) {
+						if s.lastDigest[lineageID].IsZero() {
+							s.lastDigest[lineageID] = now
+						}
+						deliverNow = false
+						needNotify = true
+					}
+				}
 			} else {
 				// Unverifiable mailbox state: leave the message queued for the
 				// flush loop instead of risking a duplicate delivery.
 				deliverNow = false
+				needNotify = true
 			}
 			if deliverNow {
 				if _, err := s.hc.Deliver(r.Context(), targetPeer.Address, FormatNotice(msg), hc.DeliverOptions{AllowNonFleet: true}); err == nil {
 					if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
 						msg.Delivered = true
 						delivered = true
-						s.noteMailRing(lineageID, s.nowFunc().UTC())
+						s.noteMailRing(lineageID, now)
+						if digestDue || normalizeKind(msg.Kind) == "status" || normalizeKind(msg.Kind) == "done" {
+							s.lastDigest[lineageID] = now
+						}
 					}
+				} else {
+					needNotify = true
 				}
 			} else if flushDelivered {
 				// A flush tick delivered it between Append and this lock.
@@ -3288,6 +3317,9 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
+	if needNotify {
+		s.triggerMailNotify()
+	}
 
 	writeJSON(w, http.StatusOK, SendMailResponse{
 		SchemaVersion: SchemaVersion,
