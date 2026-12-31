@@ -27,15 +27,46 @@ const (
 	ActionShadowSwitch = "shadow_switch"
 )
 
+// ExhaustedReasonPrefix prefixes the deferral reason emitted when a provider
+// budget is exhausted with no qualifying fallback (ADR-0028 §3).
+const ExhaustedReasonPrefix = "provider_budget_exhausted:"
+
 // ProviderBudgetSnapshot is a provider-agnostic quota/budget snapshot keyed
 // by harness. Named to avoid colliding with station.BudgetSnapshot.
 type ProviderBudgetSnapshot struct {
-	Provider          string  `json:"provider"`
-	Harness           string  `json:"harness"`
-	State             string  `json:"state"` // ok | broken | absent | unknown
-	RemainingFraction float64 `json:"remaining_fraction"`
-	ResetTime         string  `json:"reset_time,omitempty"`
-	Detail            string  `json:"detail,omitempty"`
+	Provider          string        `json:"provider"`
+	Harness           string        `json:"harness"`
+	State             string        `json:"state"` // ok | broken | absent | unknown
+	RemainingFraction float64       `json:"remaining_fraction"`
+	ResetTime         string        `json:"reset_time,omitempty"`
+	Detail            string        `json:"detail,omitempty"`
+	CheckedAt         time.Time     `json:"checked_at,omitempty"`
+	MaxAge            time.Duration `json:"max_age,omitempty"`
+}
+
+// IsStale reports whether the snapshot has both a non-zero CheckedAt and a
+// positive MaxAge and now is strictly past CheckedAt + MaxAge. Snapshots
+// without CheckedAt or MaxAge are never treated as stale (opt-in staleness).
+func (s ProviderBudgetSnapshot) IsStale(now time.Time) bool {
+	if s.CheckedAt.IsZero() || s.MaxAge <= 0 {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now.Sub(s.CheckedAt) > s.MaxAge
+}
+
+// effectiveState returns the snapshot's four-state verdict, degrading stale
+// snapshots to StateUnknown so callers never trigger false failover on old data.
+func (s ProviderBudgetSnapshot) effectiveState(now time.Time) string {
+	if s.State == "" {
+		return StateUnknown
+	}
+	if s.IsStale(now) {
+		return StateUnknown
+	}
+	return s.State
 }
 
 // SnapshotToProviderBudget maps a Gemini QuotaSnapshot onto the
@@ -57,6 +88,7 @@ func SnapshotToProviderBudget(snap QuotaSnapshot) ProviderBudgetSnapshot {
 		RemainingFraction: snap.GeminiMinFraction,
 		ResetTime:         earliestResetTime(snap.GeminiBuckets),
 		Detail:            snap.Detail,
+		CheckedAt:         snap.When,
 	}
 }
 
@@ -122,18 +154,26 @@ func ParseBudgetMode(raw string) BudgetMode {
 }
 
 // EvaluateBudgetSwitch evaluates whether to hold on current, emit an advisory
-// shadow_switch, or switch to the first eligible harness in order.
+// shadow_switch, or switch to the first eligible harness in order using the
+// current UTC time for staleness checks.
+func EvaluateBudgetSwitch(order []string, current string, snaps map[string]ProviderBudgetSnapshot, mode BudgetMode) BudgetDecision {
+	return EvaluateBudgetSwitchAt(order, current, snaps, mode, time.Now().UTC())
+}
+
+// EvaluateBudgetSwitchAt evaluates whether to hold on current, emit an advisory
+// shadow_switch, or switch to the first eligible harness in order at now.
 //
 // Fail-safe rules:
 //   - BudgetModeOff (or any unrecognized mode) always returns hold.
-//   - Missing, absent, broken, or unknown probe for current always returns hold.
+//   - Missing, absent, broken, unknown, or stale probe for current always
+//     returns hold.
 //   - current ok with RemainingFraction > FailoverThreshold returns hold
 //     (covering both healthy and the (FailoverThreshold, HandbackThreshold]
 //     hysteresis band).
 //   - current ok with RemainingFraction <= FailoverThreshold scans order for
-//     the first h != current with State == StateOK and
+//     the first h != current with fresh State == StateOK and
 //     RemainingFraction > HandbackThreshold.
-func EvaluateBudgetSwitch(order []string, current string, snaps map[string]ProviderBudgetSnapshot, mode BudgetMode) BudgetDecision {
+func EvaluateBudgetSwitchAt(order []string, current string, snaps map[string]ProviderBudgetSnapshot, mode BudgetMode, now time.Time) BudgetDecision {
 	if mode != BudgetModeShadow && mode != BudgetModeEnforce {
 		return BudgetDecision{
 			Mode:        BudgetModeOff,
@@ -155,17 +195,18 @@ func EvaluateBudgetSwitch(order []string, current string, snaps map[string]Provi
 		}
 	}
 
-	if cur.State != StateOK {
-		state := cur.State
-		if state == "" {
-			state = StateUnknown
+	state := cur.effectiveState(now)
+	if state != StateOK {
+		reason := "current probe state " + state + " is not actionable"
+		if cur.IsStale(now) {
+			reason = "current probe snapshot stale (treated as unknown)"
 		}
 		return BudgetDecision{
 			Mode:              mode,
 			Action:            ActionHold,
 			FromHarness:       current,
 			ToHarness:         current,
-			Reason:            "current probe state " + state + " is not actionable",
+			Reason:            reason,
 			RemainingFraction: cur.RemainingFraction,
 		}
 	}
@@ -190,7 +231,7 @@ func EvaluateBudgetSwitch(order []string, current string, snaps map[string]Provi
 			continue
 		}
 		cand, exists := snaps[h]
-		if !exists || cand.State != StateOK {
+		if !exists || cand.effectiveState(now) != StateOK {
 			continue
 		}
 		if cand.RemainingFraction > HandbackThreshold {
@@ -219,4 +260,26 @@ func EvaluateBudgetSwitch(order []string, current string, snaps map[string]Provi
 		Reason:            "current exhausted but no qualifying fallback above handback threshold",
 		RemainingFraction: cur.RemainingFraction,
 	}
+}
+
+// BudgetExhaustedReason reports whether decision represents an exhausted
+// current provider with no qualifying fallback in BudgetModeEnforce. When
+// true, it returns ("provider_budget_exhausted:<provider>", true). Stale or
+// non-ok snapshots, shadow/off modes, and switch decisions always return false.
+func BudgetExhaustedReason(decision BudgetDecision, snaps map[string]ProviderBudgetSnapshot, now time.Time) (string, bool) {
+	if decision.Mode != BudgetModeEnforce || decision.Action != ActionHold {
+		return "", false
+	}
+	cur, ok := snaps[decision.FromHarness]
+	if !ok || cur.effectiveState(now) != StateOK || cur.RemainingFraction > FailoverThreshold {
+		return "", false
+	}
+	provider := strings.TrimSpace(cur.Provider)
+	if provider == "" {
+		provider = strings.TrimSpace(decision.FromHarness)
+	}
+	if provider == "" {
+		return "", false
+	}
+	return ExhaustedReasonPrefix + provider, true
 }

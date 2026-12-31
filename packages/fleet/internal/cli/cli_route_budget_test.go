@@ -317,3 +317,70 @@ func TestRouteBudgetStationHTTPIntegration(t *testing.T) {
 		}
 	})
 }
+
+func TestCmdCycle_DefersOnProviderBudgetExhausted(t *testing.T) {
+	t.Parallel()
+
+	stateHome := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("DEFAULT_HARNESS=agy\nHARNESS_ORDER=agy opencode\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	termJSON := `{"address":"t200","name":"fl1-coder-1","template":"fleet-coder","state":"live","status":"idle","cwd":"` + cwd + `","labels":{"fleet.lane":"fleet-coder","fleet.lineage":"lin-cyc-budget","fleet.gen":"1","fleet.harness":"agy","fleet.lifecycle":"independent"}}`
+	mock := newMockHC()
+	mock.getByID["fl1-coder-1"] = termJSON
+	mock.getByID["t200"] = termJSON
+	mock.lsJSON = `{"terminals":[` + termJSON + `]}`
+
+	exhaustedOnly := map[string]quota.ProviderBudgetSnapshot{
+		"agy": {
+			Provider:          "gemini",
+			Harness:           "agy",
+			State:             quota.StateOK,
+			RemainingFraction: 0.02,
+			CheckedAt:         time.Now().UTC(),
+			MaxAge:            5 * time.Minute,
+		},
+	}
+
+	t.Run("enforce defers cleanly with provider_budget_exhausted", func(t *testing.T) {
+		env := map[string]string{
+			"HERDR_FLEET_CONFIG":     cfgPath,
+			"XDG_STATE_HOME":         stateHome,
+			"BUDGET_AWARE_HEURISTIC": "1",
+		}
+		deps, _, stderr := testDeps(mock, env, map[string]bool{"hc": true})
+		deps.FetchBudgetSnapshots = func(context.Context) map[string]quota.ProviderBudgetSnapshot {
+			return exhaustedOnly
+		}
+		rc := Run(context.Background(), []string{"cycle", "fl1-coder-1", "--allow-below-threshold"}, deps)
+		if rc != 3 {
+			t.Fatalf("cycle rc = %d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "provider_budget_exhausted:gemini") {
+			t.Fatalf("stderr = %q, want provider_budget_exhausted:gemini", stderr.String())
+		}
+	})
+
+	t.Run("default off leaves cycle unaffected", func(t *testing.T) {
+		env := map[string]string{
+			"HERDR_FLEET_CONFIG":     cfgPath,
+			"XDG_STATE_HOME":         stateHome,
+			"BUDGET_AWARE_HEURISTIC": "0",
+		}
+		deps, _, stderr := testDeps(mock, env, map[string]bool{"hc": true})
+		fetchCalls := 0
+		deps.FetchBudgetSnapshots = func(context.Context) map[string]quota.ProviderBudgetSnapshot {
+			fetchCalls++
+			return exhaustedOnly
+		}
+		_ = Run(context.Background(), []string{"cycle", "fl1-coder-1", "--allow-below-threshold", "--dry-run"}, deps)
+		if fetchCalls != 0 {
+			t.Fatalf("default off must not fetch snapshots, got %d calls", fetchCalls)
+		}
+		if strings.Contains(stderr.String(), "provider_budget_exhausted") {
+			t.Fatalf("default off must not defer, got stderr=%q", stderr.String())
+		}
+	})
+}
