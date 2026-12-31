@@ -47,7 +47,7 @@ SCRUB_FN="$(sed -n '/^scrub() {/,/^}/p' "$EXPORT_SCRIPT")"
 mac_path="/""Users""/alice/work/foo"
 linux_path="/""home""/bob/.config/bar"
 scrub_out="$(printf '%s\n%s\n' "$mac_path" "$linux_path" | LDAP=tester ORG_SLUG='' ORG_DOMAIN='' ORG_REPOS='' bash -c "$SCRUB_FN; scrub")"
-if grep -qx '~/work/foo' <<<"$scrub_out" && grep -qx '~/.config/bar' <<<"$scrub_out"; then
+if grep -qx '[~]/work/foo' <<<"$scrub_out" && grep -qx '[~]/.config/bar' <<<"$scrub_out"; then
   pass "scrub() redacts both /Users/<user>/ and /home/<user>/ paths"
 else
   fail "path scrubbing failed: $scrub_out"
