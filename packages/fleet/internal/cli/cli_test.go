@@ -391,6 +391,7 @@ func TestListReportStopCloseAndSetup(t *testing.T) {
 	t.Run("stop interrupts and close kills then removes", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
+		mock.getByID["fl0-coder-1"] = `{"address":"t9","name":"fl0-coder-1","state":"live","labels":{"fleet":"1"}}`
 		deps, _, _ := testDeps(mock, map[string]string{}, map[string]bool{"hc": true})
 		if rc := Run(context.Background(), []string{"stop", "fl0-coder-1"}, deps); rc != 0 {
 			t.Fatalf("stop rc=%d", rc)
@@ -2552,7 +2553,7 @@ func TestCloseAndCycle_FailClosedOnDieWithParentChildren(t *testing.T) {
 	t.Run("close refuses when die_with_parent child exists and allows --cascade", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockHC()
-		mock.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","labels":{"fleet.gen":"0","fleet.lineage":"lin-orch"}}`
+		mock.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1","fleet.gen":"0","fleet.lineage":"lin-orch"}}`
 		mock.getByID["t1f"] = `{"address":"t1f","name":"fl1-coder-1","state":"live","parent":"t16","die_with_parent":true,"labels":{"fleet.gen":"1","fleet.lineage":"lin-w1","fleet.parent_lineage":"lin-orch"}}`
 		mock.lsJSON = `{"terminals":[
 			{"address":"t16","name":"fl0-orchestrator-1","state":"live"},
@@ -2623,7 +2624,7 @@ func TestCloseAndCycle_FailClosedOnDieWithParentChildren(t *testing.T) {
 	t.Run("close fails closed when hc get enrichment or hc ls fails", func(t *testing.T) {
 		t.Parallel()
 		mockGetErr := newMockHC()
-		mockGetErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live"}`
+		mockGetErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1"}}`
 		mockGetErr.lsJSON = `{"terminals":[
 			{"address":"t16","name":"fl0-orchestrator-1","state":"live"},
 			{"address":"t99","name":"fl1-coder-1","state":"live"}
@@ -2641,7 +2642,7 @@ func TestCloseAndCycle_FailClosedOnDieWithParentChildren(t *testing.T) {
 		}
 
 		mockListErr := newMockHC()
-		mockListErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live"}`
+		mockListErr.getByID["t16"] = `{"address":"t16","name":"fl0-orchestrator-1","state":"live","labels":{"fleet":"1"}}`
 		mockListErr.lsJSON = `{invalid-json`
 		deps2, _, stderr2 := testDeps(mockListErr, map[string]string{"HERDR_FLEET_CONFIG": emptyCfg}, map[string]bool{"hc": true})
 		if rc := Run(context.Background(), []string{"close", "t16"}, deps2); rc != 3 {

@@ -250,7 +250,7 @@ func TestTrackLifecycle_StartReportEnd(t *testing.T) {
 	addr := spawned.Address
 
 	mock.lsJSON = `{"terminals":[{"address":"` + addr + `","name":"fl1-coder-11","state":"live"}]}`
-	mock.getByID[addr] = `{"address":"` + addr + `","name":"fl1-coder-11","parent":"t1","labels":{"fleet.lineage":"lin-lc-11","fleet.gen":"1","fleet.lane":"fleet-coder"}}`
+	mock.getByID[addr] = `{"address":"` + addr + `","name":"fl1-coder-11","parent":"t1","labels":{"fleet":"1","fleet.lineage":"lin-lc-11","fleet.gen":"1","fleet.lane":"fleet-coder"}}`
 
 	repDeps, _, repStderr := testDeps(mock, map[string]string{
 		"XDG_STATE_HOME": xdgState,
