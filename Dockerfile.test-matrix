@@ -9,7 +9,7 @@
 # image joins, revisit and publish a base image to ghcr.io.
 # The sandbox Dockerfile is a dev container with tini + entrypoint + STOPSIGNAL.
 # This image runs a fresh install, unauthenticated doctor, and browser setup.
-# Static shell lint and dry-run state tests run in their own workflow jobs.
+# The static and fixtures jobs cover shell lint and dry-run nonmutation.
 
 # Auth-gated tools (Claude OAuth, Codex OAuth, gh-with-PAT) are NOT
 # exercised here — those need interactive auth and live outside CI.

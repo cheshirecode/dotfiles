@@ -176,7 +176,7 @@ test_fixtures() {
     tests/install/test_runtime_python.sh \
     tests/install/test_runtime_gitleaks.sh \
     tests/install/test_runtime_deps_apt.sh \
-    tests/install/test_skill_ownership.sh \
+    tests/install/test_*skill_ownership.sh \
     tests/install/test_retired_skill_link.sh \
     tests/install/test_coder_clone_dedupe.sh \
     tests/install/test_claude_home_survives.sh \
@@ -186,21 +186,21 @@ test_fixtures() {
     tests/doctor/test_gh_auth_blocked_envrc.sh \
     tests/doctor/test_gws_doctor.sh \
     tests/doctor/test_oc_config_doctor.sh \
-    tests/fleet/test_fleet_push_ci.sh \
-    tests/handback/test_handback_preflight.sh \
+    tests/fleet/test_*.sh \
+    tests/handback/test_*.sh \
     tests/herdr/test_windows_worker.sh \
     tests/leakguard/test_*.sh \
-    tests/pushidentity/test_push_identity.sh \
+    tests/pushidentity/test_*.sh \
     tests/shell/test_homebrew_path_order.sh \
     packages/worklog/tests/hooks/test_*.sh \
     packages/worklog/tests/hygiene/test_bash32_portable.sh \
     packages/worklog/tests/hygiene/test_runner_drops_bash_env.sh \
-    packages/worklog/tests/checkpoint/test_concurrent_checkpoint.sh \
+    packages/worklog/tests/checkpoint/test_*.sh \
     packages/worklog/tests/lint/test_external_refs_ban.sh \
     packages/worklog/tests/lint/test_file_scope.sh \
-    packages/worklog/tests/push/test_no_autostash_pull.sh \
-    packages/worklog/tests/push/test_safe_commit_push.sh \
-    packages/worklog/tests/refactor/test_refactor.sh; do
+    packages/worklog/tests/pipeline/test_*.sh \
+    packages/worklog/tests/push/test_*.sh \
+    packages/worklog/tests/refactor/test_*.sh; do
     if [[ ! -f "$t" ]]; then
       fail "routine fixture missing: $t"
       continue
