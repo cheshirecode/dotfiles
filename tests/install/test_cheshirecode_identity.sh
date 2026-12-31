@@ -14,9 +14,13 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/install-identity.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 DEST="$TMP/home"
 mkdir -p "$DEST"
+# Exercise the installer's normal Git config lookup within the fixture home.
+unset GIT_CONFIG_GLOBAL
+export HOME="$DEST" XDG_CONFIG_HOME="$TMP/xdg" GIT_CONFIG_NOSYSTEM=1
 
-out="$(cd "$REPO" && env HOME="$DEST" CODER_SYMLINK_DIR="$DEST" \
-  HOOK_BIN_DIR="$TMP/hookbin" bash install.sh 2>&1)"
+out="$(cd "$REPO" && env CODER_SYMLINK_DIR="$DEST" HOOK_BIN_DIR="$TMP/hookbin" \
+  LOCAL_START_DIR="$TMP/no-start-hooks" PUSH_IDENTITY_ROOTS="$TMP/no-roots" \
+  DOTFILES_NO_APT=1 DOTFILES_NO_ECR_LOGIN=1 DOTFILES_NO_IMPECCABLE=1 bash install.sh 2>&1)"
 
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
@@ -45,7 +49,7 @@ identity_for() { # identity_for <url>
   rm -rf "$repo"; mkdir -p "$repo"
   git -C "$repo" init -q .
   git -C "$repo" remote add origin "$url"
-  HOME="$DEST" git -C "$repo" config --show-origin --get user.email 2>/dev/null
+  git -C "$repo" config --show-origin --get user.email 2>/dev/null
 }
 
 want="1631630+cheshirecode@users.noreply.github.com"

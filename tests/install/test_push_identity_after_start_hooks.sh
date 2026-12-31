@@ -14,6 +14,9 @@ fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
 mkdir -p "$BASE/h" "$BASE/ns" "$BASE/roots" "$BASE/start.d"
+# Use the fixture's generated global include and a disposable XDG config path.
+unset GIT_CONFIG_GLOBAL
+export HOME="$BASE/h" XDG_CONFIG_HOME="$BASE/xdg" GIT_CONFIG_NOSYSTEM=1
 git init -q "$BASE/roots/c" && git -C "$BASE/roots/c" remote add origin "$BASE/ns/c.git"
 
 # The stand-in for the start hook that relinks ~/.gitconfig.local: it is what
@@ -22,9 +25,10 @@ cat > "$BASE/start.d/10-rules.sh" <<EOF
 git config --file "\$HOME/.gitconfig.local" --add "pushidentity.$BASE/ns/.allow" dev@work-example.invalid
 EOF
 
-out="$(cd "$REPO" && env HOME="$BASE/h" CODER_SYMLINK_DIR="$BASE/h" HOOK_BIN_DIR="$BASE/hookbin" \
+out="$(cd "$REPO" && env CODER_SYMLINK_DIR="$HOME" HOOK_BIN_DIR="$BASE/hookbin" \
   LOCAL_START_DIR="$BASE/start.d" PUSH_IDENTITY_ROOTS="$BASE/roots" \
-  DOTFILES_PRIMARY="$BASE/no-primary" bash install.sh 2>&1)"
+  DOTFILES_PRIMARY="$BASE/no-primary" DOTFILES_NO_APT=1 DOTFILES_NO_ECR_LOGIN=1 \
+  DOTFILES_NO_IMPECCABLE=1 bash install.sh 2>&1)"
 
 grep -q 'pushidentity' "$BASE/h/.gitconfig.local" 2>/dev/null ||
   note "the start hook did not run, so this fixture tested nothing"
