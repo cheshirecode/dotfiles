@@ -119,7 +119,11 @@ func TestCycle_HarnessModelOverrideCarriedToSpawn(t *testing.T) {
 		deps, mock, _ := ocOverThresholdFixture(t, "idle")
 		mock.runJSON = `{"address":"t5","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
 		mock.getByID["t5"] = `{"address":"t5","name":"fl1-coder-2","state":"live","first_message":{"sent":true}}`
-		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "opencode", "--model", "openrouter/deepseek/deepseek-v4.1-flash#high", "--json"}, deps); rc != 0 {
+		briefPath := filepath.Join(t.TempDir(), "brief.md")
+		if err := os.WriteFile(briefPath, []byte("continue coder task"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "opencode", "--model", "openrouter/deepseek/deepseek-v4.1-flash#high", "--brief", briefPath, "--json"}, deps); rc != 0 {
 			t.Fatalf("cycle rc=%d", rc)
 		}
 		runArgs := mock.findCall("run")

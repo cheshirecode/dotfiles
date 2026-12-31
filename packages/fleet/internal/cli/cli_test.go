@@ -1116,6 +1116,11 @@ func TestCycle_SelfAndLiveChildrenSpawnFirst(t *testing.T) {
 		"HC_TERMINAL_ID":  "tOrch",
 	}
 
+	// Seed a bridge note checkpoint for the lineage (F1 fail-closed gate).
+	if _, err := bridge.Write(filepath.Join(stateDir, "herdr-fleet"), "lin-orch", "test", "abc123", "orchestrator checkpoint"); err != nil {
+		t.Fatalf("bridge.Write: %v", err)
+	}
+
 	// Queue unread mail for the orchestrator lineage.
 	if _, err := mail.Append(filepath.Join(stateDir, "herdr-fleet"), "lin-orch", mail.Message{
 		From: "lin-child",
@@ -1232,6 +1237,11 @@ func TestCycle_RetiredPredecessorAndSpawnFirstFreshName(t *testing.T) {
 	envMap := map[string]string{
 		"XDG_CONFIG_HOME": filepath.Join(tmp, "cfg"),
 		"XDG_STATE_HOME":  stateDir,
+	}
+
+	// Seed a bridge note checkpoint for the lineage (F1 fail-closed gate).
+	if _, err := bridge.Write(fleetStateDir, "lin-orch", "test", "abc123", "orchestrator checkpoint"); err != nil {
+		t.Fatalf("bridge.Write: %v", err)
 	}
 
 	// Record an earlier cycle that retired tOld0 -> tCur (tOld0 stays live).

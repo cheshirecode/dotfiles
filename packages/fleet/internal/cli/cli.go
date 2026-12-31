@@ -3125,6 +3125,26 @@ func parseCycleArgs(args []string) (cycleOptions, error) {
 	return opts, nil
 }
 
+func hasUsableBridgeNote(stateDir, lineageID string) (bool, string) {
+	if stateDir == "" || lineageID == "" {
+		return false, "no state directory or lineage id"
+	}
+	note, n, err := bridge.ReadRedacted(stateDir, lineageID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, "no bridge note found"
+		}
+		return false, fmt.Sprintf("bridge note unreadable: %v", err)
+	}
+	if n == 0 || strings.TrimSpace(note) == "" {
+		return false, "bridge note is empty"
+	}
+	if n > bridge.MaxBytes {
+		return false, fmt.Sprintf("bridge note exceeds %d bytes (%d/%d) and was omitted", bridge.MaxBytes, n, bridge.MaxBytes)
+	}
+	return true, ""
+}
+
 func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, liveChildren []hc.Terminal, unreadMail int, deps Deps) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("Continuing lineage %s", lineageID))
@@ -3726,6 +3746,22 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 				oldAddr,
 				oldAddr,
 				formatTermList(legacyDeps),
+			)
+			return 3
+		}
+	}
+
+	// F1 (ADR-0016 / ADR-0028): refuse to launch a replacement or retire the
+	// predecessor when no usable checkpoint exists (neither a non-empty,
+	// within-budget bridge note nor an explicit --brief / --worklog-context),
+	// unless --force is passed.
+	if !opts.force && strings.TrimSpace(extraBrief) == "" {
+		if ok, ckReason := hasUsableBridgeNote(stateDir, lineageID); !ok {
+			_, _ = fmt.Fprintf(
+				deps.Stderr,
+				"cycle: refused: missing bridge checkpoint for lineage %s (%s); write a bridge note with 'fleet ready-to-cycle --note \"...\"', pass --brief FILE, or pass --force to override\n",
+				lineageID,
+				ckReason,
 			)
 			return 3
 		}
