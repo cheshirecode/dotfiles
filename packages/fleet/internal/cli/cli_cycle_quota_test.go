@@ -226,3 +226,144 @@ func TestQuotaLoopEnvOptIn(t *testing.T) {
 		}
 	}
 }
+
+// TestCycle_HarnessSwitchClearsStaleModel verifies that switching harnesses
+// via `fleet cycle --harness <other>` without an explicit `--model` does not
+// carry over the source terminal's fleet.model label (observed live when
+// cycling an opencode session to agy).
+func TestCycle_HarnessSwitchClearsStaleModel(t *testing.T) {
+	t.Parallel()
+
+	const staleModel = "openrouter/~z-ai/glm-flash-latest"
+	makeFixture := func(t *testing.T) (Deps, *mockHC, *bytes.Buffer) {
+		t.Helper()
+		cfgPath := filepath.Join(t.TempDir(), "config")
+		if err := os.WriteFile(cfgPath, []byte("DEFAULT_HARNESS=opencode\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mock := newMockHC()
+		mock.getByID["t4"] = `{"address":"t4","name":"fl1-orchestrator-2","state":"live","status":{"state":"idle"},"labels":{"fleet":"1","fleet.gen":"1","fleet.lane":"fleet-orchestrator","fleet.lineage":"lin-orch2","fleet.harness":"opencode","fleet.model":"` + staleModel + `"}}`
+		mock.lsJSON = `{"terminals":[{"address":"t4","name":"fl1-orchestrator-2","state":"live"}]}`
+		mock.runJSON = `{"address":"t5","name":"fl1-orchestrator-2","state":"live","first_message":{"sent":true}}`
+		mock.getByID["t5"] = `{"address":"t5","name":"fl1-orchestrator-2","state":"live","first_message":{"sent":true}}`
+		deps, stdout, _ := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true, "opencode": true, "agy": true})
+		return deps, mock, stdout
+	}
+
+	readRunLabels := func(t *testing.T, mock *mockHC) (harness, model string) {
+		t.Helper()
+		runArgs := mock.findCall("run")
+		if runArgs == nil {
+			t.Fatalf("no hc run call recorded")
+		}
+		for _, arg := range runArgs {
+			if strings.HasPrefix(arg, "fleet.harness=") {
+				harness = strings.TrimPrefix(arg, "fleet.harness=")
+			}
+			if strings.HasPrefix(arg, "fleet.model=") {
+				model = strings.TrimPrefix(arg, "fleet.model=")
+			}
+		}
+		return harness, model
+	}
+
+	t.Run("harness switch without --model clears stale model in dry-run", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stdout := makeFixture(t)
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "agy", "--force", "--dry-run", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		var rec struct {
+			Harness string `json:"harness"`
+			Model   string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &rec); err != nil {
+			t.Fatalf("decode dry-run record: %v (out=%q)", err, stdout.String())
+		}
+		if rec.Harness != "agy" {
+			t.Fatalf("record.Harness = %q, want agy", rec.Harness)
+		}
+		if rec.Model != "" {
+			t.Fatalf("record.Model = %q, want empty (must not carry over %q)", rec.Model, staleModel)
+		}
+	})
+
+	t.Run("harness switch without --model does not carry stale model to spawn", func(t *testing.T) {
+		t.Parallel()
+		deps, mock, _ := makeFixture(t)
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "agy", "--force", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		harness, model := readRunLabels(t, mock)
+		if harness != "agy" {
+			t.Fatalf("spawn fleet.harness=%q, want agy", harness)
+		}
+		if model == staleModel {
+			t.Fatalf("spawn fleet.model=%q carried over stale opencode model on switch to agy", model)
+		}
+	})
+
+	t.Run("same-harness cycle without --model preserves fleet.model", func(t *testing.T) {
+		t.Parallel()
+		deps, mock, _ := makeFixture(t)
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "opencode", "--force", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		harness, model := readRunLabels(t, mock)
+		if harness != "opencode" || model != staleModel {
+			t.Fatalf("spawn labels harness=%q model=%q, want opencode / %q", harness, model, staleModel)
+		}
+	})
+
+	t.Run("harness alias matching source preserves fleet.model", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stdout := makeFixture(t)
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "oc", "--force", "--dry-run", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		var rec struct {
+			Harness string `json:"harness"`
+			Model   string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &rec); err != nil {
+			t.Fatalf("decode dry-run record: %v (out=%q)", err, stdout.String())
+		}
+		if rec.Model != staleModel {
+			t.Fatalf("record.Model = %q, want %q preserved for harness alias oc", rec.Model, staleModel)
+		}
+	})
+
+	t.Run("unset --harness preserves fleet.model", func(t *testing.T) {
+		t.Parallel()
+		deps, _, stdout := makeFixture(t)
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--force", "--dry-run", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		var rec struct {
+			Harness string `json:"harness"`
+			Model   string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &rec); err != nil {
+			t.Fatalf("decode dry-run record: %v (out=%q)", err, stdout.String())
+		}
+		if rec.Harness != "opencode" || rec.Model != staleModel {
+			t.Fatalf("record = %+v, want opencode / %q", rec, staleModel)
+		}
+	})
+
+	t.Run("harness switch with explicit --model sets explicit model", func(t *testing.T) {
+		t.Parallel()
+		deps, mock, _ := makeFixture(t)
+		const explicitModel = "Gemini Hydrogen (Medium)"
+		if rc := Run(context.Background(), []string{"cycle", "t4", "--harness", "agy", "--model", explicitModel, "--force", "--json"}, deps); rc != 0 {
+			t.Fatalf("cycle rc=%d", rc)
+		}
+		harness, model := readRunLabels(t, mock)
+		if harness != "agy" || model != explicitModel {
+			t.Fatalf("spawn labels harness=%q model=%q, want agy / %q", harness, model, explicitModel)
+		}
+	})
+}

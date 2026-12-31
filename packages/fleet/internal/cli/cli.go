@@ -3061,14 +3061,20 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if n, err := strconv.Atoi(term.Labels["fleet.gen"]); err == nil && n >= 0 {
 		gen = n
 	}
-	harness := telemetry.InferHarness(term)
+	sourceHarness := telemetry.InferHarness(term)
+	harness := sourceHarness
 	model := term.Labels["fleet.model"]
 	// ADR-0025 §1: explicit `--harness`/`--model` flags are Level 1 and win
 	// over the old terminal's labels; an empty flag value falls through so
 	// routeSpawn re-resolves the missing half for the lane (e.g. the quota
-	// handback passes an empty model on purpose).
+	// handback passes an empty model on purpose). When `--harness` switches to
+	// a different harness without an explicit `--model`, drop the old
+	// terminal's fleet.model so it never carries over stale across harnesses.
 	if opts.harness != "" {
 		harness = opts.harness
+		if opts.model == "" && agent.NormalizeHarness(strings.ToLower(opts.harness)) != agent.NormalizeHarness(strings.ToLower(sourceHarness)) {
+			model = ""
+		}
 	}
 	if opts.model != "" {
 		model = opts.model
