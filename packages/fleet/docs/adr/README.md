@@ -47,6 +47,7 @@ machine-specific overrides such as `MAX_CMD_TABS` locally.
 | [0031](0031-in-place-station-reload-and-binary-restart-contract.md) | In-place station reload vs binary restart and `build_id` contract | Accepted |
 | [0032](0032-orchestrator-guard-read-only-inspection-boundary.md) | Orchestrator pre-tool guard read-only inspection boundary | Accepted |
 | [0033](0033-cmd-tab-deadline-watchdogs-and-push-ci-streaming.md) | Cmd-tab deadline watchdogs, report sender prefix, monotonic coalesce clock, and push-CI streaming | Accepted |
+| [0034](0034-separate-pending-stores-and-unified-scan-feed.md) | Separate pending-work stores with unified read-only `pending.Scan` feed and `IDLE_COORDINATOR_NUDGE` | Accepted |
 
 ## Format
 

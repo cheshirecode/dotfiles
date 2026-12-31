@@ -27,3 +27,4 @@ Stateless respawn ([ADR-0008](0008-script-first-context-budget-and-stateless-res
 
 - Builds on [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) (checkpoint pairing), and [ADR-0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) (lineage-keyed replacement).
 - Source designs 0031, 0058, 0063, 0092, 0094, 0096, 0098, 0112, 0113; disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
+- Implemented: `a0adbeb`/`fde160d` (`StormGuard`, `work_running`), `0ca13a9` (pure `send_in_flight`/`long_turn` holds), `5ea18b3` (live session rebind tracker), `2f63a7a` (`fleet revive`). Remains `Proposed` pending live tick wiring of holds/rebind, full cutover rollback timers, and `keep_held` trace.

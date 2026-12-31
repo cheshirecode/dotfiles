@@ -40,3 +40,4 @@ Keep `fleet mail` bodies short (1–2 line summary plus a pointer/reference):
 
 - Builds on [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md) (station, mailboxes), [ADR-0004](0004-lineage-generation-cap-and-no-commit-workers.md) (no-edit policy), and [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) (bridge cap).
 - Source designs 0033, 0049, 0056, 0067, 0070, 0090, 0107, 0109, 0110; disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
+- Implemented: `9b88eeb` (`ShouldRingKind`), `823fbc9` (mailbox compaction), `a0adbeb`/`8c291a9` (bodies, secrets, hook deadlines), `632ad20` (orchestrator guard read-only inspection per [ADR-0032](0032-orchestrator-guard-read-only-inspection-boundary.md)). Remains `Proposed` pending §6 steer notice and §4 preview-brief line check.
