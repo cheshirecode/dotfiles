@@ -8,12 +8,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 STDOUT=0
 case "${1:-}" in
   --stdout) STDOUT=1 ;;
@@ -28,6 +22,12 @@ EOF
   "") ;;
   *) echo "index.sh: unknown arg: $1" >&2; exit 2 ;;
 esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 if [[ "$STDOUT" == "1" ]]; then
   exec python3 "$SCRIPT_DIR/_index.py"

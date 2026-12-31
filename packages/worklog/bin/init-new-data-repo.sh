@@ -28,7 +28,9 @@
 set -euo pipefail
 
 usage() {
-  cat >&2 <<USAGE
+  local rc="${1:-2}"
+  if [[ "$rc" -eq 0 ]]; then
+    cat <<USAGE
 usage: init-new-data-repo.sh <path> [<ldap>]
 
 Bootstrap a fresh worklog data repo at <path> using the package's templates.
@@ -42,8 +44,30 @@ Examples:
   init-new-data-repo.sh /path/to/_worklog               # implicit namespace
   init-new-data-repo.sh /path/to/_worklog example-user  # explicit namespace
 USAGE
-  exit "${1:-2}"
+  else
+    cat >&2 <<USAGE
+usage: init-new-data-repo.sh <path> [<ldap>]
+
+Bootstrap a fresh worklog data repo at <path> using the package's templates.
+
+Args:
+  <path>   Target directory (created if missing).
+  <ldap>   Identity for this clone (optional; resolves via the same chain
+           as bin/_lib.sh::resolve_ldap if omitted).
+
+Examples:
+  init-new-data-repo.sh /path/to/_worklog               # implicit namespace
+  init-new-data-repo.sh /path/to/_worklog example-user  # explicit namespace
+USAGE
+  fi
+  exit "$rc"
 }
+
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage 0 ;;
+  esac
+done
 
 [[ $# -lt 1 || $# -gt 2 ]] && usage 2
 TARGET="$1"

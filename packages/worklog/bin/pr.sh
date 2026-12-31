@@ -9,14 +9,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-# shellcheck source=_query.sh
-. "$SCRIPT_DIR/_query.sh"
-
 PR="${1:-}"
 case "$PR" in
   -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -24,6 +16,14 @@ case "$PR" in
 esac
 PR="${PR#\#}"
 [[ "$PR" =~ ^[0-9]+$ ]] || { echo "pr.sh: not a number: $PR" >&2; exit 2; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
+# shellcheck source=_query.sh
+. "$SCRIPT_DIR/_query.sh"
 
 ensure_index
 

@@ -19,12 +19,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 INDEX=".cache/index.jsonl"
 EMBED=".cache/index.embeddings.jsonl"
 REFRESH=0
@@ -39,6 +33,12 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 if [ "$REFRESH" = "1" ] || [ ! -f "$INDEX" ]; then
   "$SCRIPT_DIR/index.sh" >/dev/null

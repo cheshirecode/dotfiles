@@ -4,6 +4,16 @@
 
 set -euo pipefail
 
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      echo "usage: reconcile-pr.sh <slug>"
+      sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"

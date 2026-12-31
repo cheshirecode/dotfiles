@@ -13,51 +13,51 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 SLUGS=()
 INCLUDES=()
 FORMAT="text"
 
 usage() {
-  sed -n '2,13p' "$0" >&2
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --slug=*) SLUGS+=("${1#--slug=}") ;;
     --slug)
-      [[ $# -ge 2 ]] || { usage; exit 2; }
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       SLUGS+=("$2")
       shift
       ;;
     --include=*) INCLUDES+=("${1#--include=}") ;;
     --include)
-      [[ $# -ge 2 ]] || { usage; exit 2; }
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       INCLUDES+=("$2")
       shift
       ;;
     --format=*) FORMAT="${1#--format=}" ;;
     --format)
-      [[ $# -ge 2 ]] || { usage; exit 2; }
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       FORMAT="$2"
       shift
       ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "task-guard: unknown arg: $1" >&2; usage; exit 2 ;;
+    *) echo "task-guard: unknown arg: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
 
 if [[ "${#SLUGS[@]}" -eq 0 ]]; then
   echo "task-guard: --slug is required" >&2
-  usage
+  usage >&2
   exit 2
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
 
 if [[ "$FORMAT" != "text" && "$FORMAT" != "json" ]]; then
   echo "task-guard: --format must be text or json" >&2
