@@ -275,8 +275,8 @@ func printUsage(w io.Writer) {
   revive LINEAGE [--dry-run] [--json]
                                  Resume a closed local lineage in a new tab (ADR-0016)
   stop NAME                      Interrupt a session's current turn
-  close [--cascade] [--force] NAME
-                                 Kill and remove a session (refuses non-fleet without --force; refuses die_with_parent children without --cascade)
+  close [--cascade] [--force] (NAME | --state STATE [--dry-run] [--json])
+                                 Kill and remove a session or all fleet sessions matching STATE (refuses non-fleet without --force; skips calling terminal and live-child-bearing tabs)
   report [progress|blocked|done|failed] MSG... | --file PATH|-
                                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
@@ -4092,30 +4092,309 @@ func describeTerminalCommand(t hc.Terminal) string {
 	return "unknown command"
 }
 
+func isFleetOwnedLabels(labels map[string]string) bool {
+	return labels["fleet"] == "1" || labels["fleet.kind"] == "cmd"
+}
+
+func isLiveTerminalState(state string) bool {
+	return state == "live" || state == ""
+}
+
+type closeTargetResult struct {
+	Target   string   `json:"target"`
+	Address  string   `json:"address,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	State    string   `json:"state,omitempty"`
+	Action   string   `json:"action"` // closed, would_close, skipped, refused, error
+	Reason   string   `json:"reason,omitempty"`
+	Command  string   `json:"command,omitempty"`
+	Children []string `json:"children,omitempty"`
+	Error    string   `json:"error,omitempty"`
+}
+
+type closeBulkSummary struct {
+	Matched int `json:"matched"`
+	Closed  int `json:"closed"`
+	Planned int `json:"planned,omitempty"`
+	Skipped int `json:"skipped"`
+	Refused int `json:"refused"`
+	Errors  int `json:"errors"`
+}
+
+type closeBulkReport struct {
+	State   string              `json:"state"`
+	DryRun  bool                `json:"dry_run"`
+	Force   bool                `json:"force"`
+	Results []closeTargetResult `json:"results"`
+	Summary closeBulkSummary    `json:"summary"`
+}
+
+func closeByState(ctx context.Context, wantState string, cascade, force, dryRun, jsonOut bool, deps Deps) int {
+	selfAddr := strings.TrimSpace(deps.Getenv("HC_TERMINAL_ID"))
+	allTerms, listErr := deps.Client.List(ctx, true)
+	if listErr != nil {
+		if jsonOut {
+			_ = WriteJSONError(deps.Stdout, ErrCodeInternal, fmt.Sprintf("list terminals: %v", listErr))
+			return ExitError
+		}
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: list terminals: %v\n", listErr)
+		return ExitError
+	}
+
+	liveTerms := make([]hc.Terminal, 0, len(allTerms))
+	for _, t := range allTerms {
+		if isLiveTerminalState(t.State) {
+			liveTerms = append(liveTerms, t)
+		}
+	}
+
+	report := closeBulkReport{
+		State:   wantState,
+		DryRun:  dryRun,
+		Force:   force,
+		Results: []closeTargetResult{},
+	}
+	stateDir := config.StateDir(deps.Getenv)
+
+	for _, t := range allTerms {
+		if t.State != wantState {
+			continue
+		}
+		target := t.Address
+		if target == "" {
+			target = t.Name
+		}
+		if target == "" {
+			continue
+		}
+		res := closeTargetResult{
+			Target:  target,
+			Address: t.Address,
+			Name:    t.Name,
+			State:   t.State,
+		}
+		report.Summary.Matched++
+
+		// ADR-0015 §4: never close the calling terminal.
+		if selfAddr != "" && t.Address == selfAddr {
+			res.Action = "skipped"
+			res.Reason = "calling terminal"
+			report.Summary.Skipped++
+			report.Results = append(report.Results, res)
+			continue
+		}
+
+		detail, _, getErr := deps.Client.Get(ctx, target)
+		if getErr != nil {
+			res.Action = "error"
+			res.Error = fmt.Sprintf("cannot inspect %s: %v", target, getErr)
+			report.Summary.Errors++
+			report.Results = append(report.Results, res)
+			continue
+		}
+		if detail.Address != "" {
+			res.Address = detail.Address
+		}
+		if detail.Name != "" {
+			res.Name = detail.Name
+		}
+		if selfAddr != "" && res.Address == selfAddr {
+			res.Action = "skipped"
+			res.Reason = "calling terminal"
+			report.Summary.Skipped++
+			report.Results = append(report.Results, res)
+			continue
+		}
+
+		targetAddr := res.Address
+		if targetAddr == "" {
+			targetAddr = target
+		}
+		targetLineage := detail.Labels["fleet.lineage"]
+		if targetLineage == "" {
+			targetLineage = detail.Name
+		}
+
+		// ADR-0015 §4: refuse closing non-fleet terminals unless --force is passed.
+		if !force && !isFleetOwnedLabels(detail.Labels) {
+			res.Action = "refused"
+			res.Reason = "not fleet-owned (missing fleet=1 or fleet.kind=cmd label)"
+			res.Command = describeTerminalCommand(detail)
+			report.Summary.Refused++
+			report.Results = append(report.Results, res)
+			continue
+		}
+
+		if !cascade {
+			children := liveChildrenOf(ctx, liveTerms, targetAddr, targetLineage, deps)
+			if len(children) > 0 {
+				res.Action = "skipped"
+				res.Reason = "has live children"
+				res.Children = make([]string, 0, len(children))
+				for _, ch := range children {
+					if ch.Name != "" && ch.Address != "" {
+						res.Children = append(res.Children, fmt.Sprintf("%s (%s)", ch.Name, ch.Address))
+					} else if ch.Address != "" {
+						res.Children = append(res.Children, ch.Address)
+					} else {
+						res.Children = append(res.Children, ch.Name)
+					}
+				}
+				report.Summary.Skipped++
+				report.Results = append(report.Results, res)
+				continue
+			}
+		}
+
+		if dryRun {
+			res.Action = "would_close"
+			report.Summary.Planned++
+			report.Results = append(report.Results, res)
+			continue
+		}
+
+		if err := deps.Client.Kill(ctx, target); err != nil {
+			res.Action = "error"
+			res.Error = fmt.Sprintf("kill: %v", err)
+			report.Summary.Errors++
+			report.Results = append(report.Results, res)
+			continue
+		}
+		if err := deps.Client.Remove(ctx, target); err != nil {
+			res.Action = "error"
+			res.Error = fmt.Sprintf("remove: %v", err)
+			report.Summary.Errors++
+			report.Results = append(report.Results, res)
+			continue
+		}
+		if station.DeriveLifecycle(detail.Labels, detail.DiesWithParent()) == "bound" && targetLineage != "" {
+			_ = mail.Remove(stateDir, targetLineage)
+		}
+		appendTrackEvent(deps, "close", trackRecord{
+			Event:   "end",
+			Lineage: targetLineage,
+			Addr:    targetAddr,
+			Target:  target,
+		})
+		res.Action = "closed"
+		report.Summary.Closed++
+		report.Results = append(report.Results, res)
+	}
+
+	if jsonOut {
+		enc := json.NewEncoder(deps.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	} else {
+		if len(report.Results) == 0 {
+			_, _ = fmt.Fprintf(deps.Stdout, "close: no terminals matching state=%s\n", wantState)
+		} else {
+			for _, r := range report.Results {
+				label := r.Target
+				if r.Address != "" && r.Name != "" {
+					label = fmt.Sprintf("%s (%s)", r.Address, r.Name)
+				} else if r.Address != "" {
+					label = r.Address
+				} else if r.Name != "" {
+					label = r.Name
+				}
+				switch r.Action {
+				case "closed":
+					_, _ = fmt.Fprintf(deps.Stdout, "closed %s\n", label)
+				case "would_close":
+					_, _ = fmt.Fprintf(deps.Stdout, "would close %s\n", label)
+				case "refused":
+					_, _ = fmt.Fprintf(deps.Stdout, "refused %s: %s; running: %s (pass --force to close it)\n", label, r.Reason, r.Command)
+				case "skipped":
+					if len(r.Children) > 0 {
+						_, _ = fmt.Fprintf(deps.Stdout, "skipped %s: %s: %s\n", label, r.Reason, strings.Join(r.Children, ", "))
+					} else {
+						_, _ = fmt.Fprintf(deps.Stdout, "skipped %s: %s\n", label, r.Reason)
+					}
+				case "error":
+					_, _ = fmt.Fprintf(deps.Stdout, "error %s: %s\n", label, r.Error)
+				}
+			}
+			if dryRun {
+				_, _ = fmt.Fprintf(deps.Stdout, "summary: matched=%d planned=%d skipped=%d refused=%d errors=%d\n",
+					report.Summary.Matched, report.Summary.Planned, report.Summary.Skipped, report.Summary.Refused, report.Summary.Errors)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "summary: matched=%d closed=%d skipped=%d refused=%d errors=%d\n",
+					report.Summary.Matched, report.Summary.Closed, report.Summary.Skipped, report.Summary.Refused, report.Summary.Errors)
+			}
+		}
+	}
+
+	if report.Summary.Errors > 0 {
+		return ExitError
+	}
+	return ExitOK
+}
+
 func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageClose)
 	}
 	cascade := false
 	force := false
+	dryRun := false
+	jsonOut := false
+	stateFilter := ""
+	stateSet := false
 	pos := make([]string, 0, len(args))
-	for _, arg := range args {
-		if arg == "--cascade" {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--cascade":
 			cascade = true
-			continue
-		}
-		if arg == "--force" {
+		case arg == "--force":
 			force = true
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
+		case arg == "--dry-run":
+			dryRun = true
+		case arg == "--json":
+			jsonOut = true
+		case arg == "--state":
+			v, next, err := needValue(args, i, arg)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %v\n", err)
+				return 2
+			}
+			if stateSet {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state may only be specified once")
+				return 2
+			}
+			stateFilter, stateSet, i = v, true, next
+		case strings.HasPrefix(arg, "--state="):
+			if stateSet {
+				_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state may only be specified once")
+				return 2
+			}
+			stateFilter = strings.TrimPrefix(arg, "--state=")
+			stateSet = true
+		case strings.HasPrefix(arg, "-"):
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: unknown option %s\n", arg)
 			return 2
+		default:
+			pos = append(pos, arg)
 		}
-		pos = append(pos, arg)
+	}
+	if stateSet {
+		if strings.TrimSpace(stateFilter) == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state requires a non-empty state value")
+			return 2
+		}
+		if len(pos) > 0 {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --state cannot be combined with a target name")
+			return 2
+		}
+		return closeByState(ctx, stateFilter, cascade, force, dryRun, jsonOut, deps)
+	}
+	if dryRun || jsonOut {
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: --dry-run and --json are only supported with --state")
+		return 2
 	}
 	if len(pos) != 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: usage: fleet close [--cascade] [--force] NAME")
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: close: %s\n", usageClose)
 		return 2
 	}
 	target := pos[0]
@@ -4137,7 +4416,7 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		}
 		// ADR-0015 §4: refuse closing non-fleet terminals unless --force is passed.
 		// Non-LLM command tabs spawned by `fleet run` carry fleet.kind=cmd instead of fleet=1.
-		if !force && detail.Labels["fleet"] != "1" && detail.Labels["fleet.kind"] != "cmd" {
+		if !force && !isFleetOwnedLabels(detail.Labels) {
 			_, _ = fmt.Fprintf(
 				deps.Stderr,
 				"close: refused: %s is not fleet-owned (missing fleet=1 or fleet.kind=cmd label); running: %s (pass --force to close it)\n",
