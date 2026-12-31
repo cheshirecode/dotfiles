@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Red-path fixture for bin/doc-structure-guard.py.
+# Red-path fixture for tools/doc-structure-guard.py.
 # Copies a minimal repo tree into a disposable /tmp dir and proves every check
 # exits 0 when valid and exits 1 with a specific diagnostic for each mutation:
 #   1. broken relative markdown link
@@ -12,7 +12,7 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
-GUARD="$REPO/bin/doc-structure-guard.py"
+GUARD="$REPO/tools/doc-structure-guard.py"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/doc-structure-fixture.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
