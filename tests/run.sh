@@ -179,6 +179,7 @@ test_fixtures() {
     tests/install/test_skill_ownership.sh \
     tests/install/test_retired_skill_link.sh \
     tests/install/test_coder_clone_dedupe.sh \
+    tests/install/test_claude_home_survives.sh \
     tests/install/test_push_identity_after_start_hooks.sh \
     tests/install/test_cheshirecode_identity.sh \
     tests/install/test_secret_files_untracked.sh \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install.sh must not replace a real $DEST/.claude or $DEST/.config/<child>
-# with a symlink, and a dangling link under $DEST/.cursor must not abort it.
+# with a symlink. A dangling link under $DEST/.cursor must not abort it,
+# and an existing .bak symlink must not receive the original file.
 # HOME is pinned to $DEST as well as CODER_SYMLINK_DIR: install.sh reads
 # $HOME/.shell_common.vault and runs tic into $HOME/.terminfo.
 
@@ -24,6 +25,12 @@ ln -s "$TMP/gone/mcp.json" "$DEST/.cursor/mcp.json"
 mkdir -p "$DEST/.config/opencode/plugins"
 printf '%s\n' '{"local":"tui"}' > "$DEST/.config/opencode/tui.jsonc"
 printf '%s\n' 'local plugin' > "$DEST/.config/opencode/plugins/mine.js"
+
+# An existing backup points to a directory and must never receive the file.
+TRAP_DIR="$TMP/some-directory"
+mkdir -p "$TRAP_DIR"
+printf 'my own zshrc\n' > "$DEST/.zshrc"
+ln -s "$TRAP_DIR" "$DEST/.zshrc.bak"
 
 out="$(cd "$REPO" && env HOME="$DEST" CODER_SYMLINK_DIR="$DEST" \
   bash install.sh 2>&1)"
@@ -58,6 +65,15 @@ fi
 if [ -e "$DEST/.config/opencode.bak" ] || [ -L "$DEST/.config/opencode.bak" ]; then
   note "installer moved the real DEST/.config/opencode aside to opencode.bak"
 fi
+if [ -n "$(ls -A "$TRAP_DIR")" ]; then
+  note "backup moved the target into the directory .zshrc.bak points at"
+fi
+if ! grep -rqs 'my own zshrc' "$DEST"/.zshrc.bak?*; then
+  note "the original .zshrc content was not kept in a fresh .zshrc.bak* file"
+fi
+if [ "$(readlink "$DEST/.zshrc")" != "$REPO/.zshrc" ]; then
+  note ".zshrc is not linked to the repo copy (got: $(readlink "$DEST/.zshrc"))"
+fi
 if ! printf '%s\n' "$out" | grep -q 'Dotfiles installation complete.'; then
   note "installer never reached its last line (exit $status); a dangling ~/.cursor link aborted it"
 fi
@@ -67,4 +83,4 @@ if [ "$fails" -ne 0 ]; then
   printf '%s\n' "$out" | tail -20
   exit 1
 fi
-echo "ok: real ~/.claude survived and the installer ran to completion"
+echo "ok: install preserved real client data and backed up beside the existing link"
