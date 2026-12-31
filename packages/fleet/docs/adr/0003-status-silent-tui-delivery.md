@@ -16,6 +16,13 @@ A blind resend risks duplicating the task into a slow-booting agent that did emi
 2. If the child is still `live` and `first_message.sent` is still `false` after the settle window, deliver the formatted launch task **exactly once** via `hc send <address> <task>` and record `task_sent: "fallback"`.
 3. Never blind-resend on timeout or uncertainty. If delivery fails, surface the error so the parent inspects `fleet read <name>` before acting.
 
+For local managed OpenCode launches, Fleet supplies a temporary copy of the
+lane template with Core's quiet readiness when the template leaves readiness
+at its default. It retains the command, lane instructions and input settings.
+An explicit template readiness setting is honored. Other harnesses and
+remote template launches use the existing Core readiness policy. A successful
+first-message result from Core completes delivery without a Fleet resend.
+
 ## Alternatives and consequences
 
 - **Always launch empty and immediately `hc send`**: races slow TUIs and throws away `hc`'s native OSC 7501 readiness tracking for harnesses that support it.

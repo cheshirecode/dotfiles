@@ -4,6 +4,7 @@ package station
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,12 @@ const (
 	// the coalescing window from the first pending notification so delivery
 	// never starves (ADR-0029 Pillar A).
 	DefaultMaxCoalesceHold = 3000 * time.Millisecond
+
+	mailDeliveryTimeout = 20 * time.Second
+
+	// ShutdownTimeout allows an in-flight mail delivery to finish and be
+	// recorded before a replacement station reads the mailbox.
+	ShutdownTimeout = mailDeliveryTimeout + 3*time.Second
 
 	// DefaultBudgetInterval is how often the station checks peer context budgets.
 	DefaultBudgetInterval = 15 * time.Second
@@ -430,21 +437,39 @@ type PeersOptions struct {
 	Query     string
 }
 
-// RuntimeDir returns ${XDG_RUNTIME_DIR:-/tmp}/herdr-fleet, falling back to
-// /tmp/herdr-fleet if the resulting socket path would be >= 100 bytes.
+// RuntimeDir uses the explicit runtime directory where possible. The short
+// fallback is scoped to the user and Fleet state directory.
 func RuntimeDir(getenv func(string) string) string {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	base := strings.TrimSpace(getenv("XDG_RUNTIME_DIR"))
-	if base == "" {
-		base = "/tmp"
+	if base := strings.TrimSpace(getenv("XDG_RUNTIME_DIR")); filepath.IsAbs(base) {
+		dir := filepath.Join(base, dirName)
+		if len(filepath.Join(dir, socketFilename)) < MaxSocketPathLen && usableRuntimeDir(dir) {
+			return dir
+		}
 	}
-	dir := filepath.Join(base, dirName)
-	if len(filepath.Join(dir, socketFilename)) >= MaxSocketPathLen {
-		return filepath.Join("/tmp", dirName)
+	state := config.StateDir(getenv)
+	if absolute, err := filepath.Abs(state); err == nil {
+		state = absolute
 	}
-	return dir
+	sum := sha256.Sum256([]byte(state))
+	return filepath.Join("/tmp", fmt.Sprintf("%s-%d-%x", dirName, os.Geteuid(), sum[:16]))
+}
+
+// The runtime directory may be created by station start. Check the first
+// existing ancestor without creating paths in commands that only read mail.
+func usableRuntimeDir(dir string) bool {
+	for {
+		info, err := os.Stat(dir)
+		if err == nil {
+			return info.IsDir() && syscall.Access(dir, 3) == nil // write and search
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // SocketPath returns the Unix socket path inside RuntimeDir.
@@ -1576,6 +1601,34 @@ func acquireLock(dir string) (*os.File, error) {
 	return f, nil
 }
 
+// WaitForShutdown waits for the serving process to release the socket lock.
+func WaitForShutdown(ctx context.Context, socketPath string) error {
+	lock, err := os.Open(filepath.Join(filepath.Dir(socketPath), lockFilename))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 // Serve creates the Unix socket, starts the background mail flush loop (and
 // optional budget auto-respawn loop), and serves HTTP requests until ctx is canceled.
 func (s *Server) Serve(ctx context.Context) error {
@@ -1681,7 +1734,7 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)
 		wg.Wait()
@@ -2860,6 +2913,19 @@ func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.
 	s.triggerMailNotify()
 }
 
+// A mail record is already durable when Core is asked to paste its notice.
+// Keep waiting for Core's acknowledgment even if the send client disconnects
+// or a reload starts. Core can paste before it returns from Deliver.
+func (s *Server) deliverMail(ctx context.Context, address, notice string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailDeliveryTimeout)
+	defer cancel()
+	_, err := s.hc.Deliver(deliveryCtx, address, notice, hc.DeliverOptions{AllowNonFleet: true})
+	return err
+}
+
 // FlushPending attempts to deliver undelivered, unacked queued messages to
 // live peers whose status permits delivery, applying ShouldRingKind triage.
 // Delivery is idempotent per (lineage, message id): a message already marked
@@ -2881,7 +2947,15 @@ func (s *Server) FlushPending(ctx context.Context) error {
 	peers := s.peersFromSnapshot(ts)
 	now := s.nowFunc().UTC()
 	for _, p := range peers {
-		if p.Address == "" || !canDeliverStatus(p.Status) {
+		if p.Address == "" {
+			continue
+		}
+		ready := canDeliverStatus(p.Status)
+		term := ts.byAddr[p.Address]
+		status := strings.ToLower(strings.TrimSpace(p.Status))
+		silent := (status == "" || status == "unknown") && ts.getErr[p.Address] == nil &&
+			p.State == "live" && term.Labels["fleet"] == "1" && hc.KnownHarness(p.Harness)
+		if !ready && !silent {
 			continue
 		}
 		lineageKey := PeerLineageKey(p)
@@ -2902,7 +2976,9 @@ func (s *Server) FlushPending(ctx context.Context) error {
 			if m.Acked || m.Delivered {
 				continue
 			}
-			if !mail.IsDue(m, now) {
+			// Scheduled mail opts into the same guarded input path used by
+			// a direct send to managed terminals that do not report status.
+			if (!ready && m.DeliverAt == nil) || !mail.IsDue(m, now) {
 				continue
 			}
 			if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
@@ -2920,13 +2996,15 @@ func (s *Server) FlushPending(ctx context.Context) error {
 		if len(batch) > 1 {
 			notice = mail.FormatDigest(batch)
 		}
-		if _, err := s.hc.Deliver(ctx, p.Address, notice, hc.DeliverOptions{AllowNonFleet: true}); err != nil {
+		if err := s.deliverMail(ctx, p.Address, notice); err != nil {
 			// Leave queued for the next flush tick.
 			continue
 		}
 		s.noteMailRing(lineageKey, now)
 		for _, m := range batch {
-			_ = mail.MarkDelivered(s.stateDir, lineageKey, m.ID)
+			if err := mail.MarkDelivered(s.stateDir, lineageKey, m.ID); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "station: record mail delivery %s: %v\n", m.ID, err)
+			}
 			if digestDue || normalizeKind(m.Kind) == "status" || normalizeKind(m.Kind) == "done" {
 				s.lastDigest[lineageKey] = now
 			}
@@ -3305,7 +3383,7 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 				needNotify = true
 			}
 			if deliverNow {
-				if _, err := s.hc.Deliver(r.Context(), targetPeer.Address, FormatNotice(msg), hc.DeliverOptions{AllowNonFleet: true}); err == nil {
+				if err := s.deliverMail(r.Context(), targetPeer.Address, FormatNotice(msg)); err == nil {
 					if err := mail.MarkDelivered(s.stateDir, lineageID, msg.ID); err == nil {
 						msg.Delivered = true
 						delivered = true
@@ -3313,6 +3391,8 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 						if digestDue || normalizeKind(msg.Kind) == "status" || normalizeKind(msg.Kind) == "done" {
 							s.lastDigest[lineageID] = now
 						}
+					} else {
+						_, _ = fmt.Fprintf(os.Stderr, "station: record mail delivery %s: %v\n", msg.ID, err)
 					}
 				} else {
 					needNotify = true
