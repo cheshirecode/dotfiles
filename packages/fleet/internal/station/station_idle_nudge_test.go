@@ -72,7 +72,7 @@ func TestHasPendingQueueWork(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		writeTestMergeQueue(t, dir, "repo.json", `[{"status":"queued"},{"status":"merging"},{"status":"merged"}]`)
-		writeTestStartQueue(t, dir, "1-item.json", `{"id":"1"}`)
+		writeTestStartQueue(t, dir, "1-item.json", `{"id":"1","buckets":["default"]}`)
 		if err := os.MkdirAll(filepath.Join(dir, "queue", "corrupt"), 0o700); err != nil {
 			t.Fatalf("mkdir corrupt: %v", err)
 		}
@@ -212,7 +212,7 @@ func TestStationIdleNudge_ThresholdAndBusyHoldSuppression(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	writeTestStartQueue(t, dir, "1-start.json", `{"id":"1"}`)
+	writeTestStartQueue(t, dir, "1-start.json", `{"id":"1","buckets":["default"]}`)
 
 	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	srv := NewServer(ServerConfig{
