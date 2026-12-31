@@ -11,6 +11,7 @@ func TestIdleCoordinatorNudger_ThresholdBoundaryAndLanes(t *testing.T) {
 
 	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	nudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled: true,
 		HasPendingWork: func() (bool, string) {
 			return true, "2 ready board cards"
 		},
@@ -59,7 +60,7 @@ func TestIdleCoordinatorNudger_ZeroPendingWorkSilence(t *testing.T) {
 	}
 
 	// Nil HasPendingWork fails closed.
-	nilNudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{})
+	nilNudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{Enabled: true})
 	nilNudger.Observe(obs, base)
 	if got := nilNudger.Observe(obs, base.Add(10*time.Minute)); len(got) != 0 {
 		t.Fatalf("nil HasPendingWork Observe() = %+v, want none", got)
@@ -67,6 +68,7 @@ func TestIdleCoordinatorNudger_ZeroPendingWorkSilence(t *testing.T) {
 
 	// False HasPendingWork emits zero nudges.
 	quietNudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:        true,
 		HasPendingWork: func() (bool, string) { return false, "" },
 	})
 	quietNudger.Observe(obs, base)
@@ -80,6 +82,7 @@ func TestIdleCoordinatorNudger_ActiveChildSilence(t *testing.T) {
 
 	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	nudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:   true,
 		IdleAfter: 1 * time.Minute,
 		HasPendingWork: func() (bool, string) {
 			return true, "1 queued merge"
@@ -117,6 +120,7 @@ func TestIdleCoordinatorNudger_DebounceAndMaxNudgeCap(t *testing.T) {
 
 	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	nudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:   true,
 		IdleAfter: 2 * time.Minute,
 		Debounce:  3 * time.Minute,
 		MaxNudges: 3,
@@ -173,6 +177,7 @@ func TestIdleCoordinatorNudger_ProgressResets(t *testing.T) {
 	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	hasWork := true
 	nudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:   true,
 		IdleAfter: 1 * time.Minute,
 		Debounce:  1 * time.Minute,
 		MaxNudges: 2,
@@ -225,5 +230,123 @@ func TestIdleCoordinatorNudger_ProgressResets(t *testing.T) {
 	nudger.Observe(idle, base.Add(13*time.Minute))
 	if got := nudger.Observe(idle, base.Add(14*time.Minute)); len(got) != 1 || got[0].Attempt != 1 {
 		t.Fatalf("after work-drained reset nudge = %+v, want fresh attempt 1", got)
+	}
+}
+
+func TestIdleCoordinatorNudger_DefaultOffAndEnvOptIn(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	obs := []IdleCoordinatorObservation{
+		{Addr: "tOrch", Lane: "fleet-orchestrator", State: "live", Status: "idle"},
+	}
+
+	// Default config (Enabled omitted/false) must emit zero nudges even when all conditions hold.
+	defaultOff := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		IdleAfter: 1 * time.Minute,
+		HasPendingWork: func() (bool, string) {
+			return true, "ready card"
+		},
+	})
+	if got := defaultOff.Observe(obs, base); len(got) != 0 {
+		t.Fatalf("default-off t=0 Observe() = %+v, want none", got)
+	}
+	if got := defaultOff.Observe(obs, base.Add(10*time.Minute)); len(got) != 0 {
+		t.Fatalf("default-off t=10m Observe() = %+v, want none", got)
+	}
+
+	// Env helper is strictly opt-in for "1".
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"", false},
+		{"0", false},
+		{"true", false},
+		{"yes", false},
+		{"1", true},
+		{" 1 ", true},
+	} {
+		got := IdleCoordinatorNudgeEnabledFromEnv(func(k string) string {
+			if k == IdleCoordinatorNudgeEnv {
+				return tc.val
+			}
+			return ""
+		})
+		if got != tc.want {
+			t.Fatalf("IdleCoordinatorNudgeEnabledFromEnv(%q) = %v, want %v", tc.val, got, tc.want)
+		}
+	}
+
+	// Opt-in via env helper emits normally when conditions hold.
+	optedIn := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled: IdleCoordinatorNudgeEnabledFromEnv(func(k string) string {
+			if k == IdleCoordinatorNudgeEnv {
+				return "1"
+			}
+			return ""
+		}),
+		IdleAfter: 1 * time.Minute,
+		HasPendingWork: func() (bool, string) {
+			return true, "queued merge"
+		},
+	})
+	if got := optedIn.Observe(obs, base); len(got) != 0 {
+		t.Fatalf("opt-in t=0 Observe() = %+v, want none", got)
+	}
+	if got := optedIn.Observe(obs, base.Add(1*time.Minute)); len(got) != 1 || got[0].Attempt != 1 {
+		t.Fatalf("opt-in t=1m Observe() = %+v, want 1 nudge attempt 1", got)
+	}
+}
+
+func TestIdleCoordinatorNudger_OverrideAndBusyHoldSuppress(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	nudger := NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:   true,
+		IdleAfter: 1 * time.Minute,
+		HasPendingWork: func() (bool, string) {
+			return true, "ready card"
+		},
+	})
+
+	// 1) Explicit Suppress/override flag blocks nudges and resets timer.
+	suppressed := []IdleCoordinatorObservation{
+		{Addr: "tOrch", Lane: "fleet-orchestrator", State: "live", Status: "idle", Suppress: true},
+	}
+	idle := []IdleCoordinatorObservation{
+		{Addr: "tOrch", Lane: "fleet-orchestrator", State: "live", Status: "idle"},
+	}
+	nudger.Observe(suppressed, base)
+	if got := nudger.Observe(suppressed, base.Add(5*time.Minute)); len(got) != 0 {
+		t.Fatalf("suppressed Observe() = %+v, want none", got)
+	}
+	// Clearing override starts a fresh IdleAfter window.
+	tClear := base.Add(6 * time.Minute)
+	if got := nudger.Observe(idle, tClear); len(got) != 0 {
+		t.Fatalf("just after override cleared Observe() = %+v, want none", got)
+	}
+	if got := nudger.Observe(idle, tClear.Add(1*time.Minute)); len(got) != 1 {
+		t.Fatalf("after override cleared + threshold Observe() = %+v, want 1 nudge", got)
+	}
+
+	// 2) Active BusyUntil hold suppresses nudges until expiry.
+	busyUntil := base.Add(15 * time.Minute)
+	busy := []IdleCoordinatorObservation{
+		{Addr: "tOrch", Lane: "fleet-orchestrator", State: "live", Status: "idle", BusyUntil: &busyUntil},
+	}
+	if got := nudger.Observe(busy, base.Add(10*time.Minute)); len(got) != 0 {
+		t.Fatalf("active BusyUntil Observe() = %+v, want none", got)
+	}
+	if got := nudger.Observe(busy, busyUntil.Add(-time.Second)); len(got) != 0 {
+		t.Fatalf("just before BusyUntil expiry Observe() = %+v, want none", got)
+	}
+	// At expiry, a fresh IdleAfter window starts.
+	if got := nudger.Observe(busy, busyUntil); len(got) != 0 {
+		t.Fatalf("at BusyUntil expiry Observe() = %+v, want none", got)
+	}
+	if got := nudger.Observe(busy, busyUntil.Add(1*time.Minute)); len(got) != 1 || got[0].Attempt != 1 {
+		t.Fatalf("after BusyUntil expiry + threshold Observe() = %+v, want 1 nudge attempt 1", got)
 	}
 }

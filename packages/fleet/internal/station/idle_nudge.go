@@ -15,7 +15,20 @@ const (
 	// DefaultIdleCoordinatorMaxNudges caps consecutive nudges emitted for an
 	// idle coordinator without working, spawning a child, or draining work.
 	DefaultIdleCoordinatorMaxNudges = 3
+
+	// IdleCoordinatorNudgeEnv is the opt-in environment variable that enables
+	// idle-coordinator auto-nudging when set to "1".
+	IdleCoordinatorNudgeEnv = "IDLE_COORDINATOR_NUDGE"
 )
+
+// IdleCoordinatorNudgeEnabledFromEnv reports whether idle-coordinator
+// auto-nudging is explicitly opted in via IDLE_COORDINATOR_NUDGE=1.
+func IdleCoordinatorNudgeEnabledFromEnv(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	return strings.TrimSpace(getenv(IdleCoordinatorNudgeEnv)) == "1"
+}
 
 // IdleCoordinatorPendingWorkFunc reports whether pending work exists (e.g.
 // ready board cards, queued merges, or queued starts) and returns a concise
@@ -23,10 +36,13 @@ const (
 type IdleCoordinatorPendingWorkFunc func() (hasWork bool, reason string)
 
 // IdleCoordinatorConfig configures IdleCoordinatorNudger.
+// Auto-nudging is opt-in: Enabled defaults to false and must be set true
+// (e.g. via IdleCoordinatorNudgeEnabledFromEnv) to emit nudges.
 // Non-positive IdleAfter falls back to DefaultIdleCoordinatorNudgeAfter.
 // Non-positive MaxNudges falls back to DefaultIdleCoordinatorMaxNudges.
 // Non-positive Debounce falls back to the resolved IdleAfter duration.
 type IdleCoordinatorConfig struct {
+	Enabled        bool
 	IdleAfter      time.Duration
 	MaxNudges      int
 	Debounce       time.Duration
@@ -42,6 +58,12 @@ type IdleCoordinatorObservation struct {
 	State        string
 	Status       string
 	LiveChildren int
+	// Suppress marks a dedicated task override or pause flag for this
+	// coordinator. When true, nudges are suppressed and the idle timer resets.
+	Suppress bool
+	// BusyUntil reflects an active busy hold lease (e.g. RespawnState.BusyUntil).
+	// While now.Before(*BusyUntil), nudges are suppressed and the idle timer resets.
+	BusyUntil *time.Time
 }
 
 // IdleCoordinatorNudge describes one bounded, debounced nudge emitted for an
@@ -88,6 +110,7 @@ type idleCoordinatorEntry struct {
 // internally synchronized; callers sharing it across goroutines must hold
 // their own lock.
 type IdleCoordinatorNudger struct {
+	enabled        bool
 	idleAfter      time.Duration
 	maxNudges      int
 	debounce       time.Duration
@@ -111,6 +134,7 @@ func NewIdleCoordinatorNudger(cfg IdleCoordinatorConfig) *IdleCoordinatorNudger 
 		debounce = idleAfter
 	}
 	return &IdleCoordinatorNudger{
+		enabled:        cfg.Enabled,
 		idleAfter:      idleAfter,
 		maxNudges:      maxNudges,
 		debounce:       debounce,
@@ -130,21 +154,30 @@ func isCoordinatorLane(lane string) bool {
 
 // Observe advances the tracker for one tick and returns at most one nudge per
 // eligible live coordinator. A nudge is emitted only when ALL hold:
+//   - Enabled is true (opt-in; default disabled),
 //   - the peer is a live coordinator (fleet-orchestrator | fleet-coordinator),
+//   - no override/pause flag (Suppress) or active busy hold (BusyUntil) is set,
 //   - its status is idle or done continuously for at least IdleAfter,
 //   - it has zero live children,
 //   - HasPendingWork reports pending work,
 //   - consecutive nudges without progress have not reached MaxNudges, and
 //   - at least Debounce has elapsed since the previous nudge in this episode.
 //
-// Any working/non-idle status, live child, drained work, or peer exit resets
-// the coordinator's idle timer and consecutive nudge counter immediately.
+// Any working/non-idle status, override/busy hold, live child, drained work,
+// or peer exit resets the coordinator's idle timer and consecutive nudge
+// counter immediately.
 func (n *IdleCoordinatorNudger) Observe(obs []IdleCoordinatorObservation, now time.Time) []IdleCoordinatorNudge {
 	if n == nil {
 		return nil
 	}
 	if n.entries == nil {
 		n.entries = map[string]idleCoordinatorEntry{}
+	}
+
+	// Opt-in only: default-off emits zero nudges and clears tracked state.
+	if !n.enabled {
+		clear(n.entries)
+		return nil
 	}
 
 	// Fail closed when no pending-work checker is configured.
@@ -195,7 +228,7 @@ func (n *IdleCoordinatorNudger) Observe(obs []IdleCoordinatorObservation, now ti
 		}
 		seen[addr] = true
 
-		if !isIdleStatus(o.Status) || o.LiveChildren > 0 {
+		if !isIdleStatus(o.Status) || o.LiveChildren > 0 || o.Suppress || (o.BusyUntil != nil && now.Before(*o.BusyUntil)) {
 			delete(n.entries, addr)
 			continue
 		}
