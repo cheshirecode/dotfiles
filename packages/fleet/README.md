@@ -64,6 +64,7 @@ packages/fleet/
 
 - Config: `${XDG_CONFIG_HOME:-~/.config}/herdr-fleet/config` (override with `HERDR_FLEET_CONFIG`; start from [config.example](config.example))
 - Templates: `${HERDR_TEMPLATE_DIR:-${XDG_CONFIG_HOME:-~/.config}/herdr-core/templates}`
+- Station runtime uses a usable, short `$XDG_RUNTIME_DIR/herdr-fleet`. With no usable runtime directory, the socket and PID files move to a short directory under `/tmp` keyed by user and Fleet state directory. When upgrading a running station that uses the old shared `/tmp/herdr-fleet` path, stop it using the old binary before replacing it, then start the new station. Existing mail and other durable state stay under the same state root.
 - State (Phase 2+): `${XDG_STATE_HOME:-~/.local/state}/herdr-fleet/`
 
 ## Development
