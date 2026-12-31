@@ -95,7 +95,7 @@ For `kind: runbook`, slug `*-integration-map`:
 - `Worklog-Slug:` trailer MUST resolve to an existing task file.
 - `Worklog-Status:` trailer MUST match frontmatter `status:` for that slug.
 - Both are enforced by `"$WORKLOG_BIN/git-hooks/commit-msg"`. Hand-rolling status flips via trailer alone is rejected.
-- Pre-commit blocks lint errors on staged task files, scrubber regressions, ruff/shellcheck errors, and secrets via `worklog pre-commit-scan`.
+- Pre-commit checks staged task files, scrubber regressions, and ruff/shellcheck errors. It runs the package helper `pre-commit-scan.sh` on staged additions. Secret findings are advisory by default and block the commit with `WORKLOG_STRICT_SCAN=1`.
 - Commit-msg blocks typo `Worklog-Slug:` and trailer-vs-frontmatter drift.
 - Post-commit advisory (TTL 1h): cross-task lint warnings, retro prompt on archive.
 - Bypass any hook (one-shot, last-resort): `WORKLOG_NO_HOOK=1 git commit …`.
