@@ -218,6 +218,72 @@ func TestStormGuard_PersistedAndInMemory(t *testing.T) {
 	}
 }
 
+func TestStormGuard_NamespacedCIFailLatchAndEviction(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	g := NewStormGuard(StormGuardOptions{
+		Window:  time.Hour,
+		Limit:   DefaultStormLimit,
+		MaxKeys: 3,
+		Now:     func() time.Time { return now },
+	})
+
+	ciMain := StormKey(StormNamespaceCI, "main")
+	ciFeat := StormKey(StormNamespaceCI, "feat/x")
+	runRoot := StormKey(StormNamespaceRun, "root-lin")
+
+	// 4 consecutive ci-fail events latch ci:main stopped so the 5th is refused.
+	for i := 0; i < 4; i++ {
+		if !g.Allow(ciMain) {
+			t.Fatalf("ci:main refused early at attempt %d", i+1)
+		}
+		g.Record(ciMain, now.Add(time.Duration(i)*time.Minute))
+	}
+	if g.Allow(ciMain) || !g.Stopped(ciMain) {
+		t.Fatalf("expected ci:main latched stopped after 4 failures (5th refused)")
+	}
+	// Other namespaces remain independent.
+	if !g.Allow(ciFeat) || !g.Allow(runRoot) {
+		t.Fatalf("unrelated namespaces must remain allowed")
+	}
+
+	// Fill remaining slots with non-stopped keys.
+	g.Record(ciFeat, now.Add(5*time.Minute))
+	g.Record(runRoot, now.Add(6*time.Minute))
+	if got := len(g.states); got != 3 {
+		t.Fatalf("len(states) = %d, want 3", got)
+	}
+
+	// Adding a 4th key evicts the oldest non-stopped key (ci:feat/x) and
+	// preserves the stopped ci:main latch.
+	ciHotfix := StormKey(StormNamespaceCI, "hotfix")
+	g.Record(ciHotfix, now.Add(7*time.Minute))
+	if got := len(g.states); got != 3 {
+		t.Fatalf("len(states) = %d after eviction, want <= 3", got)
+	}
+	if !g.Stopped(ciMain) {
+		t.Fatalf("stopped key ci:main should not be evicted while non-stopped keys exist")
+	}
+	if _, ok := g.states[ciFeat]; ok {
+		t.Fatalf("expected oldest non-stopped key %q to be evicted", ciFeat)
+	}
+
+	// Even when all keys are stopped, bounded eviction caps memory at MaxKeys.
+	for _, k := range []string{runRoot, ciHotfix} {
+		for i := 0; i < 4; i++ {
+			g.Record(k, now.Add(10*time.Minute))
+		}
+	}
+	ciOverflow := StormKey(StormNamespaceCI, "overflow")
+	g.Record(ciOverflow, now.Add(20*time.Minute))
+	if got := len(g.states); got != 3 {
+		t.Fatalf("len(states) = %d under all-stopped overflow, want <= 3", got)
+	}
+	if _, ok := g.states[ciOverflow]; !ok {
+		t.Fatalf("newly recorded key %q must remain present after eviction", ciOverflow)
+	}
+}
+
 // --- server integration: work_running hold and storm stop ---
 
 type fakeProbe struct {
