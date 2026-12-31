@@ -3145,7 +3145,131 @@ func hasUsableBridgeNote(stateDir, lineageID string) (bool, string) {
 	return true, ""
 }
 
+const maxCycleHintBytes = 200
+
+func collapseHintWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		return ellipsis[:maxBytes]
+	}
+	limit := maxBytes - len(ellipsis)
+	cut := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 {
+		return ellipsis
+	}
+	return s[:cut] + ellipsis
+}
+
+func readLastReportHint(stateDir, lineageID string) string {
+	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(lineageID) == "" {
+		return ""
+	}
+	trackPath := filepath.Join(stateDir, "track.jsonl")
+	f, err := os.Open(trackPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	const maxTailBytes = 64 * 1024
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	skipFirst := false
+	if info.Size() > maxTailBytes {
+		if _, err := f.Seek(info.Size()-maxTailBytes, io.SeekStart); err != nil {
+			return ""
+		}
+		skipFirst = true
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxTailBytes))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	if skipFirst && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var rec trackRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			continue
+		}
+		if rec.Event != "report" || rec.Lineage != lineageID {
+			continue
+		}
+		status := collapseHintWhitespace(rec.Status)
+		kind := collapseHintWhitespace(rec.Kind)
+		if status != "" && kind != "" && status != kind {
+			return fmt.Sprintf("last report: %s (%s)", status, kind)
+		}
+		if status != "" {
+			return "last report: " + status
+		}
+		if kind != "" {
+			return "last report: " + kind
+		}
+	}
+	return ""
+}
+
+func recentTaskStatusHint(stateDir, lineageID string, target *hc.Terminal) string {
+	var hintParts []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		// Redact before normalizing/truncating so a secret cut at the bound
+		// cannot leak a partial value.
+		cleaned := collapseHintWhitespace(hooks.RedactSecrets(raw))
+		if cleaned == "" || seen[cleaned] {
+			return
+		}
+		seen[cleaned] = true
+		hintParts = append(hintParts, cleaned)
+	}
+	if target != nil {
+		if target.Status != nil {
+			if title := strings.TrimSpace(target.Status.Title); title != "" {
+				add("title: " + title)
+			}
+		}
+		if target.Labels != nil {
+			if status := strings.TrimSpace(target.Labels["fleet.status"]); status != "" {
+				add("status: " + status)
+			}
+		}
+	}
+	if last := readLastReportHint(stateDir, lineageID); last != "" {
+		add(last)
+	}
+	if len(hintParts) == 0 {
+		return ""
+	}
+	return truncateUTF8Bytes(strings.Join(hintParts, "; "), maxCycleHintBytes)
+}
+
 func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, liveChildren []hc.Terminal, unreadMail int, deps Deps) string {
+	return buildCycleBriefWithTarget(ctx, lineageID, extraBrief, gitDir, nil, liveChildren, unreadMail, deps)
+}
+
+func buildCycleBriefWithTarget(ctx context.Context, lineageID, extraBrief, gitDir string, target *hc.Terminal, liveChildren []hc.Terminal, unreadMail int, deps Deps) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("Continuing lineage %s", lineageID))
 	if trimmed := strings.TrimSpace(extraBrief); trimmed != "" {
@@ -3161,6 +3285,9 @@ func buildCycleBrief(ctx context.Context, lineageID, extraBrief, gitDir string, 
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: bridge note for %s exceeds %d bytes (%d/%d); omitted - trim and persist durable context in worklog-memory\n", lineageID, bridge.MaxBytes, n, bridge.MaxBytes)
 			}
 		}
+	}
+	if hint := recentTaskStatusHint(stateDir, lineageID, target); hint != "" {
+		parts = append(parts, "Recent task/status hint: "+hint)
 	}
 	if len(liveChildren) > 0 {
 		lines := make([]string, 0, len(liveChildren))
@@ -3606,7 +3733,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if gitDir == "" {
 		gitDir = wtPath
 	}
-	handoffBody := buildCycleBrief(ctx, lineageID, extraBrief, gitDir, dryRunChildren, unreadMail, deps)
+	handoffBody := buildCycleBriefWithTarget(ctx, lineageID, extraBrief, gitDir, &term, dryRunChildren, unreadMail, deps)
 
 	type cycleRecord struct {
 		DryRun     bool             `json:"dry_run,omitempty"`
@@ -3770,7 +3897,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	if needsFleetName || repName == "" || nameCollides(repName, liveTerms) {
 		repName = nextName(gen, shortLane, liveTerms, nil)
 	}
-	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
+	handoffBody = buildCycleBriefWithTarget(ctx, lineageID, extraBrief, gitDir, &term, liveChildren, unreadMail, deps)
 
 	// ADR-0025 §2: when the old terminal carried no explicit model, route the
 	// replacement's tier from the lane and the handoff text; an explicit
