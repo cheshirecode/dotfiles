@@ -269,7 +269,8 @@ func printUsage(w io.Writer) {
   revive LINEAGE [--dry-run] [--json]
                                  Resume a closed local lineage in a new tab (ADR-0016)
   stop NAME                      Interrupt a session's current turn
-  close [--cascade] NAME         Kill and remove a session (refuses die_with_parent children)
+  close [--cascade] [--force] NAME
+                                 Kill and remove a session (refuses non-fleet without --force; refuses die_with_parent children without --cascade)
   report [progress|blocked|done|failed] MSG... | --file PATH|-
                                  Child-side: send result/blocker to parent session
   gen                            Print this terminal's fleet.gen depth (0 = top)
@@ -4053,15 +4054,43 @@ func appendTrackEvent(deps Deps, warnCmd string, rec trackRecord) {
 	}
 }
 
+func describeTerminalCommand(t hc.Terminal) string {
+	if t.Foreground != nil {
+		if len(t.Foreground.Argv) > 0 {
+			return strings.Join(t.Foreground.Argv, " ")
+		}
+		if name := strings.TrimSpace(t.Foreground.Name); name != "" {
+			return name
+		}
+	}
+	if agent := strings.TrimSpace(t.Agent); agent != "" {
+		return agent
+	}
+	if tmpl := strings.TrimSpace(t.Template); tmpl != "" {
+		return tmpl
+	}
+	if t.Status != nil {
+		if app := strings.TrimSpace(t.Status.App); app != "" {
+			return app
+		}
+	}
+	return "unknown command"
+}
+
 func cmdClose(ctx context.Context, args []string, deps Deps) int {
 	if hasHelpFlag(args) {
 		return printSubHelp(deps.Stdout, usageClose)
 	}
 	cascade := false
+	force := false
 	pos := make([]string, 0, len(args))
 	for _, arg := range args {
 		if arg == "--cascade" {
 			cascade = true
+			continue
+		}
+		if arg == "--force" {
+			force = true
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {
@@ -4071,7 +4100,7 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		pos = append(pos, arg)
 	}
 	if len(pos) != 1 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: usage: fleet close [--cascade] NAME")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: close: usage: fleet close [--cascade] [--force] NAME")
 		return 2
 	}
 	target := pos[0]
@@ -4090,6 +4119,16 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 		targetLineage = detail.Labels["fleet.lineage"]
 		if targetLineage == "" {
 			targetLineage = detail.Name
+		}
+		// ADR-0015 §4: refuse closing non-fleet terminals unless --force is passed.
+		if !force && detail.Labels["fleet"] != "1" {
+			_, _ = fmt.Fprintf(
+				deps.Stderr,
+				"close: refused: %s is not fleet-owned (missing fleet=1 label); running: %s (pass --force to close it)\n",
+				targetAddr,
+				describeTerminalCommand(detail),
+			)
+			return 3
 		}
 	}
 	liveTerms, listErr := deps.Client.List(ctx, false)

@@ -15,7 +15,7 @@ func TestClose_AppendsTrackRecord(t *testing.T) {
 	xdgState := t.TempDir()
 	mock := newMockHC()
 	mock.lsJSON = `{"terminals":[{"address":"t42","name":"fl1-coder-7","state":"live"}]}`
-	mock.getByID["t42"] = `{"address":"t42","name":"fl1-coder-7","labels":{"fleet.lineage":"lin-track-42","fleet.gen":"1","fleet.lane":"fleet-coder"}}`
+	mock.getByID["t42"] = `{"address":"t42","name":"fl1-coder-7","labels":{"fleet":"1","fleet.lineage":"lin-track-42","fleet.gen":"1","fleet.lane":"fleet-coder"}}`
 
 	deps, _, stderr := testDeps(mock, map[string]string{
 		"XDG_STATE_HOME": xdgState,
