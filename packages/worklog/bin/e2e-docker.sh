@@ -10,12 +10,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-
 want_debian=1
 want_alpine=1
 parallel=1
@@ -32,13 +26,22 @@ for arg in "$@"; do
   esac
 done
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PACKAGE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DOCKERFILE_DIR="$PACKAGE_DIR/templates"
+LOG_DIR="$(mktemp -d -t worklog-e2e-docker-XXXXXX)"
+
 run_image() {
   local label="$1"
-  local dockerfile="$2"
+  local dockerfile="$DOCKERFILE_DIR/$2"
   local tag="worklog-e2e:$label"
-  local logfile="/tmp/e2e-${label}.log"
+  local logfile="$LOG_DIR/e2e-${label}.log"
+  if [[ ! -f "$dockerfile" ]]; then
+    echo "[${label}] missing Dockerfile: $dockerfile" >&2
+    return 1
+  fi
   echo "[${label}] building $tag ..."
-  docker build -q -t "$tag" -f "$dockerfile" . >"$logfile" 2>&1 || {
+  docker build -q -t "$tag" -f "$dockerfile" "$PACKAGE_DIR" >"$logfile" 2>&1 || {
     echo "[${label}] BUILD FAILED — see $logfile"; tail -20 "$logfile"; return 1
   }
   echo "[${label}] running $tag ..."

@@ -73,7 +73,7 @@ while [[ $# -gt 0 ]]; do
     --data-root=*)   DATA_ROOT_OVERRIDE="${1#--data-root=}" ;;
     --git-hooks-only) GIT_HOOKS_ONLY=1 ;;
     -h|--help)
-      sed -n '2,23p' "$0"
+      sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "install-hooks: unknown arg: $1" >&2; exit 2 ;;

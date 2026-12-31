@@ -12,10 +12,27 @@
 # Usage:
 #   bin/export-setup.sh            # writes /tmp/worklog-setup-<ts>.txt
 #   bin/export-setup.sh --dry-run  # prints file list + scrub counts; no write
+#   bin/export-setup.sh --help     # show this help
 
 set -euo pipefail
 
 # Note: emit_file PATH-header strings later in this file use literal `~/...`.
+
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    *)
+      echo "export-setup: unknown arg: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
@@ -39,11 +56,10 @@ if [[ -z "$ORG_SLUG" && -z "$ORG_DOMAIN" && -z "$ORG_REPOS" ]]; then
   echo "NOTE: org scrub not configured (WORKLOG_ORG, WORKLOG_ORG_DOMAIN, WORKLOG_ORG_REPOS all unset);" >&2
   echo "      secret and LDAP scrubbing still apply. Set them to generalise org identifiers." >&2
 fi
-DRY_RUN=0
-[[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
 TS="$(date +%Y%m%d-%H%M%S)"
-OUT="/tmp/worklog-setup-${TS}.txt"
+OUT_DIR="${WORKLOG_EXPORT_DIR:-/tmp}"
+OUT="${OUT_DIR%/}/worklog-setup-${TS}.txt"
 DRAFT="$(mktemp "${TMPDIR:-/tmp}/worklog-export.XXXXXX")"
 trap 'rm -f "$DRAFT"' EXIT
 
@@ -103,6 +119,7 @@ scrub() {
     s{\b(?:$ENV{ORG_REPOS})\b}{<your-repo>}g if $ENV{ORG_REPOS} ne "";
     s{\b\Q$ENV{LDAP}\E\b}{<ldap>}g;
     s{/Users/[a-zA-Z0-9._-]+/}{~/}g;
+    s{/home/[a-zA-Z0-9._-]+/}{~/}g;
   '
 }
 
@@ -276,6 +293,9 @@ CHECKLIST
 # Double-check the assembled draft: no lingering org strings, no unmasked
 # secrets. This is belt-and-braces; individual scrub() runs should've caught
 # everything, but assembly could introduce new text (headers, preamble).
+ere_escape() {
+  printf '%s' "$1" | perl -pe 's/([\[\]\.\^\$\*\+\?\(\)\{\}\|\\])/\\$1/g'
+}
 check_residue() {
   local file="$1" pattern="$2" label="$3"
   local hits
@@ -284,12 +304,20 @@ check_residue() {
     echo "WARN: $hits $label residue hit(s) in draft" >&2
   fi
 }
-if [[ -n "$ORG_SLUG$ORG_DOMAIN" ]]; then
-  check_residue "$DRAFT" "${ORG_SLUG:-\\x00}|@${ORG_DOMAIN:-\\x00}"                          "org-identifier"
+org_parts=()
+[[ -n "$ORG_SLUG" ]] && org_parts+=("$(ere_escape "$ORG_SLUG")")
+[[ -n "$ORG_DOMAIN" ]] && org_parts+=("@$(ere_escape "$ORG_DOMAIN")")
+if (( ${#org_parts[@]} > 0 )); then
+  org_pat="${org_parts[0]}"
+  if (( ${#org_parts[@]} > 1 )); then
+    org_pat="${org_pat}|${org_parts[1]}"
+  fi
+  check_residue "$DRAFT" "$org_pat" "org-identifier"
 else
   echo "SKIP: org-identifier residue check (org scrub not configured)" >&2
 fi
-check_residue "$DRAFT" "(^|[^A-Za-z0-9_])${LDAP}([^A-Za-z0-9_]|$)"                       "ldap"
+LDAP_ESC="$(ere_escape "$LDAP")"
+check_residue "$DRAFT" "(^|[^A-Za-z0-9_])${LDAP_ESC}([^A-Za-z0-9_]|$)"                       "ldap"
 check_residue "$DRAFT" "sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{35}|AKIA[0-9A-Z]{16}|github_pat_[A-Za-z0-9_]{20,}|xox[abpros]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AT[AC]TT3[A-Za-z0-9_-]{10,}|ddpat_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----" "secret"
 
 SIZE=$(wc -c <"$DRAFT" | tr -d ' ')

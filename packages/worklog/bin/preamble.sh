@@ -23,6 +23,10 @@ set -euo pipefail
 
 mode="${1:---full}"
 case "$mode" in
+  -h|--help)
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
   --minimal|--light|--full) ;;
   *) echo "usage: $0 [--minimal|--light|--full]" >&2; exit 2 ;;
 esac

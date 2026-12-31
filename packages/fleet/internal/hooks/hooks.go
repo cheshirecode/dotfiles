@@ -99,7 +99,7 @@ func Evaluate(ctx context.Context, in Input, env PolicyEnv) Decision {
 const unparseablePayloadReason = "fleet-orchestrator guard: could not parse the tool name from this hook payload; failing closed for " + LaneOrchestrator + " sessions (set " + EnvAllowDirect + "=1 to override, or report this as a fleet bug)"
 
 func delegationHint() string {
-	return "orchestrator sessions must delegate hands-on work: spawn a lane session with `fleet new` or message one with `fleet send`. To bypass this guard, set " + EnvAllowDirect + "=1"
+	return "orchestrator sessions must delegate hands-on work: spawn a lane session with `fleet new` (use `--role mechanic|coder` for LLM work) or message one with `fleet send`, or use `fleet run -- <cmd...>` for deterministic zero-LLM shell tasks. To bypass this guard, set " + EnvAllowDirect + "=1"
 }
 
 // Tool classification.
@@ -417,11 +417,11 @@ var fleetOrchestratorAllowed = map[string]bool{
 	"board":   true, // ADR-0026: internal fleet kanban board
 	"help":    true, // P0-1: CLI usage discovery
 	"route":   true, // B1: ADR-0025 §4 zero-LLM deterministic router probe
+	"run":     true, // ADR-0021: non-LLM command tabs (fleet.kind=cmd)
 	"station": true, // Owner directive: allow orchestrators to manage/reload station daemon
 }
 
 var fleetOrchestratorDenials = map[string]string{
-	"run":        "fleet run executes hands-on work directly; delegate to a worker with fleet new --role coder|mechanic or fleet send",
 	"await":      "fleet await blocks the coordinator turn; dispatch async with fleet new/send and yield the turn so fleet report wakes you",
 	"agent-exec": "fleet agent-exec starts an interactive agent session directly; delegate with fleet new instead",
 	"setup":      "fleet setup mutates harness configuration and is not allowed in orchestrator sessions",
@@ -542,6 +542,11 @@ func segmentAllowed(seg string) (bool, string) {
 			return false, reason
 		}
 		if fleetOrchestratorAllowed[sub] {
+			if sub == "run" {
+				if reason := checkFleetRunPayload(args[1:]); reason != "" {
+					return false, reason
+				}
+			}
 			return true, ""
 		}
 		return false, fmt.Sprintf("fleet subcommand %q is not on the orchestrator fast/async allowlist", sub)
@@ -625,6 +630,41 @@ func segmentAllowed(seg string) (bool, string) {
 		return false, fmt.Sprintf("command %q is not allowed: %s", name, hint)
 	}
 	return false, fmt.Sprintf("command %q is not on the orchestrator read-only allowlist", name)
+}
+
+// checkFleetRunPayload applies a minimal fail-closed check to the payload
+// after `fleet run ... -- <cmd...>`. evaluateShell already runs
+// checkSubstitution, evaluateShellSecrets, splitSegments, and checkRedirect on
+// the full command line; this closes two remaining bypasses inside the quoted
+// or trailing argv after `--`:
+//   1. direct references to the machine-local secret file `.env.secrets`, and
+//   2. delegating to a denied fleet subcommand (agent-exec, setup, hook, await).
+//
+// Legitimate zero-LLM command tabs (e.g. `sh -c "bin/fleet-push-ci.sh"`,
+// `python3 fleet_retro.py`, `go test ./...`) remain allowed.
+func checkFleetRunPayload(args []string) string {
+	dd := -1
+	for i, a := range args {
+		if a == "--" {
+			dd = i
+			break
+		}
+	}
+	if dd < 0 || dd+1 >= len(args) {
+		return ""
+	}
+	payload := args[dd+1:]
+	joined := strings.Join(payload, " ")
+	if strings.Contains(joined, ".env.secrets") {
+		return "fleet run payload must not reference .env.secrets directly"
+	}
+	if filepath.Base(payload[0]) == "fleet" && len(payload) > 1 {
+		sub := payload[1]
+		if reason, denied := fleetOrchestratorDenials[sub]; denied {
+			return fmt.Sprintf("fleet run cannot invoke denied subcommand %q: %s", sub, reason)
+		}
+	}
+	return ""
 }
 
 // isEnvAssignment field helper — see shellReadPathAllowed for the B1 path

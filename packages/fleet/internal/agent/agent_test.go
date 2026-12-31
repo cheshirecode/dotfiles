@@ -641,7 +641,7 @@ func TestExec_AgyTrustedWorkspaces(t *testing.T) {
 		return p
 	}
 
-	const baseSettings = `{"colorScheme":"tokyo night","model":"Gemini Helium (Medium)","permissions":{"allow":["command(hc)"]},"trustedWorkspaces":["/repo/main","/home/user"]}`
+	const baseSettings = `{"colorScheme":"tokyo night","model":"Gemini Helium (Medium)","permissions":{"allow":["command(hc)"]},"trustedWorkspaces":["/repo/main","/workspace/user"]}`
 
 	tests := []struct {
 		name         string
@@ -657,10 +657,10 @@ func TestExec_AgyTrustedWorkspaces(t *testing.T) {
 			name:         "untrusted worktree appends cwd preserving existing entries",
 			harness:      "agy",
 			cmd:          []string{"agy", "--model", "m1"},
-			cwd:          "/home/user/.worktrees/dotfiles/task-1",
+			cwd:          "/workspace/user/.worktrees/dotfiles/task-1",
 			homeSet:      true,
 			settingsJSON: baseSettings,
-			wantArgv:     []string{"agy", "--model", "m1", "--settings", `{"trustedWorkspaces":["/repo/main","/home/user","/home/user/.worktrees/dotfiles/task-1"]}`},
+			wantArgv:     []string{"agy", "--model", "m1", "--settings", `{"trustedWorkspaces":["/repo/main","/workspace/user","/workspace/user/.worktrees/dotfiles/task-1"]}`},
 		},
 		{
 			name:         "already trusted cwd omits --settings",

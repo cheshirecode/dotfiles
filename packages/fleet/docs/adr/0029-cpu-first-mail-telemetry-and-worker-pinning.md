@@ -13,7 +13,7 @@ The following items from the earlier draft have shipped and are out of scope her
 - **Wave 2 mail & CLI defaults** (`823fbc9`, `d592184`): `fleet mail inbox` defaults to `--unread --limit 20`, active mailbox `<4 KiB` compaction, bridge 80% soft warn (`2457 B`), uniform CLI `--help`, `fleet list` alias, and actionable hints.
 - **Retired `opencode` model & harness order** (`82dd17b`, `aa4166a`): replaced `openrouter/~z-ai/glm-flash-latest`, aligned `DefaultHarnessOrder`, and added dynamic cross-harness failover.
 - **Launcher PATH/MCP isolation** (`9a68a5e`): stripped host `PATH` and MCP env in the `opencode` worker launcher (`agent.go`).
-- **Hook allowlist & sweep guards** (`f442c27`, `d16eb63`): allowed `board`, `help`, `merge`, and `ready-to-close` in `fleetOrchestratorAllowed` (`hooks.go`), fixed `cli_tiers2_test.go` state leak, and fixed `sweep.go` `mail/bodies` audit path.
+- **Hook allowlist & sweep guards** (`f442c27`, `d16eb63`, `6404b20`): allowed `board`, `help`, `merge`, `ready-to-close`, and `run` (zero-LLM command tabs; see [ADR-0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) §2 & §4) in `fleetOrchestratorAllowed` (`hooks.go`), fixed `cli_tiers2_test.go` state leak, and fixed `sweep.go` `mail/bodies` audit path.
 - **`ADR-0027` §§3 & 5** (`b9ab6d9`): `BuildID` drift detection and `station.SchemaVersion = 1` contract (`CheckSchemaVersion`).
 
 ### Audit-Time Problems (all now shipped)

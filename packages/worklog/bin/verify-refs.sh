@@ -202,7 +202,7 @@ for f in "${files[@]}"; do
        fi ;;
   esac
   # only unchecked items under ## Next
-  items=$(awk '/^## Next/{n=1;next} /^## /{n=0} n' "$f" | grep -E '^\s*-\s*\[ \]' || true)
+  items=$(awk '/^## Next/{n=1;next} /^## /{n=0} n' "$f" | grep -E '^[[:space:]]*-[[:space:]]*\[ \]' || true)
   [ -n "$items" ] || continue
   while IFS= read -r ref; do
     [ -n "$ref" ] || continue

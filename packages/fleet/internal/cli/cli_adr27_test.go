@@ -17,10 +17,8 @@ func writeFakeStationFleet(t *testing.T, dir string) string {
 import http.server, json, os, signal, socket, sys
 
 sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "herdr-fleet", "station.sock")
-try:
+if os.path.lexists(sock):
     os.unlink(sock)
-except FileNotFoundError:
-    pass
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -126,10 +124,8 @@ with open(` + `"` + startedMarker + `"` + `, "w") as f:
     f.write("started\n")
 
 sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "herdr-fleet", "station.sock")
-try:
+if os.path.lexists(sock):
     os.unlink(sock)
-except FileNotFoundError:
-    pass
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):

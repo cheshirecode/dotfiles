@@ -10,7 +10,7 @@ An explicit slug always takes step 1. If `$CLAUDE_CODE_SESSION_ID`, `$CODEX_SESS
 
 1. **Explicit slug.** If the user said `/worklog sync <slug>` (or named a slug in the accompanying message), route to `worklog checkpoint <slug>` with any flags they passed (`--status=X`, `--next="..."`, `--pr=N`, `--rename=OLD`). **Archive intent** ("archive", "shipped", "merged", "done", "superseded") → `worklog archive <slug> [--pr=N] [--reason="..."] [--summary="..."]` instead.
 
-   On archive: **always generate a 2–3 line `--summary`** before invoking the script. Scan the task body for the outcome, the key invariant, and what's left open; collapse into prose. The script warns if absent but proceeds. The field lands in frontmatter as `summary:` — grep-browsable without opening the file.
+   On archive: **always generate a 2–3 line `--summary`** before invoking the script. Scan the task body for the outcome, the key invariant, and what's left open; collapse into prose. The script **refuses with exit 2** if `--summary` is absent (bypass: `WORKLOG_ARCHIVE_NO_SUMMARY=1`; orphan-children bypass: `WORKLOG_ARCHIVE_FORCE=1`). The field lands in frontmatter as `summary:` — grep-browsable without opening the file.
 
    **After the checkpoint or archive succeeds**, hydrate the in-session tracker for the touched slug's still-unchecked `## Next` items (per AGENTS.md § In-session progress visibility): `TaskCreate` for Claude Code, `update_plan` for Codex, canvas todo for Cursor. Skip if there are ≤2 unchecked items remaining (single-step or trivial) or if the slug just got archived (terminal). Request resume Markdown with the active host's explicit `--tracker` flag and follow [context mode](context.md). A bare context call omits the snippet.
 

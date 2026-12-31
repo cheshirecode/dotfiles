@@ -15,16 +15,32 @@ import (
 
 // Default storm guard tuning: 4 respawns for one lineage inside a sliding
 // 3600s window latches the lineage as storm-stopped (never auto-expires).
+// DefaultStormMaxKeys bounds the number of tracked keys in memory/state so
+// unbounded dynamic namespaces (e.g. ci:<branch>, run:<parent_lineage>)
+// cannot leak memory.
 const (
-	DefaultStormWindow = time.Hour
-	DefaultStormLimit  = 4
+	DefaultStormWindow  = time.Hour
+	DefaultStormLimit   = 4
+	DefaultStormMaxKeys = 256
+
+	// Standard key namespaces for StormKey. Bare lineage keys remain valid for
+	// backwards compatibility with existing storm.json state files.
+	StormNamespaceRespawn = "respawn"
+	StormNamespaceCI      = "ci"
+	StormNamespaceRun     = "run"
 )
 
-// StormGuardOptions configures a StormGuard. Zero Window/Limit fall back to
-// the defaults. An empty StatePath keeps the guard in memory only.
+// StormKey formats a namespaced storm guard key as "<namespace>:<id>".
+func StormKey(namespace, id string) string {
+	return strings.TrimSpace(namespace) + ":" + strings.TrimSpace(id)
+}
+
+// StormGuardOptions configures a StormGuard. Zero Window/Limit/MaxKeys fall
+// back to the defaults. An empty StatePath keeps the guard in memory only.
 type StormGuardOptions struct {
 	Window    time.Duration
 	Limit     int
+	MaxKeys   int
 	StatePath string
 	Now       func() time.Time
 }
@@ -44,6 +60,7 @@ type StormGuard struct {
 	mu      sync.Mutex
 	window  time.Duration
 	limit   int
+	maxKeys int
 	now     func() time.Time
 	path    string
 	states  map[string]*stormRecord
@@ -59,16 +76,20 @@ func NewStormGuard(opts StormGuardOptions) *StormGuard {
 	if opts.Limit <= 0 {
 		opts.Limit = DefaultStormLimit
 	}
+	if opts.MaxKeys <= 0 {
+		opts.MaxKeys = DefaultStormMaxKeys
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
 	g := &StormGuard{
-		window: opts.Window,
-		limit:  opts.Limit,
-		now:    now,
-		path:   opts.StatePath,
-		states: map[string]*stormRecord{},
+		window:  opts.Window,
+		limit:   opts.Limit,
+		maxKeys: opts.MaxKeys,
+		now:     now,
+		path:    opts.StatePath,
+		states:  map[string]*stormRecord{},
 	}
 	g.mu.Lock()
 	_ = g.withFileLockLocked(syscall.LOCK_SH, false, func() error {
@@ -176,6 +197,7 @@ func (g *StormGuard) Record(lineage string, at time.Time) {
 		if len(rec.Events) >= g.limit {
 			rec.Stopped = true
 		}
+		g.evictLocked(lineage)
 		if g.path != "" {
 			return g.saveLocked()
 		}
@@ -249,6 +271,60 @@ func (g *StormGuard) prune(rec *stormRecord, now time.Time) {
 		}
 	}
 	rec.Events = kept
+}
+
+// evictLocked bounds g.states to g.maxKeys entries so dynamic namespaced keys
+// (e.g. ci:<branch>, run:<parent_lineage>) cannot grow memory unbounded.
+// Non-stopped keys are evicted before stopped keys; within each tier the key
+// with the oldest last-activity timestamp (lexicographic key tiebreak) is
+// dropped. protectKey is never evicted by the call that just recorded it.
+func (g *StormGuard) evictLocked(protectKey string) {
+	if g.maxKeys <= 0 {
+		return
+	}
+	for len(g.states) > g.maxKeys {
+		var (
+			victimKey     string
+			victimStopped bool
+			victimTime    time.Time
+			haveVictim    bool
+		)
+		for k, rec := range g.states {
+			if k == protectKey {
+				continue
+			}
+			stopped := rec != nil && rec.Stopped
+			at := stormLastActivity(rec)
+			if !haveVictim ||
+				(victimStopped && !stopped) ||
+				(victimStopped == stopped && (at.Before(victimTime) || (at.Equal(victimTime) && k < victimKey))) {
+				victimKey = k
+				victimStopped = stopped
+				victimTime = at
+				haveVictim = true
+			}
+		}
+		if !haveVictim {
+			break
+		}
+		delete(g.states, victimKey)
+	}
+}
+
+func stormLastActivity(rec *stormRecord) time.Time {
+	if rec == nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, ts := range rec.Events {
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	if rec.WaivedAt != nil && rec.WaivedAt.After(latest) {
+		latest = *rec.WaivedAt
+	}
+	return latest
 }
 
 func (g *StormGuard) setErrLocked(err error) {

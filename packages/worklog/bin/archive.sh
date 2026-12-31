@@ -10,9 +10,10 @@
 #
 # --reason is one of: shipped | declined | abandoned | superseded | merged |
 # obsolete (or the "superseded by <slug>" form). --summary is written into
-# frontmatter summary: for archive browsability and is recommended on every
-# archive. Keep this block in sync with --help below; readers reach for the
-# header before they run the tool.
+# frontmatter summary: for archive browsability and is required (exit 2 if
+# absent unless WORKLOG_ARCHIVE_NO_SUMMARY=1). Set WORKLOG_ARCHIVE_FORCE=1 to
+# bypass the active-children orphan check. Keep this block in sync with --help
+# below; readers reach for the header before they run the tool.
 
 set -euo pipefail
 
@@ -37,7 +38,11 @@ usage: archive.sh <slug> [--pr=N] [--reason="..."] [--summary="..."]
              shipped | declined | abandoned | superseded | merged | obsolete
              (or "superseded by <slug>"). Default: shipped.
   --summary  2-3 line summary written into frontmatter summary: for archive
-             browsability. Recommended — warns if absent.
+             browsability. Required — refuses with exit 2 if absent unless
+             WORKLOG_ARCHIVE_NO_SUMMARY=1 is set.
+  Environment:
+    WORKLOG_ARCHIVE_NO_SUMMARY=1  bypass the missing --summary refusal
+    WORKLOG_ARCHIVE_FORCE=1       bypass the active-children orphan refusal
 EOF
       exit 0
       ;;
@@ -214,8 +219,14 @@ sub('next_action', '—')
 # survives into archive otherwise and inflates project list's held= count.
 text = re.sub(r'^claim:\n(?:  .*\n)+', '', text, flags=re.MULTILINE)
 if summary:
-    # Quote to survive colons / special chars in YAML.
-    escaped = summary.replace('"', '\\"')
+    # Escape backslashes/quotes and collapse newlines for valid single-line YAML.
+    escaped = (
+        summary.replace('\\', '\\\\')
+        .replace('"', '\\"')
+        .replace('\r\n', ' ')
+        .replace('\n', ' ')
+        .replace('\r', ' ')
+    )
     sub('summary', f'"{escaped}"')
 
 if pr:

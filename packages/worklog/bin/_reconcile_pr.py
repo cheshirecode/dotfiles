@@ -23,7 +23,7 @@ EXPECTED_GITHUB_STATES = {
   "shipping": ["MERGED"],
 }
 
-NON_SHIPPING_ARCHIVE_REASONS = {"abandoned", "declined"}
+NON_SHIPPING_ARCHIVE_REASONS = {"abandoned", "declined", "superseded", "obsolete"}
 
 
 def fail(message: str, code: int = 2) -> None:
@@ -45,7 +45,7 @@ def read_task(repo: pathlib.Path, slug: str) -> tuple[pathlib.Path, dict[str, An
   frontmatter = yaml.safe_load(match.group(1)) or {}
   if not isinstance(frontmatter, dict):
     fail(f"task '{slug}' frontmatter is not a mapping")
-  reason_match = re.search(r"^Archived \d{4}-\d{2}-\d{2}: ([^:\n]+):", text, re.MULTILINE)
+  reason_match = re.search(r"^Archived \d{4}-\d{2}-\d{2}:\s*([a-z-]+)\b", text, re.MULTILINE | re.IGNORECASE)
   archive_reason = reason_match.group(1).strip().lower() if reason_match else None
   body_pr_repos: dict[int, list[str]] = {}
   for linked_repo, number in re.findall(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", text):

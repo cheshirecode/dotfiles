@@ -162,6 +162,14 @@ skills:
       path: skills/fleet
     install_to: ~/.claude/skills/fleet
 
+  - name: fleet-retro
+    description: "Read-only, zero-LLM retrospective and deterministic prioritizer for fleet orchestration sessions. Use after a session to collect evidence per ADR-0030 or to mechanically rank open action items without LLM guesswork."
+    source:
+      type: subpath
+      ref: HEAD
+      path: skills/fleet-retro
+    install_to: ~/.claude/skills/fleet-retro
+
   - name: slack-feedback
     description: Follow a Slack thread as ongoing engineering feedback when explicitly asked to watch or work from it. Ordinary thread reads do not activate a watch.
     optional: true

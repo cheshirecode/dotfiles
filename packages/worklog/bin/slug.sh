@@ -16,19 +16,28 @@
 
 set -euo pipefail
 
+ALL=0
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+usage: bin/slug.sh [--all] <fragment>
+
+Closest-match slug lookup across people/*/{active,archive}/.
+  --all   print all matches scored, best first
+EOF
+  exit 0
+fi
+[[ "${1:-}" == "--all" ]] && { ALL=1; shift; }
+FRAG="${1:-}"
+[[ -z "$FRAG" ]] && { echo "usage: bin/slug.sh [--all] <fragment>" >&2; exit 2; }
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
 
-ALL=0
-[[ "${1:-}" == "--all" ]] && { ALL=1; shift; }
-FRAG="${1:-}"
-[[ -z "$FRAG" ]] && { echo "usage: bin/slug.sh [--all] <fragment>" >&2; exit 2; }
-
 # Enumerate every slug.
-ALL_SLUGS="$(find people -mindepth 3 -maxdepth 3 -name '*.md' -type f 2>/dev/null \
+ALL_SLUGS="$(find people -mindepth 3 -maxdepth 3 -type f \( -path 'people/*/active/*.md' -o -path 'people/*/archive/*.md' \) 2>/dev/null \
   | sed 's|.*/||; s|\.md$||' | sort -u)"
 
 [[ -z "$ALL_SLUGS" ]] && exit 1

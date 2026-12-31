@@ -9,14 +9,6 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=_lib.sh
-. "$SCRIPT_DIR/_lib.sh"
-REPO_ROOT="$(resolve_worklog_repo)" || exit 1
-cd "$REPO_ROOT"
-# shellcheck source=_query.sh
-. "$SCRIPT_DIR/_query.sh"
-
 DAYS=14
 LDAP=""
 STATUS=""
@@ -34,6 +26,14 @@ for arg in "$@"; do
 done
 
 [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "stale.sh: bad --days: $DAYS" >&2; exit 2; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+REPO_ROOT="$(resolve_worklog_repo)" || exit 1
+cd "$REPO_ROOT"
+# shellcheck source=_query.sh
+. "$SCRIPT_DIR/_query.sh"
 
 ensure_index
 

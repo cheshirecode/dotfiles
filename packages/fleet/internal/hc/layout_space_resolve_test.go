@@ -11,7 +11,7 @@ func TestResolveSpaceID(t *testing.T) {
 	t.Parallel()
 
 	spaces := []SpaceInfo{
-		{ID: "sp_dotfiles", Name: "", Folder: "/home/user/projects/dotfiles"},
+		{ID: "sp_dotfiles", Name: "", Folder: "/workspace/projects/dotfiles"},
 		{ID: "sp_personal", Name: "personal-tasks", Folder: ""},
 		{ID: "sp_worklog", Name: "worklog", Folder: ""},
 		{ID: "sp_dup1", Name: "dup-name", Folder: ""},

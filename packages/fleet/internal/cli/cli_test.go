@@ -465,6 +465,7 @@ func TestAwaitTreeAndTelemetry(t *testing.T) {
 		var gotBin string
 		var gotArgs []string
 		deps, _, _ := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
 		deps.ExecCmd = func(_ context.Context, name string, args ...string) ([]byte, []byte, int, error) {
 			gotBin = name
 			gotArgs = args
@@ -474,6 +475,48 @@ func TestAwaitTreeAndTelemetry(t *testing.T) {
 			t.Fatalf("await --pr rc=%d", rc)
 		}
 		if gotBin != "gh" || strings.Join(gotArgs, " ") != "pr checks 42 --watch --repo o/r" {
+			t.Fatalf("got %s %v", gotBin, gotArgs)
+		}
+	})
+
+	t.Run("await --run passes --exit-status to gh run watch", func(t *testing.T) {
+		t.Parallel()
+		var gotBin string
+		var gotArgs []string
+		deps, _, _ := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+		deps.ExecCmd = func(_ context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			gotBin = name
+			gotArgs = args
+			return nil, nil, 1, nil
+		}
+		if rc := Run(context.Background(), []string{"await", "--run", "98765", "--repo", "o/r"}, deps); rc != 1 {
+			t.Fatalf("await --run rc=%d, want 1 (propagated from --exit-status)", rc)
+		}
+		if gotBin != "gh" || strings.Join(gotArgs, " ") != "run watch 98765 --exit-status --repo o/r" {
+			t.Fatalf("got %s %v", gotBin, gotArgs)
+		}
+	})
+
+	t.Run("await --run wraps gh with direnv exec . when .envrc exists", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".envrc"), []byte("export FOO=bar\n"), 0o600); err != nil {
+			t.Fatalf("write .envrc: %v", err)
+		}
+		var gotBin string
+		var gotArgs []string
+		deps, _, _ := testDeps(newMockHC(), map[string]string{}, map[string]bool{})
+		deps.Getwd = func() (string, error) { return dir, nil }
+		deps.ExecCmd = func(_ context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+			gotBin = name
+			gotArgs = args
+			return []byte("ok\n"), nil, 0, nil
+		}
+		if rc := Run(context.Background(), []string{"await", "--run", "12345", "--repo", "o/r"}, deps); rc != 0 {
+			t.Fatalf("await --run with .envrc rc=%d", rc)
+		}
+		if gotBin != "direnv" || strings.Join(gotArgs, " ") != "exec . gh run watch 12345 --exit-status --repo o/r" {
 			t.Fatalf("got %s %v", gotBin, gotArgs)
 		}
 	})
@@ -3535,6 +3578,61 @@ func TestCmdRun(t *testing.T) {
 		}
 		if rec.Address != "t31" || rec.TabName != "docker compose" || rec.Space != "sp1" || rec.Command != "/usr/bin/docker compose up" {
 			t.Fatalf("unexpected record: %+v", rec)
+		}
+	})
+
+	t.Run("MAX_CMD_TABS enforces live fleet.kind=cmd cap and allows env override", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.lsJSON = `{"terminals":[
+			{"address":"c1","state":"live","labels":{"fleet.kind":"cmd"}},
+			{"address":"c2","state":"live","labels":{"fleet.kind":"cmd"}},
+			{"address":"a1","state":"live","labels":{"fleet":"1"}},
+			{"address":"c3","state":"closed","labels":{"fleet.kind":"cmd"}}
+		]}`
+		mock.runJSON = `{"address":"c4","name":"ok","state":"live"}`
+
+		// Override to 2: 2 live cmd tabs already exist -> refused (exit 3).
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"MAX_CMD_TABS":       "2",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--no-space", "--", "echo", "hi"}, deps); rc != 3 {
+			t.Fatalf("rc=%d, want 3 (stderr=%q)", rc, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "MAX_CMD_TABS 2") {
+			t.Fatalf("expected MAX_CMD_TABS 2 in stderr, got %q", stderr.String())
+		}
+
+		// Override to 3: 2 live cmd tabs < 3 -> allowed.
+		deps3, _, stderr3 := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"MAX_CMD_TABS":       "3",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--no-space", "--", "echo", "hi"}, deps3); rc != 0 {
+			t.Fatalf("rc=%d, want 0 (stderr=%q)", rc, stderr3.String())
+		}
+
+		// Override to 0: disables cap.
+		deps0, _, stderr0 := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"MAX_CMD_TABS":       "0",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--no-space", "--", "echo", "hi"}, deps0); rc != 0 {
+			t.Fatalf("rc=%d, want 0 with MAX_CMD_TABS=0 (stderr=%q)", rc, stderr0.String())
+		}
+
+		// Invalid value -> exit 2.
+		depsBad, _, stderrBad := testDeps(mock, map[string]string{
+			"HERDR_FLEET_CONFIG": cfgPath,
+			"MAX_CMD_TABS":       "-1",
+			"XDG_STATE_HOME":     t.TempDir(),
+		}, map[string]bool{"hc": true})
+		if rc := Run(context.Background(), []string{"run", "--no-space", "--", "echo", "hi"}, depsBad); rc != 2 {
+			t.Fatalf("rc=%d, want 2 for negative MAX_CMD_TABS (stderr=%q)", rc, stderrBad.String())
 		}
 	})
 

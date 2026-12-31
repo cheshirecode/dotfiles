@@ -27,6 +27,10 @@ for arg in "$@"; do
     --limit=*) LIMIT="${arg#--limit=}" ;;
     --all)     LIMIT=99999 ;;
     --raw)     RAW=1 ;;
+    -h|--help)
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
     *) echo "kernels-roster: unknown arg '$arg'" >&2; exit 2 ;;
   esac
 done

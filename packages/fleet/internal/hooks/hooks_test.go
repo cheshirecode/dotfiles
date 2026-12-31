@@ -906,13 +906,47 @@ func TestEvaluate_OrchestratorFleetAndNonBlocking(t *testing.T) {
 		allow      bool
 		wantSubstr string
 	}{
-		// Denied fleet subcommands (fail-closed + tailored nudges).
+		// Allowed zero-LLM command tabs (ADR-0021).
 		{
-			name:       "fleet run bash python heredoc denied",
-			command:    `fleet run -- bash -lc "python3 -c 'print(1)'"`,
-			allow:      false,
-			wantSubstr: "fleet run executes hands-on work directly; delegate to a worker with fleet new --role coder|mechanic or fleet send",
+			name:    "fleet run --help allowed",
+			command: "fleet run --help",
+			allow:   true,
 		},
+		{
+			name:    "fleet run -- echo hi allowed",
+			command: "fleet run -- echo hi",
+			allow:   true,
+		},
+		{
+			name:    "fleet run with flags and cmd allowed",
+			command: "fleet run --tab-name tests -- go test ./...",
+			allow:   true,
+		},
+		{
+			name:    "fleet run bash python command tab allowed",
+			command: `fleet run -- bash -lc "python3 -c 'print(1)'"`,
+			allow:   true,
+		},
+		// Adjacent direct commands stay denied.
+		{
+			name:       "bare bash denied",
+			command:    `bash -lc "python3 -c 'print(1)'"`,
+			allow:      false,
+			wantSubstr: "not on the orchestrator read-only allowlist",
+		},
+		{
+			name:       "bare go test denied",
+			command:    "go test ./...",
+			allow:      false,
+			wantSubstr: "build/test commands are hands-on work",
+		},
+		{
+			name:       "bare env denied",
+			command:    "env",
+			allow:      false,
+			wantSubstr: "not on the orchestrator read-only allowlist",
+		},
+		// Denied fleet subcommands (fail-closed + tailored nudges).
 		{
 			name:       "fleet await denied with async-yield nudge",
 			command:    "fleet await t2k --timeout 60",
@@ -1097,14 +1131,20 @@ func TestEvaluate_OrchestratorWebResearchTools(t *testing.T) {
 		}
 	})
 
-	t.Run("fleet_station_allowed_while_run_and_git_commit_remain_blocked", func(t *testing.T) {
+	t.Run("fleet_station_and_run_allowed_while_direct_cmds_remain_blocked", func(t *testing.T) {
 		t.Parallel()
-		for _, cmd := range []string{"fleet station reload", "fleet station serve", "fleet station status"} {
+		for _, cmd := range []string{
+			"fleet station reload",
+			"fleet station serve",
+			"fleet station status",
+			"fleet run --help",
+			"fleet run -- echo hi",
+		} {
 			if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, orchEnv, nil); d.Decision != DecisionAllow {
 				t.Fatalf("command %q: decision = %+v, want allow", cmd, d)
 			}
 		}
-		for _, cmd := range []string{"fleet run -- echo hi", "git commit -m test"} {
+		for _, cmd := range []string{"git commit -m test", "bash -c true", "go test ./...", "env"} {
 			if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, orchEnv, nil); d.Decision != DecisionDeny {
 				t.Fatalf("command %q: decision = %+v, want deny", cmd, d)
 			}
@@ -1401,7 +1441,6 @@ func TestEvaluate_OrchestratorP0HooksHardening(t *testing.T) {
 	t.Run("negative regressions stay denied", func(t *testing.T) {
 		t.Parallel()
 		for _, cmd := range []string{
-			"fleet run -- echo hi",
 			"fleet board add --title $(id)",
 			"fleet board ls $(rm -rf /tmp/x)",
 			"fleet 2>/etc/passwd",
@@ -1493,5 +1532,59 @@ func TestEvaluate_AgyArgPathShapes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestOrchestratorTemplateMatchesGuard prevents drift between the orchestrator
+// lane prompt (templates/fleet-orchestrator.md) and the pre-tool guard policy:
+// deterministic zero-LLM shell tasks use `fleet run` (allowed by the guard),
+// while `mechanic` is reserved for LLM-assisted tasks and direct hands-on
+// commands remain blocked.
+func TestOrchestratorTemplateMatchesGuard(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "templates", "fleet-orchestrator.md"))
+	if err != nil {
+		t.Fatalf("read fleet-orchestrator.md: %v", err)
+	}
+	doc := string(raw)
+
+	// Guard against "never run ... `fleet run`" reappearing in the template.
+	if idx := strings.Index(doc, "never run"); idx >= 0 {
+		section := doc[idx:]
+		if end := strings.Index(section, "\n- "); end >= 0 {
+			section = section[:end]
+		}
+		if strings.Contains(section, "fleet run") {
+			t.Fatalf("fleet-orchestrator.md still forbids `fleet run` under 'never run': %q", section)
+		}
+	}
+
+	// Verify the template states the zero-LLM `fleet run` vs LLM `mechanic` contract.
+	if !strings.Contains(doc, "fleet run -- <cmd...>") || !strings.Contains(strings.ToLower(doc), "zero-llm") {
+		t.Fatalf("fleet-orchestrator.md missing zero-LLM `fleet run -- <cmd...>` guidance")
+	}
+	if !strings.Contains(doc, "mechanic") {
+		t.Fatalf("fleet-orchestrator.md missing `mechanic` role guidance for LLM tasks")
+	}
+
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	for _, cmd := range []string{
+		"fleet run --help",
+		"fleet run -- echo hi",
+		"fleet run --tab-name tests -- go test ./...",
+	} {
+		if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, env, nil); d.Decision != DecisionAllow {
+			t.Fatalf("command %q: decision = %+v, want allow", cmd, d)
+		}
+	}
+	for _, cmd := range []string{
+		"bash -c true",
+		"go test ./...",
+		"env",
+		"git commit -m test",
+	} {
+		if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, env, nil); d.Decision != DecisionDeny {
+			t.Fatalf("command %q: decision = %+v, want deny", cmd, d)
+		}
 	}
 }
