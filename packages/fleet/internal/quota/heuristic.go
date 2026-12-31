@@ -31,17 +31,120 @@ const (
 // budget is exhausted with no qualifying fallback (ADR-0028 §3).
 const ExhaustedReasonPrefix = "provider_budget_exhausted:"
 
+// BudgetKind values for ProviderBudgetSnapshot.Kind (ADR-0028 §1).
+// An empty Kind defaults to BudgetKindPercent for backward compatibility.
+const (
+	BudgetKindPercent = "percent"
+	BudgetKindBalance = "balance"
+)
+
+// BudgetState values for ProviderBudgetSnapshot.BudgetState (ADR-0028 §1).
+// Valid only when probe State == StateOK and the snapshot is not stale.
+const (
+	BudgetStateOK        = "ok"
+	BudgetStateLow       = "low"
+	BudgetStateExhausted = "exhausted"
+)
+
 // ProviderBudgetSnapshot is a provider-agnostic quota/budget snapshot keyed
 // by harness. Named to avoid colliding with station.BudgetSnapshot.
 type ProviderBudgetSnapshot struct {
 	Provider          string        `json:"provider"`
 	Harness           string        `json:"harness"`
-	State             string        `json:"state"` // ok | broken | absent | unknown
+	Kind              string        `json:"kind,omitempty"`             // "percent" (default) | "balance"
+	State             string        `json:"state"`                      // ok | broken | absent | unknown
+	BudgetState       string        `json:"budget_state,omitempty"`     // ok | low | exhausted (valid when State == ok)
 	RemainingFraction float64       `json:"remaining_fraction"`
+	RemainingAmount   *float64      `json:"remaining_amount,omitempty"` // balance unit (nil = unset)
+	SpendCap          *float64      `json:"spend_cap,omitempty"`        // optional spend cap for balance unit
+	Currency          string        `json:"currency,omitempty"`         // e.g. "USD"
+	PeriodReset       string        `json:"period_reset,omitempty"`     // optional RFC3339 or period reset label
+	MinBalance        *float64      `json:"min_balance,omitempty"`      // balance failover/exhausted edge (opt-in)
+	RefillBalance     *float64      `json:"refill_balance,omitempty"`   // balance refill/handback edge (opt-in)
 	ResetTime         string        `json:"reset_time,omitempty"`
 	Detail            string        `json:"detail,omitempty"`
 	CheckedAt         time.Time     `json:"checked_at,omitempty"`
 	MaxAge            time.Duration `json:"max_age,omitempty"`
+}
+
+// EffectiveKind returns the normalized budget kind, defaulting empty values
+// to BudgetKindPercent for backward compatibility with percent/Gemini snapshots.
+func (s ProviderBudgetSnapshot) EffectiveKind() string {
+	if strings.EqualFold(strings.TrimSpace(s.Kind), BudgetKindBalance) {
+		return BudgetKindBalance
+	}
+	return BudgetKindPercent
+}
+
+// ComputeBudgetState classifies a fresh StateOK snapshot as ok, low, or
+// exhausted using kind-specific hysteresis edges (ADR-0028 §§1-2). Non-ok or
+// stale probes, and balance snapshots missing remaining_amount or either
+// hysteresis threshold, return "" so callers never treat unconfigured or
+// broken probes as healthy or exhausted.
+func (s ProviderBudgetSnapshot) ComputeBudgetState(now time.Time) string {
+	if s.effectiveState(now) != StateOK {
+		return ""
+	}
+	if s.EffectiveKind() == BudgetKindBalance {
+		if s.RemainingAmount == nil || s.MinBalance == nil || s.RefillBalance == nil {
+			return ""
+		}
+		amt := *s.RemainingAmount
+		switch {
+		case amt <= *s.MinBalance:
+			return BudgetStateExhausted
+		case amt <= *s.RefillBalance:
+			return BudgetStateLow
+		default:
+			return BudgetStateOK
+		}
+	}
+	switch {
+	case s.RemainingFraction <= FailoverThreshold:
+		return BudgetStateExhausted
+	case s.RemainingFraction <= HandbackThreshold:
+		return BudgetStateLow
+	default:
+		return BudgetStateOK
+	}
+}
+
+// ProviderForHarnessModel maps a (harness, model) pair to its logical budget
+// provider/pool (ADR-0028 §1). Empty or unrecognized inputs return "".
+// Single-provider harnesses ("agy", "claude", "codex") always map to their
+// own pool; "opencode" and unknown/empty harnesses inspect explicit model
+// prefixes before falling back to the harness default.
+func ProviderForHarnessModel(harness, model string) string {
+	h := strings.ToLower(strings.TrimSpace(harness))
+	m := strings.ToLower(strings.TrimSpace(model))
+
+	switch h {
+	case "agy", "gemini":
+		return "gemini"
+	case "claude":
+		return "anthropic"
+	case "codex":
+		return "openai"
+	}
+
+	if m != "" {
+		switch {
+		case strings.HasPrefix(m, "openrouter/"):
+			return "openrouter"
+		case strings.HasPrefix(m, "anthropic/"), strings.HasPrefix(m, "claude-"):
+			return "anthropic"
+		case strings.HasPrefix(m, "openai/"), strings.HasPrefix(m, "gpt-"),
+			strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"):
+			return "openai"
+		case strings.HasPrefix(m, "google/"), strings.HasPrefix(m, "gemini-"), strings.HasPrefix(m, "gemini/"):
+			return "gemini"
+		}
+	}
+
+	if h == "opencode" {
+		return "openrouter"
+	}
+	return ""
 }
 
 // IsStale reports whether the snapshot has both a non-zero CheckedAt and a
@@ -211,9 +314,25 @@ func EvaluateBudgetSwitchAt(order []string, current string, snaps map[string]Pro
 		}
 	}
 
-	if cur.RemainingFraction > FailoverThreshold {
+	curBudgetState := cur.ComputeBudgetState(now)
+	if cur.EffectiveKind() == BudgetKindBalance && curBudgetState == "" {
+		return BudgetDecision{
+			Mode:              mode,
+			Action:            ActionHold,
+			FromHarness:       current,
+			ToHarness:         current,
+			Reason:            "current balance thresholds unset; not actionable",
+			RemainingFraction: cur.RemainingFraction,
+		}
+	}
+	if curBudgetState != BudgetStateExhausted {
 		reason := "current remaining fraction above failover threshold"
-		if cur.RemainingFraction <= HandbackThreshold {
+		if cur.EffectiveKind() == BudgetKindBalance {
+			reason = "current remaining balance above failover threshold"
+			if curBudgetState == BudgetStateLow {
+				reason = "current remaining balance in hysteresis band"
+			}
+		} else if curBudgetState == BudgetStateLow {
 			reason = "current remaining fraction in hysteresis band"
 		}
 		return BudgetDecision{
@@ -231,24 +350,22 @@ func EvaluateBudgetSwitchAt(order []string, current string, snaps map[string]Pro
 			continue
 		}
 		cand, exists := snaps[h]
-		if !exists || cand.effectiveState(now) != StateOK {
+		if !exists || cand.ComputeBudgetState(now) != BudgetStateOK {
 			continue
 		}
-		if cand.RemainingFraction > HandbackThreshold {
-			action := ActionSwitch
-			reason := "current exhausted; switching to " + h
-			if mode == BudgetModeShadow {
-				action = ActionShadowSwitch
-				reason = "current exhausted; shadow recommendation " + h
-			}
-			return BudgetDecision{
-				Mode:              mode,
-				Action:            action,
-				FromHarness:       current,
-				ToHarness:         h,
-				Reason:            reason,
-				RemainingFraction: cur.RemainingFraction,
-			}
+		action := ActionSwitch
+		reason := "current exhausted; switching to " + h
+		if mode == BudgetModeShadow {
+			action = ActionShadowSwitch
+			reason = "current exhausted; shadow recommendation " + h
+		}
+		return BudgetDecision{
+			Mode:              mode,
+			Action:            action,
+			FromHarness:       current,
+			ToHarness:         h,
+			Reason:            reason,
+			RemainingFraction: cur.RemainingFraction,
 		}
 	}
 
@@ -271,7 +388,7 @@ func BudgetExhaustedReason(decision BudgetDecision, snaps map[string]ProviderBud
 		return "", false
 	}
 	cur, ok := snaps[decision.FromHarness]
-	if !ok || cur.effectiveState(now) != StateOK || cur.RemainingFraction > FailoverThreshold {
+	if !ok || cur.ComputeBudgetState(now) != BudgetStateExhausted {
 		return "", false
 	}
 	provider := strings.TrimSpace(cur.Provider)
