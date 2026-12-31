@@ -169,38 +169,47 @@ func TestInstall_WarnsWhenManagedHookTimeoutChanged(t *testing.T) {
 	}
 }
 
-func TestInstall_MatchersCoverReadAndWebTools(t *testing.T) {
+func TestInstall_MatchersCoverWebAndExcludeReadTools(t *testing.T) {
 	t.Parallel()
 
 	wantByHarness := map[string][]string{
-		"agy":    {"read_file", "view_file", "grep", "glob", "search", "search_web", "read_url_content"},
-		"claude": {"Read", "Grep", "Glob", "WebSearch", "WebFetch"},
-		"gemini": {"read_file", "grep", "glob", "search", "web_search", "web_fetch"},
+		"agy":    {"search_web", "read_url_content"},
+		"claude": {"WebSearch", "WebFetch"},
+		"gemini": {"web_search", "web_fetch"},
+	}
+	forbidByHarness := map[string][]string{
+		"agy":    {"read_file", "view_file", "grep", "glob", "search"},
+		"claude": {"Read", "Grep", "Glob"},
+		"gemini": {"read_file", "grep", "glob", "search"},
 	}
 	for _, spec := range jsonSpecs {
-		wants, ok := wantByHarness[spec.harness]
-		if !ok {
-			continue
-		}
 		parts := map[string]bool{}
 		for _, tok := range strings.Split(spec.matcher, "|") {
 			parts[tok] = true
 		}
-		for _, w := range wants {
+		for _, w := range wantByHarness[spec.harness] {
 			if !parts[w] {
-				t.Errorf("%s matcher %q missing guarded tool %q", spec.harness, spec.matcher, w)
+				t.Errorf("%s matcher %q missing guarded web tool %q", spec.harness, spec.matcher, w)
 			}
-			// Every listed tool must also be classified as read or web in hooks.go.
-			kind := classifyTool(w)
-			if kind != kindRead && kind != kindWeb {
-				t.Errorf("%s matcher tool %q classified as %v, want kindRead or kindWeb", spec.harness, w, kind)
+			if kind := classifyTool(w); kind != kindWeb {
+				t.Errorf("%s matcher tool %q classified as %v, want kindWeb", spec.harness, w, kind)
+			}
+		}
+		for _, f := range forbidByHarness[spec.harness] {
+			if parts[f] {
+				t.Errorf("%s matcher %q must not block read-only tool %q", spec.harness, spec.matcher, f)
 			}
 		}
 	}
 
-	for _, w := range []string{"read", "grep", "glob", "webfetch", "websearch"} {
+	for _, w := range []string{"webfetch", "websearch"} {
 		if !strings.Contains(opencodePlugin, `"`+w+`"`) {
 			t.Errorf("opencode GUARDED_TOOLS missing %q", w)
+		}
+	}
+	for _, f := range []string{"read", "grep", "glob"} {
+		if strings.Contains(opencodePlugin, `"`+f+`"`) {
+			t.Errorf("opencode GUARDED_TOOLS must not block read-only tool %q", f)
 		}
 	}
 }
