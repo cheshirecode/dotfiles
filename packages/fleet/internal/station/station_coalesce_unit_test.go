@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/mail"
@@ -183,6 +184,127 @@ func TestRunFlushLoop_DeterministicFakeTimer(t *testing.T) {
 	t3 := <-timers
 	if t3.delay != mail.DefaultAskCoalesce {
 		t.Fatalf("lone ask timer delay = %v, want %v", t3.delay, mail.DefaultAskCoalesce)
+	}
+
+	cancel()
+	<-loopDone
+}
+
+// shiftWallSeconds adjusts t's wall-clock seconds while leaving its monotonic
+// clock reading unchanged, simulating an NTP or VM clock step.
+func shiftWallSeconds(t time.Time, deltaSec int64) time.Time {
+	const (
+		hasMonotonic = uint64(1) << 63
+		nsecMask     = (uint64(1) << 30) - 1
+		secMask      = (uint64(1) << 33) - 1
+		nsecShift    = 30
+	)
+	type rawTime struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	}
+	raw := *(*rawTime)(unsafe.Pointer(&t))
+	if raw.wall&hasMonotonic == 0 {
+		panic("shiftWallSeconds requires a time.Time with a monotonic reading")
+	}
+	sec := int64((raw.wall >> nsecShift) & secMask)
+	sec += deltaSec
+	raw.wall = hasMonotonic | (uint64(sec) << nsecShift) | (raw.wall & nsecMask)
+	return *(*time.Time)(unsafe.Pointer(&raw))
+}
+
+func TestRunFlushLoop_MonotonicClockIgnoresBackwardWallJump(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+
+	t0 := time.Now()
+	if !strings.Contains(t0.String(), " m=") {
+		t.Fatalf("time.Now() missing monotonic reading: %q", t0.String())
+	}
+	// Monotonic advances +800ms while wall clock jumps backward by 10s (net -9.2s wall).
+	t1 := shiftWallSeconds(t0.Add(800*time.Millisecond), -10)
+	if !t1.Round(0).Before(t0.Round(0)) {
+		t.Fatalf("expected wall clock to jump backward: t0=%v t1=%v", t0.Round(0), t1.Round(0))
+	}
+	if got := t1.Sub(t0); got != 800*time.Millisecond {
+		t.Fatalf("expected monotonic delta 800ms, got %v", got)
+	}
+
+	var nowMu sync.Mutex
+	now := t0
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		nowMu.Lock()
+		now = next
+		nowMu.Unlock()
+	}
+
+	runner := &fakeRunner{
+		terms: []hc.Terminal{
+			{
+				Address: "tCoord",
+				Name:    "fl0-coord-1",
+				State:   "live",
+				Status:  &hc.Status{State: "idle"},
+				Labels:  map[string]string{"fleet": "1", "fleet.lineage": "lin-coord"},
+			},
+		},
+	}
+
+	type fakeTimer struct {
+		delay time.Duration
+		ch    chan time.Time
+	}
+	timers := make(chan fakeTimer, 8)
+
+	srv := NewServer(ServerConfig{
+		HC:            hc.New(runner),
+		StateDir:      stateDir,
+		FlushInterval: time.Hour,
+		Options:       ServerOptions{Now: getNow},
+	})
+	srv.newTimer = func(d time.Duration) (<-chan time.Time, func()) {
+		ch := make(chan time.Time, 1)
+		timers <- fakeTimer{delay: d, ch: ch}
+		return ch, func() {}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		srv.runFlushLoop(ctx)
+	}()
+
+	if _, err := mail.Append(stateDir, "lin-coord", mail.Message{
+		From: "lin-w1", To: "lin-coord", Kind: "status", Body: "step 1",
+	}); err != nil {
+		t.Fatalf("append status 1: %v", err)
+	}
+	srv.triggerMailNotify()
+	first := <-timers
+	if first.delay != mail.DefaultBurstCoalesce {
+		t.Fatalf("first status timer delay = %v, want %v", first.delay, mail.DefaultBurstCoalesce)
+	}
+
+	// Backward wall-clock jump with +800ms monotonic elapsed: maxHold (3000ms)
+	// must cap the remaining delay at 2200ms. If runFlushLoop strips the
+	// monotonic clock via .UTC(), this returns 2500ms instead.
+	setNow(t1)
+	if _, err := mail.Append(stateDir, "lin-coord", mail.Message{
+		From: "lin-w2", To: "lin-coord", Kind: "done", Body: "finished",
+	}); err != nil {
+		t.Fatalf("append done: %v", err)
+	}
+	srv.triggerMailNotify()
+	second := <-timers
+	if second.delay != 2200*time.Millisecond {
+		t.Fatalf("second timer delay after backward wall jump = %v, want 2200ms (monotonic maxHold violated)", second.delay)
 	}
 
 	cancel()

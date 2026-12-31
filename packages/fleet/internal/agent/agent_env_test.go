@@ -78,6 +78,21 @@ func TestWithFleetEnv_NoToolDirsLeavesPathUnchanged(t *testing.T) {
 	}
 }
 
+func TestWithFleetEnv_MinimalPathPrependsGoAndLocalBin(t *testing.T) {
+	t.Parallel()
+	home := makeHome(t, ".local/bin", ".local/go/bin")
+	environ := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+
+	got := withFleetEnv(environ, Resolved{Harness: "claude", Lane: "coder"})
+	m := envMap(got)
+	wantLocalBin := filepath.Join(home, ".local", "bin")
+	wantGoBin := filepath.Join(home, ".local", "go", "bin")
+	parts := filepath.SplitList(m["PATH"])
+	if len(parts) != 4 || parts[0] != wantLocalBin || parts[1] != wantGoBin || parts[2] != "/usr/bin" || parts[3] != "/bin" {
+		t.Fatalf("PATH = %q (parts=%v), want [%s %s /usr/bin /bin]", m["PATH"], parts, wantLocalBin, wantGoBin)
+	}
+}
+
 func TestNvmNodeBinDir(t *testing.T) {
 	t.Run("alias default resolves when installed", func(t *testing.T) {
 		t.Parallel()
