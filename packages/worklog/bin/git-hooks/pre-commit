@@ -106,7 +106,36 @@ for f in "${CHANGED[@]}"; do
   lint_err="$(mktemp)"
   lint_rc=0
   out="$("$SKILL_BIN/lint.sh" --file="$f" --format=json 2>"$lint_err")" || lint_rc=$?
-  lint_status="$(printf '%s' "$out" | LINT_ERR="$lint_err" LINT_RC="$lint_rc" python3 -c '
+  if command -v jq >/dev/null 2>&1; then
+    stderr_tail=""
+    [[ -s "$lint_err" ]] && stderr_tail="$(tail -n 1 "$lint_err" 2>/dev/null || true)"
+    if [[ -z "${out//[[:space:]]/}" ]]; then
+      detail="lint.sh produced no output"
+      [[ -n "$stderr_tail" ]] && detail="$detail ($stderr_tail)"
+      lint_status="FATAL:${lint_rc}:${detail}"
+    else
+      jq_out=""
+      if ! jq_out="$(printf '%s' "$out" | jq -er '
+        if (type != "object") then error("not an object")
+        elif (has("total_files") | not) then error("missing total_files")
+        else (.total_errors // 0 | tostring)
+        end
+      ' 2>&1)"; then
+        detail="${jq_out:-invalid JSON}"
+        [[ -n "$stderr_tail" ]] && detail="$detail ($stderr_tail)"
+        lint_status="FATAL:${lint_rc}:${detail}"
+      elif [[ "$lint_rc" -ne 0 && "$lint_rc" -ne 1 ]]; then
+        detail="exit $lint_rc"
+        [[ -n "$stderr_tail" ]] && detail="$detail ($stderr_tail)"
+        lint_status="FATAL:${lint_rc}:${detail}"
+      elif [[ "$jq_out" -gt 0 || "$lint_rc" -eq 1 ]]; then
+        lint_status="ERRORS:${jq_out}"
+      else
+        lint_status="OK"
+      fi
+    fi
+  else
+    lint_status="$(printf '%s' "$out" | LINT_ERR="$lint_err" LINT_RC="$lint_rc" python3 -c '
 import json, os, sys
 
 raw = sys.stdin.read()
@@ -143,6 +172,7 @@ if errs > 0 or rc == 1:
 else:
   print("OK")
 ')"
+  fi
   rm -f "$lint_err"
   case "$lint_status" in
     OK) ;;
@@ -232,6 +262,16 @@ fi
 #    refuse if HEAD already holds a non-stale claim under a different session.
 #    Implements the per-task mutex pre-commit arbiter from
 #    people/<ldap>/active/worklog-project-mode.md § Mutex protocol.
+#    Batch all staged claimed files into a single `_claim.py arbitrate-batch`
+#    invocation (O(1) vs O(2N) python forks; ADR-0018).
+CLAIM_BATCH_ARGS=()
+CLAIM_TMP_FILES=()
+_cleanup_claim_tmp() {
+  if (( ${#CLAIM_TMP_FILES[@]} > 0 )); then
+    rm -f "${CLAIM_TMP_FILES[@]}"
+  fi
+}
+trap _cleanup_claim_tmp EXIT
 for f in "${CHANGED[@]}"; do
   [[ "$f" =~ ^people/[^/]+/(active|archive)/.+\.md$ ]] || continue
   # Skip if neither staged nor HEAD references `claim:` (cheap shortcut).
@@ -240,28 +280,28 @@ for f in "${CHANGED[@]}"; do
   git show "HEAD:$f" 2>/dev/null | grep -q '^claim:' && head_has=1 || true
   (( staged_has || head_has )) || continue
 
-  # Derive stale_after: parent_slug → project file → mutex.stale_after, else 30m.
+  # Derive parent_slug so arbitrate-batch resolves + caches project stale_after.
   parent="$(git show ":$f" 2>/dev/null | awk -F': *' '/^parent_slug:/ {print $2; exit}' || true)"
-  stale="30m"
-  if [[ -n "$parent" ]]; then
-    s="$(python3 "$SKILL_BIN/_claim.py" project-stale-after "$parent" 2>/dev/null || true)"
-    [[ -n "$s" ]] && stale="$s"
-  fi
 
   tmp_staged="$(mktemp)"
   tmp_head="$(mktemp)"
-  current_session="$(resolve_session_id)"
   git show ":$f"     > "$tmp_staged" 2>/dev/null || true
   git show "HEAD:$f" > "$tmp_head"   2>/dev/null || true
-  if ! python3 "$SKILL_BIN/_claim.py" arbitrate \
-      --staged="$tmp_staged" --head="$tmp_head" --stale-after="$stale" \
-      --session="$current_session" 2>&1; then
-    echo "pre-commit: claim arbitration rejected $f" >&2
-    rm -f "$tmp_staged" "$tmp_head"
+  CLAIM_TMP_FILES+=("$tmp_staged" "$tmp_head")
+  CLAIM_BATCH_ARGS+=(--entry "$f" "$tmp_staged" "$tmp_head" "$parent")
+done
+if (( ${#CLAIM_BATCH_ARGS[@]} > 0 )); then
+  current_session="$(resolve_session_id)"
+  claim_rc=0
+  python3 "$SKILL_BIN/_claim.py" arbitrate-batch \
+    --session="$current_session" "${CLAIM_BATCH_ARGS[@]}" 2>&1 || claim_rc=$?
+  _cleanup_claim_tmp
+  CLAIM_TMP_FILES=()
+  if (( claim_rc != 0 )); then
+    echo "pre-commit: claim arbitration rejected staged changes (exit $claim_rc)" >&2
     exit 1
   fi
-  rm -f "$tmp_staged" "$tmp_head"
-done
+fi
 
 # Drift advisories — see docs/protocol.md § Drift surfaces. Never block.
 

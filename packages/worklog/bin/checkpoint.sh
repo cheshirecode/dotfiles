@@ -166,7 +166,8 @@ integrity_gate() {
 # whatever upstream holds; it is never stashed.
 SAVED="$(mktemp)"
 BASE="$(mktemp)"
-trap 'rm -f "$SAVED" "$BASE"' EXIT
+FM_PRS_FILE="$(mktemp)"
+trap 'rm -f "$SAVED" "$BASE" "$FM_PRS_FILE"' EXIT
 cp "$FILE" "$SAVED"
 integrity_gate "$SAVED"
 HAND_EDITED=0
@@ -227,10 +228,10 @@ sync_upstream() {
 sync_upstream
 
 apply_edit() {
-python3 - "$FILE" "$TODAY" "$STATUS" "$NEXT" "$PR" ${EVIDENCE[@]+"${EVIDENCE[@]}"} <<'PY'
+python3 - "$FILE" "$TODAY" "$STATUS" "$NEXT" "$PR" "$FM_PRS_FILE" ${EVIDENCE[@]+"${EVIDENCE[@]}"} <<'PY'
 import sys, re, pathlib
-path, today, status, next_action, pr = sys.argv[1:6]
-evidence = sys.argv[6:]
+path, today, status, next_action, pr, fm_prs_path = sys.argv[1:7]
+evidence = sys.argv[7:]
 p = pathlib.Path(path)
 text = p.read_text()
 def yaml_double_quote(s):
@@ -278,6 +279,17 @@ for ev in reversed(evidence):
     else:
         text = text.rstrip('\n') + '\n\n## Evidence\n' + line + '\n'
 p.write_text(text)
+m_pr = re.search(r'^pr:\s*(.+)$', text, re.MULTILINE)
+if m_pr:
+    v = m_pr.group(1).strip()
+    if v.startswith('['):
+        nums = re.findall(r'\d+', v)
+    else:
+        nums = [v] if v else []
+    fm_prs = ",".join(n for n in nums if n)
+else:
+    fm_prs = ""
+pathlib.Path(fm_prs_path).write_text(fm_prs)
 PY
 
 python3 "$SCRIPT_DIR/okf.py" sync-task "$FILE" --repo "$REPO_ROOT" --date "$TODAY" >/dev/null
@@ -551,20 +563,8 @@ fi
 # through untouched; the only char-aware step (subject truncation) uses python3.
 NEW_STATUS="$(LC_ALL=C awk -F': *' '/^status:/ {print $2; exit}' "$FILE" || true)"
 NEW_NEXT="$(LC_ALL=C awk -F': *' '/^next_action:/ {sub(/^next_action: */,""); print; exit}' "$FILE" || true)"
-# PR list from frontmatter: `pr: [11246, 11262]` or `pr: 11246` → "11246,11262".
-FM_PRS="$(python3 - "$FILE" <<'PY' 2>/dev/null || true
-import sys, re, pathlib
-t = pathlib.Path(sys.argv[1]).read_text()
-m = re.search(r'^pr:\s*(.+)$', t, re.MULTILINE)
-if not m: sys.exit(0)
-v = m.group(1).strip()
-if v.startswith('['):
-    nums = re.findall(r'\d+', v)
-else:
-    nums = [v] if v else []
-print(",".join(n for n in nums if n))
-PY
-)"
+# PR list from frontmatter, emitted by apply_edit into $FM_PRS_FILE (ADR-0018).
+FM_PRS="$(cat "$FM_PRS_FILE" 2>/dev/null || true)"
 
 SUBJECT="$SLUG: checkpoint"
 if [[ -n "$RENAME_FROM" ]]; then

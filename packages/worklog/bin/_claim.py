@@ -34,6 +34,11 @@ Subcommands (all operate on task files; no git ops here):
         2 — conflict (HEAD has a non-stale claim with a different
             session_id than the staged version's claim)
 
+  arbitrate-batch [--session=ID] --entry PATH STAGED HEAD PARENT [...]
+      Batch pre-commit arbiter (ADR-0018). Checks every entry, caching
+      project-stale-after lookups in-process. Reports every conflicting
+      path to stderr and exits 2 if any entry conflicts, 0 otherwise.
+
   project-stale-after <project-slug>
       Print the project's mutex.stale_after value, or "30m" default.
       Exits 1 if the project slug doesn't resolve.
@@ -208,41 +213,80 @@ def _claim_from_text(text: str) -> dict:
   return fm.get("claim") or {}
 
 
-def cmd_arbitrate(args: argparse.Namespace) -> int:
-  """Pre-commit arbiter. Reads two file paths (staged + HEAD)."""
-  staged = pathlib.Path(args.staged).read_text() if pathlib.Path(args.staged).exists() else ""
-  head = pathlib.Path(args.head).read_text() if pathlib.Path(args.head).exists() else ""
+def _arbitrate_one(
+    staged_path: str,
+    head_path: str,
+    stale_after: str,
+    session: str | None,
+    label: str | None = None,
+) -> int:
+  staged = pathlib.Path(staged_path).read_text() if pathlib.Path(staged_path).exists() else ""
+  head = pathlib.Path(head_path).read_text() if pathlib.Path(head_path).exists() else ""
   sc = _claim_from_text(staged)
   hc = _claim_from_text(head)
   if not hc:
     return 0  # nothing on HEAD to conflict with
-  stale_sec = _parse_dur(args.stale_after)
+  stale_sec = _parse_dur(stale_after)
   if _is_stale(hc, stale_sec):
     return 0  # HEAD's claim is stale; staged commit may reap/overwrite
+  tag = f" ({label})" if label else ""
   if not sc:
     # Staged removes the claim. Allow only the current owner (release path).
     # Stale claims were already accepted above for the reap path.
-    if args.session and args.session == hc.get("session_id"):
+    if session and session == hc.get("session_id"):
       return 0
-    print(f"claim arbitrate: REJECT — staged commit clears non-stale claim "
+    print(f"claim arbitrate: REJECT{tag} — staged commit clears non-stale claim "
           f"held by {hc.get('session_id')}", file=sys.stderr)
     return 2
   if sc.get("session_id") != hc.get("session_id"):
-    print(f"claim arbitrate: REJECT — HEAD held by {hc.get('session_id')} "
+    print(f"claim arbitrate: REJECT{tag} — HEAD held by {hc.get('session_id')} "
           f"(heartbeat={hc.get('heartbeat_at')}); staged session is "
           f"{sc.get('session_id')}", file=sys.stderr)
     return 2
   return 0
 
 
-def cmd_project_stale_after(args: argparse.Namespace) -> int:
-  slug = args.slug
+def _lookup_project_stale_after(slug: str) -> str | None:
   for state in ("active", "archive"):
     for p in sorted(pathlib.Path("people").glob(f"*/{state}/{slug}.md")):
       _, fm, _ = _read_frontmatter(p)
       mutex = fm.get("mutex") or {}
-      print(mutex.get("stale_after") or "30m")
-      return 0
+      return mutex.get("stale_after") or "30m"
+  return None
+
+
+def cmd_arbitrate(args: argparse.Namespace) -> int:
+  """Pre-commit arbiter. Reads two file paths (staged + HEAD)."""
+  return _arbitrate_one(args.staged, args.head, args.stale_after, args.session)
+
+
+def cmd_arbitrate_batch(args: argparse.Namespace) -> int:
+  """Batch pre-commit arbiter with in-process project-stale-after cache."""
+  stale_cache: dict[str, str] = {}
+  rc = 0
+  for path, staged_path, head_path, parent in (args.entry or []):
+    if parent:
+      if parent not in stale_cache:
+        try:
+          val = _lookup_project_stale_after(parent)
+        except Exception:
+          val = None
+        stale_cache[parent] = val or "30m"
+      stale = stale_cache[parent]
+    else:
+      stale = "30m"
+    entry_rc = _arbitrate_one(staged_path, head_path, stale, args.session, label=path)
+    if entry_rc != 0:
+      rc = 2
+  return rc
+
+
+def cmd_project_stale_after(args: argparse.Namespace) -> int:
+  slug = args.slug
+  val = _lookup_project_stale_after(slug)
+  if val is not None:
+    print(val)
+    return 0
   print(f"project-stale-after: no task file for '{slug}'", file=sys.stderr)
   return 1
 
@@ -283,6 +327,12 @@ def main() -> None:
   s.add_argument("--stale-after", default="30m")
   s.add_argument("--session", default=None)
   s.set_defaults(fn=cmd_arbitrate)
+
+  s = sub.add_parser("arbitrate-batch")
+  s.add_argument("--session", default=None)
+  s.add_argument("--entry", action="append", nargs=4,
+                 metavar=("PATH", "STAGED", "HEAD", "PARENT"), default=[])
+  s.set_defaults(fn=cmd_arbitrate_batch)
 
   s = sub.add_parser("project-stale-after")
   s.add_argument("slug")
