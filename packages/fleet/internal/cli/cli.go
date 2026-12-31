@@ -1683,19 +1683,12 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	if opts.detached {
 		nextGen = 0
 	}
-	name := opts.name
-	if name == "" {
-		name = nextName(nextGen, shortLane, liveTerms)
-	}
-	if !isFleetName(name) {
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: custom names must start with %s<gen digit> (e.g. %s%d-task)\n", namePrefix, namePrefix, nextGen)
-		return 2
-	}
-
 	cwd := opts.cwd
-	wtPath := ""
+	wtBase := ""
+	treeRoot := ""
+	var occupied map[string]bool
 	if opts.worktree {
-		wtBase := cwd
+		wtBase = cwd
 		if wtBase == "" {
 			wtBase, err = deps.Getwd()
 			if err != nil {
@@ -1703,10 +1696,26 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 				return 1
 			}
 		}
-		treeRoot := deps.Getenv("HERDR_FLEET_TREES")
+		treeRoot = deps.Getenv("HERDR_FLEET_TREES")
 		if treeRoot == "" {
 			treeRoot = filepath.Join(deps.Getenv("HOME"), ".worktrees")
 		}
+		if opts.name == "" {
+			occupied = worktree.OccupiedNames(ctx, wtBase, treeRoot)
+		}
+	}
+
+	name := opts.name
+	if name == "" {
+		name = nextName(nextGen, shortLane, liveTerms, occupied)
+	}
+	if !isFleetName(name) {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: custom names must start with %s<gen digit> (e.g. %s%d-task)\n", namePrefix, namePrefix, nextGen)
+		return 2
+	}
+
+	wtPath := ""
+	if opts.worktree {
 		wtPath, err = deps.Worktree(ctx, wtBase, treeRoot, name)
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
@@ -3185,7 +3194,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		if list, listErr := deps.Client.List(ctx, false); listErr == nil {
 			dryRunChildren = liveChildrenOf(ctx, list, oldAddr, lineageID, deps)
 			if needsFleetName || repName == "" || nameCollides(repName, list) {
-				repName = nextName(gen, shortLane, list)
+				repName = nextName(gen, shortLane, list, nil)
 			}
 		}
 	}
@@ -3340,7 +3349,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 
 	if needsFleetName || repName == "" || nameCollides(repName, liveTerms) {
-		repName = nextName(gen, shortLane, liveTerms)
+		repName = nextName(gen, shortLane, liveTerms, nil)
 	}
 	handoffBody = buildCycleBrief(ctx, lineageID, extraBrief, gitDir, liveChildren, unreadMail, deps)
 
@@ -4500,10 +4509,15 @@ func countFleetTerminals(terms []hc.Terminal) int {
 	return count
 }
 
-func nextName(gen int, shortLane string, live []hc.Terminal) string {
+func nextName(gen int, shortLane string, live []hc.Terminal, occupied map[string]bool) string {
 	taken := map[string]bool{}
 	for _, t := range live {
 		taken[t.Name] = true
+	}
+	for name, ok := range occupied {
+		if ok {
+			taken[name] = true
+		}
 	}
 	for n := 1; ; n++ {
 		candidate := fmt.Sprintf("%s%d-%s-%d", namePrefix, gen, shortLane, n)
