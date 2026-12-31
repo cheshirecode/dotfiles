@@ -553,9 +553,10 @@ class LoopRunTest(unittest.TestCase):
         siblings = Path(self._tmp.name) / "skills"
         siblings.mkdir()
         with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False), \
-                mock.patch.object(loop_run, "SKILL_DIR", siblings / "loop-engineering"):
+                mock.patch.object(loop_run, "SKILL_DIR", siblings / "loop-engineering"), \
+                mock.patch.object(loop_run.shutil, "which", return_value=None):
             os.environ.pop("WORKLOG_BIN", None)
-            found, why = loop_run.resolve_project_sh()
+            found, why = loop_run.resolve_project_cmd()
             self.assertIsNone(found)
             self.assertIn("no WORKLOG_BIN", why)
             cell, slug = loop_run.queue_line("prog-x")
@@ -576,9 +577,9 @@ class LoopRunTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False), \
                 mock.patch.object(loop_run, "SKILL_DIR", siblings / "loop-engineering"):
             os.environ.pop("WORKLOG_BIN", None)
-            found, why = loop_run.resolve_project_sh()
+            found, why = loop_run.resolve_project_cmd()
         self.assertIsNone(why)
-        self.assertEqual(found, bin_dir / "project.sh")
+        self.assertEqual(found, [str(bin_dir / "project.sh")])
 
 
     def test_corrupt_config_rejected_without_transition(self):
