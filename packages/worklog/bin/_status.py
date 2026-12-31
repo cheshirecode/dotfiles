@@ -125,15 +125,22 @@ def read_frontmatter_field(author: str, slug: str, key: str) -> str:
   return ""
 
 
-def _current_field(by_slug: dict, author: str, slug: str, key: str) -> str:
+def _current_field(
+    by_slug: dict, author: str, slug: str, key: str, seen: set[str] | None = None
+) -> str:
   # Group by CURRENT status/project of each slug (from active/archive files),
   # not the last-seen trailer, because trailers are delta-only.
+  if seen is None:
+    seen = set()
+  if slug in seen:
+    return ""
+  seen.add(slug)
   value = read_frontmatter_field(author, slug, key)
   if value:
     return value
-  for c in by_slug[slug]:
+  for c in by_slug.get(slug, []):
     if c["prev_slug"]:
-      return _current_field(by_slug, author, c["prev_slug"], key)
+      return _current_field(by_slug, author, c["prev_slug"], key, seen)
   return ""
 
 

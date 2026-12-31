@@ -62,23 +62,35 @@ active_total() {
 age_filter() {
   local min_days="$1"
   local status="$2"
-  jq -r \
-    --arg today "$TODAY" \
-    --argjson days "$min_days" \
-    --arg status "$status" \
-    --arg ldap "$LDAP" '
-    def to_epoch_days($d):
-      ($d | split("-") | map(tonumber)) as $p
-      | ($p[0] * 365 + $p[1] * 30 + $p[2]);
-    . as $r
-    | select($r.state == "active" and $r.status == $status)
-    | select($ldap == "" or $r.ldap == $ldap)
-    | select($r.last_updated != "" and ($r.last_updated | test("^\\d{4}-\\d{2}-\\d{2}$")))
-    | (to_epoch_days($today) - to_epoch_days($r.last_updated)) as $age
-    | select($age >= $days)
-    | [($age | tostring), $r.slug, $r.ldap, $r.file]
-    | @tsv
-  ' "$INDEX" | sort -nr
+  python3 - "$INDEX" "$TODAY" "$min_days" "$status" "$LDAP" <<'PY'
+import datetime, json, sys
+
+index_path, today_s, min_days_s, status, ldap = sys.argv[1:6]
+today = datetime.date.fromisoformat(today_s)
+min_days = int(min_days_s)
+rows = []
+with open(index_path, encoding="utf-8") as fh:
+  for line in fh:
+    line = line.strip()
+    if not line:
+      continue
+    r = json.loads(line)
+    if r.get("state") != "active" or r.get("status") != status:
+      continue
+    if ldap and r.get("ldap") != ldap:
+      continue
+    lu = r.get("last_updated") or ""
+    try:
+      updated = datetime.date.fromisoformat(lu)
+    except ValueError:
+      continue
+    age = (today - updated).days
+    if age >= min_days:
+      rows.append((age, r.get("slug", ""), r.get("ldap", ""), r.get("file", "")))
+rows.sort(key=lambda t: (-t[0], t[1]))
+for age, slug, owner, fpath in rows:
+  print(f"{age}\t{slug}\t{owner}\t{fpath}")
+PY
 }
 
 if run_section stale; then
@@ -163,7 +175,19 @@ fi
 
 if run_section surface; then
   echo "=== Command surface drift (README / AGENTS / skill) ==="
-  CODEX_SKILL_PATH="${CODEX_SKILL_PATH:-$SCRIPT_DIR/../SKILL.md}" \
+  skill_path="${CODEX_SKILL_PATH:-}"
+  if [[ -z "$skill_path" ]]; then
+    for cand in \
+      "$SCRIPT_DIR/../SKILL.md" \
+      "$HOME/.agents/skills/worklog/SKILL.md" \
+      "$HOME/.claude/skills/worklog/SKILL.md"; do
+      if [[ -f "$cand" ]]; then
+        skill_path="$cand"
+        break
+      fi
+    done
+  fi
+  CODEX_SKILL_PATH="${skill_path:-$SCRIPT_DIR/../SKILL.md}" \
     "$SCRIPT_DIR/codex-surface-check.sh" 2>&1 | sed 's/^/  /' || true
   echo ""
 fi

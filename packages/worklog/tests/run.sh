@@ -19,7 +19,7 @@ unset BASH_ENV ENV
 pass=0
 fail=0
 skip=0
-for fixture in tests/*/*.sh; do
+for fixture in tests/*/test_*.sh; do
   case "$fixture" in tests/run.sh) continue ;; esac
   # An operational gate marked `runner: requires-data-repo` needs a real
   # worklog data repo. It runs only when the invoker passes SOURCE

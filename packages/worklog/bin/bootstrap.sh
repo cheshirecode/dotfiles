@@ -250,8 +250,11 @@ cmd_apply() {
   # Verify from where the values are READ: a shell with no direnv and no
   # WORKLOG_* env, cwd inside the clone. This is the shell a hook or an agent
   # tool call gets.
-  local seen
-  seen="$(cd "$repo" && env -i HOME="$HOME" PATH="$PATH" TMPDIR="$(mktemp -d)" \
+  local seen verify_tmp
+  verify_tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$verify_tmp'" RETURN
+  seen="$(cd "$repo" && env -i HOME="$HOME" PATH="$PATH" TMPDIR="$verify_tmp" \
     bash -c ". '$SCRIPT_DIR/_lib.sh'; resolve_ldap" 2>/dev/null || true)"
 
   printf 'REPO=%s\n' "$repo"

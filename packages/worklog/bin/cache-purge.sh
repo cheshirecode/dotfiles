@@ -94,8 +94,19 @@ git push origin "$TAG"
 
 # Move .cache/ aside so filter-repo doesn't trip on the live untracked copy.
 CACHE_BACKUP=""
+CACHE_BACKUP_DIR=""
+restore_cache() {
+  if [[ -n "$CACHE_BACKUP" && -d "$CACHE_BACKUP" && ! -e .cache ]]; then
+    mv "$CACHE_BACKUP" .cache
+  fi
+  if [[ -n "$CACHE_BACKUP_DIR" && -d "$CACHE_BACKUP_DIR" ]]; then
+    rmdir "$CACHE_BACKUP_DIR" 2>/dev/null || true
+  fi
+}
+trap restore_cache EXIT
 if [[ -d .cache ]]; then
-  CACHE_BACKUP="/tmp/cache-purge-backup-${TS}"
+  CACHE_BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cache-purge-backup-XXXXXX")"
+  CACHE_BACKUP="$CACHE_BACKUP_DIR/.cache"
   mv .cache "$CACHE_BACKUP"
 fi
 
@@ -106,9 +117,10 @@ ORIGIN_URL="$(git remote get-url origin 2>/dev/null || echo "")"
 git filter-repo --force --invert-paths --path .cache/ 2>&1 | tail -5
 
 # Restore .cache/ for the user.
-if [[ -n "$CACHE_BACKUP" && -d "$CACHE_BACKUP" ]]; then
-  mv "$CACHE_BACKUP" .cache
-fi
+restore_cache
+CACHE_BACKUP=""
+CACHE_BACKUP_DIR=""
+trap - EXIT
 
 # Re-add origin if filter-repo removed it; restore upstream tracking too.
 if [[ -n "$ORIGIN_URL" ]] && ! git remote get-url origin >/dev/null 2>&1; then

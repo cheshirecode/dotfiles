@@ -383,7 +383,11 @@ cmd_claim() {
     PROJECT="${1:-}"; shift || true
     [[ -z "$PROJECT" ]] && { echo "project claim next: project slug required" >&2; return 2; }
     while [[ $# -gt 0 ]]; do
-      case "$1" in --dry-run) DRY="--dry-run" ;; esac; shift
+      case "$1" in
+        --dry-run) DRY="--dry-run" ;;
+        *) echo "project claim next: unknown arg: $1" >&2; return 2 ;;
+      esac
+      shift
     done
     # Walk eligible children in declaration order; try to claim the first
     # not-locked one. Re-uses cmd_next logic but loops over candidates.
@@ -408,6 +412,7 @@ cmd_claim() {
     case "$1" in
       --project=*) PROJECT="${1#--project=}" ;;
       --dry-run)   DRY="--dry-run" ;;
+      *) echo "project claim: unknown arg: $1" >&2; return 2 ;;
     esac
     shift
   done
@@ -457,8 +462,9 @@ cmd_reap() {
     case "$1" in
       --session=*) SESSION_FILTER="${1#--session=}" ;;
       --stale=*)   STALE_OVERRIDE="${1#--stale=}" ;;
-      --session)   SESSION_FILTER="$2"; shift ;;
-      --stale)     STALE_OVERRIDE="$2"; shift ;;
+      --session)   SESSION_FILTER="${2:?--session requires a value}"; shift ;;
+      --stale)     STALE_OVERRIDE="${2:?--stale requires a value}"; shift ;;
+      *) echo "project reap: unknown arg: $1" >&2; return 2 ;;
     esac
     shift
   done

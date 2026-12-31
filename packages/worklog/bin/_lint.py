@@ -52,7 +52,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _integrity import problems as integrity_problems  # noqa: E402
 
 # Directories under people/<ldap>/ that hold content rather than tasks.
-NON_TASK_DIRS = {"transcripts", "artifacts"}
+NON_TASK_DIRS = {"transcripts", "artifacts", "guards"}
 
 # The vocabulary lives in ../task-schema.json, not here. This file validates
 # what is committed; the MCP server at packages/worklog-memory-mcp builds new

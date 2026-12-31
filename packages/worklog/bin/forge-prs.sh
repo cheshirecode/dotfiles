@@ -43,10 +43,12 @@ classify_remote() {
   printf '%s\t%s\n' "$forge" "$path"
 }
 
-# Per-forge auth probe, memoized: prints empty on success, a reason on failure.
+# Per-forge auth probe, memoized in current shell via FORGE_UNAVAILABLE_REASON.
 GH_AUTH_REASON=""; GH_AUTH_DONE=""
 GLAB_AUTH_REASON=""; GLAB_AUTH_DONE=""
-forge_unavailable() {
+FORGE_UNAVAILABLE_REASON=""
+check_forge_unavailable() {
+  FORGE_UNAVAILABLE_REASON=""
   case "$1" in
     github)
       if [[ -z "$GH_AUTH_DONE" ]]; then
@@ -57,7 +59,7 @@ forge_unavailable() {
           GH_AUTH_REASON="gh-not-authenticated"
         fi
       fi
-      printf '%s' "$GH_AUTH_REASON" ;;
+      FORGE_UNAVAILABLE_REASON="$GH_AUTH_REASON" ;;
     gitlab)
       if [[ -z "$GLAB_AUTH_DONE" ]]; then
         GLAB_AUTH_DONE=1
@@ -67,20 +69,19 @@ forge_unavailable() {
           GLAB_AUTH_REASON="glab-not-authenticated"
         fi
       fi
-      printf '%s' "$GLAB_AUTH_REASON" ;;
-    *) printf 'unsupported-forge' ;;
+      FORGE_UNAVAILABLE_REASON="$GLAB_AUTH_REASON" ;;
+    *) FORGE_UNAVAILABLE_REASON="unsupported-forge" ;;
   esac
 }
 
-# glab has no `@me`; resolve the authenticated username once.
+# glab has no `@me`; resolve the authenticated username once into GLAB_USER.
 GLAB_USER=""; GLAB_USER_DONE=""
-glab_username() {
+resolve_glab_username() {
   if [[ -z "$GLAB_USER_DONE" ]]; then
     GLAB_USER_DONE=1
     GLAB_USER="${WORKLOG_GITLAB_USER:-}"
     [[ -z "$GLAB_USER" ]] && GLAB_USER="$(glab api user 2>/dev/null | jq -r '.username // empty' 2>/dev/null)"
   fi
-  printf '%s' "$GLAB_USER"
 }
 
 urlencode_slug() { printf '%s' "$1" | sed 's|/|%2F|g'; }
@@ -128,7 +129,8 @@ cmd_list() {
     fi
     case " $seen " in *" $forge/$slug "*) continue ;; esac
     seen="$seen $forge/$slug"
-    reason="$(forge_unavailable "$forge")"
+    check_forge_unavailable "$forge"
+    reason="$FORGE_UNAVAILABLE_REASON"
     if [[ -n "$reason" ]]; then
       emit_gap "$forge" "$slug" "$reason"
       continue
@@ -146,7 +148,11 @@ cmd_list() {
         [[ -n "$rows" ]] && printf '%s\n' "$rows"
         ;;
       gitlab)
-        user="$author"; [[ -z "$user" ]] && user="$(glab_username)"
+        user="$author"
+        if [[ -z "$user" ]]; then
+          resolve_glab_username
+          user="$GLAB_USER"
+        fi
         if [[ -z "$user" ]]; then
           emit_gap gitlab "$slug" "glab-username-unresolved"
           continue
@@ -179,7 +185,8 @@ cmd_state() {
     emit_gap unknown "${slug:-$dir}" "unrecognized-forge-host" >&2
     echo unknown; return 3
   fi
-  reason="$(forge_unavailable "$forge")"
+  check_forge_unavailable "$forge"
+  reason="$FORGE_UNAVAILABLE_REASON"
   if [[ -n "$reason" ]]; then
     emit_gap "$forge" "$slug" "$reason" >&2
     echo unknown; return 3

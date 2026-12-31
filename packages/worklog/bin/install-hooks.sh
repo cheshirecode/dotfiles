@@ -153,7 +153,7 @@ EOF
   fi
 fi
 
-for s in "$AUTOSAVE" "$FLUSH" "$KERNELS"; do
+for s in "$AUTOSAVE" "$FLUSH"; do
   if [[ ! -x "$s" ]]; then
     echo "install-hooks: $s not executable" >&2
     exit 1
@@ -170,8 +170,9 @@ fi
 WORKLOG_LDAP_FROM_ENVRC=""
 if [[ -f "$REPO_ROOT/.envrc" ]]; then
   WORKLOG_LDAP_FROM_ENVRC="$(
-    grep -E '^export WORKLOG_LDAP=' "$REPO_ROOT/.envrc" 2>/dev/null \
-      | sed -E 's/^export WORKLOG_LDAP=//' | tr -d '"' || true
+    grep -E '^export (WORKLOG_LDAP|WORKLOG_NS)=' "$REPO_ROOT/.envrc" 2>/dev/null \
+      | head -n 1 \
+      | sed -E "s/^export (WORKLOG_LDAP|WORKLOG_NS)=//; s/^(['\"])(.*)\1$/\2/" || true
   )"
 fi
 
