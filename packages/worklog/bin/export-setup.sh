@@ -148,9 +148,9 @@ Procedure:
   1. Confirm placeholders with the user.
   2. Create an empty GitHub repo `<your-org>/_worklog`.
   3. Choose a local path for the vault and clone it there.
-  4. Apply only vault and skill file blocks that pass the destination
+  4. Set aside advisory settings, configuration, and memory blocks.
+     Apply only vault and skill file blocks that pass the destination
      checks under "On import". Substitute placeholders before writing.
-     Settings, configuration, and memory blocks are advisory.
   5. Install the complete skill bundle under `~/.claude/skills/worklog/`
      and `~/.agents/skills/worklog/` when those agents are in use.
   6. Review the advisory Claude Code settings with the user for a manual merge.
