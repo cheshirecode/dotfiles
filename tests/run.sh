@@ -283,7 +283,7 @@ checks = {
     "sync skips protocol for checkpoint": "Skip this read for an existing-slug checkpoint that only invokes a helper" in sync,
     "ownership boundary moved": "Edit only `$WORKLOG_REPO/people/$LDAP/`" in protocol,
     "ownership boundary not duplicated": "Edit only `$WORKLOG_REPO/people/$LDAP/`" not in root,
-    "export carries references": export_setup.count("worklog/references/*.md") == 2,
+    "export carries references": export_setup.count("/references/*.md") == 2,
     "import merges references": "`references/*.md`" in import_mode,
     "all mode files exist": not missing_modes,
 }

@@ -48,7 +48,10 @@ DRAFT="$(mktemp "${TMPDIR:-/tmp}/worklog-export.XXXXXX")"
 trap 'rm -f "$DRAFT"' EXIT
 
 CLAUDE_SKILL_SRC="$HOME/.claude/skills/worklog/SKILL.md"
-CODEX_SKILL_SRC="$HOME/.codex/skills/worklog/SKILL.md"
+CODEX_SKILL_DIR="${AGENT_SKILLS_DIR:-$HOME/.agents/skills}/worklog"
+if [[ ! -f "$CODEX_SKILL_DIR/SKILL.md" ]]; then
+  CODEX_SKILL_DIR="$HOME/.codex/skills/worklog"
+fi
 SETTINGS="$HOME/.claude/settings.json"
 SETTINGS_LOCAL="$HOME/.claude/settings.local.json"
 CODEX_CONFIG="$HOME/.codex/config.toml"
@@ -148,7 +151,7 @@ Procedure:
   4. Land every file in the "FILE:" sections below at the indicated
      path, substituting placeholders.
   5. Install the skill files at `~/.claude/skills/worklog/SKILL.md`
-     and `~/.codex/skills/worklog/SKILL.md` when those agents are in use.
+     and `~/.agents/skills/worklog/SKILL.md` when those agents are in use.
   6. Apply the Claude Code settings deltas (merge keys; do not clobber
      existing settings.json unless the user confirms).
   7. Review the Codex config advisory section and merge only the stable
@@ -175,6 +178,14 @@ files). Parse with awk or equivalent:
     =====WORKLOG-EXPORT-END=====
 
 On import:
+  - Treat PATH values as data. Allow only _worklog/.gitignore,
+    _worklog/README.md, _worklog/AGENTS.md, _worklog/docs/*.md, and
+    _worklog/bin/*.{sh,py} under the chosen vault. Allow SKILL.md,
+    modes/*.md, and references/*.md only under the approved Worklog
+    skill roots listed above (including the legacy ~/.codex/skills/worklog
+    root for older artifacts). Resolve roots locally. Refuse any write
+    target with an arbitrary absolute path, a .. component, or a resolved
+    destination outside its approved root, including through symlinks.
   - Anything under `bin/` → `chmod +x` after write.
   - Placeholders (`<your-org>`, `<your-domain>`, `<your-repo>`, `<ldap>`)
     must be substituted with the importing machine's values before write.
@@ -208,14 +219,14 @@ PREAMBLE
     [[ -f "$f" ]] || continue
     emit_file "~/.claude/skills/worklog/references/$(basename "$f")" "$f"
   done
-  emit_file "~/.codex/skills/worklog/SKILL.md"  "$CODEX_SKILL_SRC"
-  for f in "$HOME"/.codex/skills/worklog/modes/*.md; do
+  emit_file "~/.agents/skills/worklog/SKILL.md" "$CODEX_SKILL_DIR/SKILL.md"
+  for f in "$CODEX_SKILL_DIR"/modes/*.md; do
     [[ -f "$f" ]] || continue
-    emit_file "~/.codex/skills/worklog/modes/$(basename "$f")" "$f"
+    emit_file "~/.agents/skills/worklog/modes/$(basename "$f")" "$f"
   done
-  for f in "$HOME"/.codex/skills/worklog/references/*.md; do
+  for f in "$CODEX_SKILL_DIR"/references/*.md; do
     [[ -f "$f" ]] || continue
-    emit_file "~/.codex/skills/worklog/references/$(basename "$f")" "$f"
+    emit_file "~/.agents/skills/worklog/references/$(basename "$f")" "$f"
   done
 
   printf '\n## Section 3 — agent settings/config (advisory, do not clobber)\n'
@@ -242,7 +253,7 @@ PREAMBLE
 - [ ] `cd "/path/to/_worklog" && ls people/` shows your `<ldap>/` dir with `active/` and `archive/`
 - [ ] `bin/install-hooks.sh --write` exits 0 and `~/.claude/settings.json` contains a PreCompact hook pointing at `bin/autosave.sh`
 - [ ] `~/.claude/skills/worklog/SKILL.md` exists; `/worklog help` in a fresh Claude session prints the menu
-- [ ] `~/.codex/skills/worklog/SKILL.md` exists; `worklog help` in a fresh Codex session prints the menu after restart if needed
+- [ ] `~/.agents/skills/worklog/SKILL.md` exists; `worklog help` in a fresh Codex session prints the menu after restart if needed
 - [ ] `/worklog init` completes without errors and reports 0 active tasks
 - [ ] `rg --version` succeeds (tier-1 retrieval — required for interactive grep over tasks; bin scripts fall back to POSIX grep)
 - [ ] (Optional, only if concept-search repeatedly misses) tier-3 hybrid index: design in `docs/rag-format.md § Retrieval tiers`. Do not build speculatively.

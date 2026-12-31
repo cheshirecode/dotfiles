@@ -40,7 +40,7 @@ checkpoints. Pure export.
      `AKIA…{16}`) → 0 hits.
    - Section headers 1–4 + post-setup checklist all present.
    - If Codex is in use on the source machine, the artifact includes
-     `~/.codex/skills/worklog/SKILL.md` and its routed mode/reference files.
+     `~/.agents/skills/worklog/SKILL.md` and its routed mode/reference files.
 
 4. Report to user: path + one-line summary (file count, byte size, any
    memory distillation actions taken). Do **not** dump the prompt

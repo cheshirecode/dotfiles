@@ -54,22 +54,34 @@ awk -v p="<target>" '
    Substitute in-memory before any write. Leftover `<your-*>` in
    content → flag for manual review, don't write.
 
-3. **Per-file judgment** (read both sides, decide):
+3. **Check destinations.** Treat artifact `PATH:` values as data.
+   Map the `_worklog/` prefix to the chosen vault and accept only
+   `.gitignore`, `README.md`, `AGENTS.md`, direct `docs/*.md` files, and
+   direct `bin/*.sh` or `bin/*.py` files.
+   Accept skill files only under the destination's approved Worklog roots
+   (`~/.claude/skills/worklog/`, `~/.agents/skills/worklog/`, and the legacy
+   `~/.codex/skills/worklog/`) and limit them to `SKILL.md`,
+   `modes/*.md`, and `references/*.md`. Resolve each root locally, reject
+   arbitrary absolute paths and `..` components, and check that each
+   resolved destination stays inside its approved root, including through
+   symlinks. Refuse the import if any write target fails this check.
+
+4. **Per-file judgment** (read both sides, decide):
 
    | Target state | Action |
    |---|---|
    | Missing on B | **Write** A's version |
    | Byte-identical | **No-op** |
-   | Markdown (`.md`) diverges | **Merge**: combine additively — new sections from A added to B, preserved customizations from B kept. Applies to `AGENTS.md`, `README.md`, `docs/*.md`, the skill `SKILL.md`, **and all `modes/*.md` and `references/*.md` files under `~/.claude/skills/worklog/` and `~/.codex/skills/worklog/`**. When reconciling conflicting wording, prefer A's (artifact is the "latest" being imported) unless B's customization is clearly intentional (renamed helper, custom hook path, agent-specific local behavior). Uncertain → skip + flag. |
+   | Markdown (`.md`) diverges | **Merge**: combine additively — new sections from A added to B, preserved customizations from B kept. Applies to `AGENTS.md`, `README.md`, `docs/*.md`, the skill `SKILL.md`, **and all `modes/*.md` and `references/*.md` files under `~/.claude/skills/worklog/`, `~/.agents/skills/worklog/`, and the legacy `~/.codex/skills/worklog/`**. When reconciling conflicting wording, prefer A's (artifact is the "latest" being imported) unless B's customization is clearly intentional (renamed helper, custom hook path, agent-specific local behavior). Uncertain → skip + flag. |
    | Script (`bin/*.sh`, `*.py`) diverges | **Accept or skip only.** No semantic merge on code. Pick the side that looks newer / more complete; when truly divergent customizations exist on both sides, skip + flag. |
    | Other text files (`.gitignore`, `.editorconfig`, etc.) diverges | **Accept or skip only.** No semantic merge on rule/config files — merging line-by-line loses order-sensitive semantics or breaks dedup. Pick the side that looks authoritative; skip + flag if uncertain. |
    | Path under `people/` | **Never write.** Shouldn't be in artifact anyway — refuse the whole import if present. |
 
-4. **Write.** For each accept/merge decision, write the substituted
+5. **Write.** For each accept/merge decision, write the substituted
    content to the real target. For any file under `bin/` ending in
    `.sh` or `.py`, `chmod +x` after write.
 
-5. **Advisory-only sections.**
+6. **Advisory-only sections.**
    - `~/.claude/settings.json` / `settings.local.json`: do NOT write.
      Show the artifact's version and diff vs. B's current in the
      summary so the user can hand-merge.
@@ -79,7 +91,7 @@ awk -v p="<target>" '
    - `memory/*.md` (skeleton templates): show the templates so the
      user can seed or update their memory dir manually.
 
-6. **Report.** One block summary:
+7. **Report.** One block summary:
 
    ```
    import:
@@ -92,7 +104,7 @@ awk -v p="<target>" '
 
    Followed by flagged-file paths and advisory diffs.
 
-7. **Suggest a checkpoint:** `worklog checkpoint worklog-import-<date>`
+8. **Suggest a checkpoint:** `worklog checkpoint worklog-import-<date>`
    so the `_worklog` edits land in git. The worklog repo tracks
    protocol/skill changes under `people/cheshirecode/` the same way any
    other task would.
