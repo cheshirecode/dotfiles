@@ -50,10 +50,20 @@ fi
 
 if ((station_running == 1)); then
     echo "Station is running; restarting..."
-    if "${TARGET_BIN}" station restart >/dev/null 2>&1; then
+    restart_rc=0
+    restart_err=""
+    restart_err="$("${TARGET_BIN}" station restart 2>&1 >/dev/null)" || restart_rc=$?
+    if ((restart_rc == 0)); then
         echo "Station restarted."
+    elif [[ "${restart_err}" == *"fleet: station restart: invalid config"* ]]; then
+        echo "Restart aborted due to invalid config; preserving running station." >&2
+        printf '%s\n' "${restart_err}" >&2
+        exit "${restart_rc}"
     else
         echo "Restart failed; stopping and starting station..."
+        if [[ -n "${restart_err}" ]]; then
+            printf '%s\n' "${restart_err}" >&2
+        fi
         "${TARGET_BIN}" station stop
         "${TARGET_BIN}" station start
     fi
