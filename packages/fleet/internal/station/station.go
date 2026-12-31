@@ -21,12 +21,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cheshirecode/fleet/internal/board"
 	"github.com/cheshirecode/fleet/internal/bridge"
 	"github.com/cheshirecode/fleet/internal/config"
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/pending"
 	"github.com/cheshirecode/fleet/internal/quota"
 	"github.com/cheshirecode/fleet/internal/router"
 	"github.com/cheshirecode/fleet/internal/servicehb"
@@ -3226,75 +3226,41 @@ func newIdleCoordinatorNudgerFromConfig(cfg *config.Config, getenv func(string) 
 	})
 }
 
-// hasPendingQueueWork reports whether a non-empty merge queue or start queue
-// exists under stateDir. Strictly read-only with zero external exec.
+// hasPendingQueueWork reports whether ready board cards, queued merges, or
+// queued starts exist under stateDir via the unified read-only pending.Scan
+// feed (ADR-0034). Any scan errors are logged to stderr and surfaced in the
+// reason when pending work is present so they are never silently dropped.
 func hasPendingQueueWork(stateDir string) (bool, string) {
+	return hasPendingQueueWorkWithLog(stateDir, func(format string, args ...any) {
+		_, _ = fmt.Fprintf(os.Stderr, format, args...)
+	})
+}
+
+func hasPendingQueueWorkWithLog(stateDir string, logf func(format string, args ...any)) (bool, string) {
 	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
 		return false, ""
 	}
+	summary := pending.Scan(stateDir)
+	if len(summary.Errors) > 0 && logf != nil {
+		logf("station: pending scan errors in %s: %s\n", stateDir, strings.Join(summary.Errors, "; "))
+	}
+
 	var reasons []string
-
-	// Check merge queue files: <stateDir>/merge-queue/*.json
-	mergeDir := filepath.Join(stateDir, "merge-queue")
-	if entries, err := os.ReadDir(mergeDir); err == nil {
-		queued := 0
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(mergeDir, entry.Name()))
-			if err != nil {
-				continue
-			}
-			var items []struct {
-				Status string `json:"status"`
-			}
-			if err := json.Unmarshal(data, &items); err != nil {
-				continue
-			}
-			for _, it := range items {
-				switch strings.ToLower(strings.TrimSpace(it.Status)) {
-				case "queued", "merging":
-					queued++
-				}
-			}
-		}
-		if queued > 0 {
-			reasons = append(reasons, fmt.Sprintf("%d queued merge(s)", queued))
-		}
+	if summary.QueuedMerges > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d queued merge(s)", summary.QueuedMerges))
 	}
-
-	// Check start queue files: <stateDir>/queue/*.json
-	startDir := filepath.Join(stateDir, "queue")
-	if entries, err := os.ReadDir(startDir); err == nil {
-		queued := 0
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			queued++
-		}
-		if queued > 0 {
-			reasons = append(reasons, fmt.Sprintf("%d queued start(s)", queued))
-		}
+	if summary.QueuedStarts > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d queued start(s)", summary.QueuedStarts))
 	}
-
-	// Check board snapshot: <stateDir>/board.json (read-only, zero exec).
-	if snap, readState, err := board.ReadSnapshotOnly(stateDir); err == nil && readState == board.ReadStateOK && snap != nil {
-		ready := 0
-		for _, card := range snap.Cards {
-			if strings.ToLower(strings.TrimSpace(card.Column)) == board.ColumnReady {
-				ready++
-			}
-		}
-		if ready > 0 {
-			reasons = append(reasons, fmt.Sprintf("%d ready board card(s)", ready))
-		}
+	if summary.BoardReady > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d ready board card(s)", summary.BoardReady))
 	}
-
 	if len(reasons) == 0 {
 		return false, ""
+	}
+	if len(summary.Errors) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d scan error(s): %s", len(summary.Errors), strings.Join(summary.Errors, "; ")))
 	}
 	return true, strings.Join(reasons, ", ")
 }
