@@ -48,40 +48,16 @@ Once a known mode is parsed: run preamble (per table), read `modes/<mode>.md`, f
 | project | none for supported `--dry-run`; `--minimal` (read-only subs: `list`, `verify`, `next`); `--full` (mutating: `new`, `add-child`, `claim`, `release`, `reap`) | no | no | no |
 | review  | none     | no                       | yes              | full |
 
-## Paths — single source of truth
+## Run the CLI in the target clone
 
-Scripts live in the dotfiles skill, NOT in the data repo:
+Read [references/preamble.md](references/preamble.md) for environment loading,
+the mode's preamble, and tracker hydration. Use the installed `worklog`
+binary for deterministic commands. Each clone supplies its own data path
+and identity.
 
-```bash
-WORKLOG_BIN="${WORKLOG_BIN:-$HOME/.claude/skills/worklog/bin}"
-WORKLOG_REPO="${WORKLOG_REPO:?per-clone .envrc must export this}"
-```
-
-Every example below uses `$WORKLOG_BIN/foo.sh` — these are the dotfiles-shipped scripts. The `WORKLOG_REPO` env var (set by each clone's `.envrc`) tells the scripts which data repo they're operating on; identity (LDAP) is resolved per-clone from `WORKLOG_LDAP` env, else git email, else `$USER`.
-
-**Key distinction:** `WORKLOG_BIN` is the code (this skill, version-controlled in dotfiles); `WORKLOG_REPO` is the data (the `_worklog` clone, per-machine). They are separate repos with separate lifecycles.
-
-## Environment and preamble
-
-Read [references/preamble.md](references/preamble.md) for environment loading
-and any mode-required preamble. It owns the single invocation, emitted fields,
-and tracker hydration.
-
-## Slug & shared boundaries
-
-- Only edit files under `people/$LDAP/`. Other namespaces are read-only.
-- Follow AGENTS.md checkpoint discipline after any mode completes.
-- Prefer `"$WORKLOG_BIN/checkpoint.sh"` and `"$WORKLOG_BIN/autosave.sh"` over hand-rolling commits. New helper needed → new single-purpose script.
-- **Never** force-push, rebase, or rewrite history in the worklog repo during normal operations. Maintenance ops (`log-compact.sh`, `cache-purge.sh`) are the carve-out — see AGENTS.md.
-- **Search tooling:** `"$WORKLOG_BIN/search.sh"` uses `rg` directly with a POSIX `grep` fallback (`zg` / `zvec-grep` is optional and may be absent on fleet hosts).
-
-## Ownership split (single source of truth)
-
-Keep durable knowledge, live execution, and respawn state separated so they do not drift:
-
-- **`worklog`:** durable *why*, architectural decisions, specs, postmortems, multi-day roadmap.
-- **`fleet board`:** short-lived execution status, dependencies, ownership, priority.
-- **`bridge/*.md`:** thin respawn pointer (`worklog_slug`, `card_id`, `branch`, `git_head`, 3-line next action — target `<= 1 KiB`, hard cap `3,072 B`).
+Follow [references/protocol.md](references/protocol.md) when writing task
+files. Keep durable decisions and specs in Worklog, current execution in
+Fleet, and only resume pointers in bridge notes.
 
 ## Skill maintenance opt-in
 

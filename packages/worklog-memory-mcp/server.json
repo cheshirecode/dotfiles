@@ -32,11 +32,11 @@
         },
         {
           "name": "WORKLOG_BIN",
-          "description": "Absolute path to the worklog skill's bin/ directory. Every write runs these scripts, so vault lint and commit hooks apply.",
+          "description": "Absolute path to the worklog package's bin/ directory. Every write runs these scripts, so vault lint and commit hooks apply.",
           "format": "filepath",
           "isRequired": true,
           "isSecret": false,
-          "placeholder": "/path/to/dotfiles/skills/worklog/bin"
+          "placeholder": "/path/to/dotfiles/packages/worklog/bin"
         },
         {
           "name": "WORKLOG_LDAP",

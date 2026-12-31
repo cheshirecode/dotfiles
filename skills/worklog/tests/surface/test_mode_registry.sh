@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+SKILL="$ROOT/../../skills/worklog"
 WORKLOG_BIN="$ROOT/bin"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -13,21 +14,21 @@ git -C "$TMP/repo" init -q
 
 WORKLOG_REPO="$TMP/repo" \
 WORKLOG_LDAP=tester \
-CODEX_SKILL_PATH="$ROOT/SKILL.md" \
-MODE_REGISTRY_PATH="$ROOT/modes/registry.md" \
-MODE_INIT_PATH="$ROOT/modes/init.md" \
+CODEX_SKILL_PATH="$SKILL/SKILL.md" \
+MODE_REGISTRY_PATH="$SKILL/modes/registry.md" \
+MODE_INIT_PATH="$SKILL/modes/init.md" \
   "$WORKLOG_BIN/codex-surface-check.sh" >/dev/null
 
 awk '
   /MODE_REGISTRY_END/ { print "- fixture-mode" }
   { print }
-' "$ROOT/modes/registry.md" > "$TMP/registry.md"
+' "$SKILL/modes/registry.md" > "$TMP/registry.md"
 
 if WORKLOG_REPO="$TMP/repo" \
   WORKLOG_LDAP=tester \
-  CODEX_SKILL_PATH="$ROOT/SKILL.md" \
+  CODEX_SKILL_PATH="$SKILL/SKILL.md" \
   MODE_REGISTRY_PATH="$TMP/registry.md" \
-  MODE_INIT_PATH="$ROOT/modes/init.md" \
+  MODE_INIT_PATH="$SKILL/modes/init.md" \
     "$WORKLOG_BIN/codex-surface-check.sh" >/dev/null 2>&1; then
   echo "FAIL: checker ignored a registry-only mode"
   exit 1

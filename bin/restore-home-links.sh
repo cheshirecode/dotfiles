@@ -270,7 +270,7 @@ fi
 # pushed. Repair here, on every session start, and say so. An empty
 # WORKLOG_HOOKS_REPO opts out.
 wl_repo="${WORKLOG_HOOKS_REPO-${WORKLOG_REPO:-/workspace/worklog}}"
-wl_bin="${WORKLOG_SKILL_BIN:-/workspace/dotfiles/skills/worklog/bin}"
+wl_bin="${WORKLOG_SKILL_BIN:-/workspace/dotfiles/packages/worklog/bin}"
 wl_hooked() {  # a repo-local hooksPath (fallback mode) or the chained links
   [ -n "$(git -C "$wl_repo" config --local core.hooksPath 2>/dev/null)" ] ||
     { [ -e "$wl_repo/.git/hooks/pre-commit" ] && [ -e "$wl_repo/.git/hooks/pre-commit-identity" ]; }

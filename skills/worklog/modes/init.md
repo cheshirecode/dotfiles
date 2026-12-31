@@ -16,7 +16,7 @@ prints `INSTANCE=unset`, which marks a clone that predates bootstrap.
 1. Probe (read-only):
 
    ```bash
-   "$WORKLOG_BIN/bootstrap.sh" probe
+   worklog bootstrap probe
    ```
 
    It prints tools (`ok <ver>`, `absent`, `broken`), `GIT_IDENTITY`,
@@ -32,7 +32,7 @@ prints `INSTANCE=unset`, which marks a clone that predates bootstrap.
 3. Apply:
 
    ```bash
-   "$WORKLOG_BIN/bootstrap.sh" apply --repo <path> [--remote <url>] \
+   worklog bootstrap apply --repo <path> [--remote <url>] \
      [--ns <ns>] [--email <email>] [--name <name>]
    ```
 
@@ -66,14 +66,14 @@ LAST_COMMIT_DAYS=$(git log -1 --format=%ct --author="$LDAP@" -- people/$LDAP/ 2>
 | -------------------------------------------------- | -------------------------------------------------------- |
 | `people/$LDAP/` missing                            | Bootstrap (preamble step 4), then run **full** scan.     |
 | `$ACTIVE_COUNT` = 0                                | Run **light** survey. Offer `--full` if user wants more. |
-| `$ACTIVE_COUNT` ≥ 1 AND `$LAST_COMMIT_DAYS` < 7    | **Light** (read `active/`, verify via `forge-prs.sh list`). |
+| `$ACTIVE_COUNT` ≥ 1 AND `$LAST_COMMIT_DAYS` < 7    | **Light** (read `active/`, verify via `worklog forge-prs list`). |
 | `$ACTIVE_COUNT` ≥ 1 AND `$LAST_COMMIT_DAYS` ≥ 7    | Run **light**; point at `--full` if drift is detected.   |
 
 **Explicit overrides:** `/worklog init --full` always runs the full scan; `/worklog init --light` always skips it.
 
 **Drift signals** (trigger the "point at `--full`" suggestion during a light run):
-- Open PR/MR whose number/URL doesn't appear in any active task file — `bin/forge-prs.sh list`.
-- Active task with `status: in-review` whose PR/MR is merged or closed — `bin/forge-prs.sh state <clone> <n>`.
+- Open PR/MR whose number/URL doesn't appear in any active task file — `worklog forge-prs list`.
+- Active task with `status: in-review` whose PR/MR is merged or closed — `worklog forge-prs state <clone> <n>`.
 - Active task with `status: shipping` whose `last_updated` is >14 days old.
 
 **Forge is per clone, not per machine.** Pick the CLI from each clone's origin
@@ -91,8 +91,8 @@ Read-only sync, no writes.
 2. Discover the repos to scan and query each one on its own forge:
 
    ```bash
-   "$WORKLOG_BIN/forge-prs.sh" list            # scans $PROJECTS_DIR/*/
-   "$WORKLOG_BIN/forge-prs.sh" list <dir> ...  # or an explicit clone list
+   worklog forge-prs list            # scans $PROJECTS_DIR/*/
+   worklog forge-prs list <dir> ...  # or an explicit clone list
    ```
 
    It reads each clone's `origin` remote, routes GitHub clones to `gh` and
@@ -111,7 +111,7 @@ Read-only sync, no writes.
    user for the repo list rather than guessing.
 
 3. For each active task with `status: in-review`, resolve its PR/MR state with
-   `"$WORKLOG_BIN/forge-prs.sh" state <clone-dir> <number>`. `merged` or
+   `worklog forge-prs state <clone-dir> <number>`. `merged` or
    `closed` against a live `in-review` task is drift.
 4. Report drift and gap lines. Do not write.
 
@@ -142,7 +142,7 @@ durable task in an ephemeral tracker.
 Do not hydrate `TaskCreate` or `update_plan` before the user selects a task.
 
 After the user selects or resumes a slug, run
-`"$WORKLOG_BIN/context.sh" <slug>`. Its "Tracker-ready snippet" formats that
+`worklog context <slug>`. Its "Tracker-ready snippet" formats that
 task's unchecked `## Next` items. Hydrate only that focused task:
 
 - **Claude Code:** invoke `TaskCreate` for its unchecked items, using the slug
@@ -163,17 +163,17 @@ Expensive: scans GitHub + Linear + Notion + Slack. Warn first:
 Wait for acknowledgement.
 
 1. **Verify auth in parallel.** The forge check is per clone, as in the light
-   path: `"$WORKLOG_BIN/forge-prs.sh" list` picks `gh` or `glab` from each
+   path: `worklog forge-prs list` picks `gh` or `glab` from each
    clone's origin. A clone whose CLI is absent or unauthenticated is a `gap`
    row: report it and keep going. Stop only when every clone is a `gap`,
    because then no forge state can be read. Linear, Notion, and Slack are OPTIONAL enrichment sources: degrade gracefully — if one's auth is missing, skip its step-2 pull and note the gap in the report; don't hard-fail the whole init.
-   - `forge-prs.sh list` — **required to answer for at least one clone**; `gap` rows are reported
+   - `worklog forge-prs list` — **required to answer for at least one clone**; `gap` rows are reported
    - Linear MCP: `mcp__claude_ai_Linear__get_user` (self) — optional
    - Notion MCP: `mcp__claude_ai_Notion__notion-get-users` — optional
    - Slack MCP: `mcp__claude_ai_Slack__slack_search_users` for the user's own LDAP/name — optional
 
 2. **Pull external state in parallel.**
-   - **Forge PRs/MRs:** the `open` rows from `forge-prs.sh list` (step 1). For GitHub clones, also `gh issue list --assignee @me --state open`.
+   - **Forge PRs/MRs:** the `open` rows from `worklog forge-prs list` (step 1). For GitHub clones, also `gh issue list --assignee @me --state open`.
    - **Linear:** `mcp__claude_ai_Linear__list_issues` filtered to assignee=self, non-terminal states.
    - **Notion:** `mcp__claude_ai_Notion__notion-search` for pages owned/recently-edited by user; filter to design/RFC-shaped docs (skip meeting notes).
    - **Slack:** `mcp__claude_ai_Slack__slack_search_public_and_private` with query `from:@me after:<90d-ago-YYYY-MM-DD>`. Compute the date once: `date -v-90d +%Y-%m-%d` (macOS) or `date -d '90 days ago' +%Y-%m-%d` (linux). Cap at ~50 most-recent matches; we want signal, not exhaustive history. The goal is to surface ongoing support/discussion threads that may warrant a task — Sarah Vo's use case (worklog-codex-compat thread, 2026-04-29) was support work happening in Slack that never materialized as a task file.

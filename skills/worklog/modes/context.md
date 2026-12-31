@@ -3,7 +3,7 @@
 Pure dispatch. Read-only.
 
 ```bash
-(cd "$WORKLOG_REPO" && "$WORKLOG_BIN/context.sh" <slug> --tracker=<active-host> "$@")
+(cd "$WORKLOG_REPO" && worklog context <slug> --tracker=<active-host> "$@")
 ```
 
 Pass-through flags: `--for=resume|review|compact` (default `resume`), `--format=markdown|json`, and `--tracker=none|claude|codex|cursor|all`. Select the current host explicitly; use `none` for an unknown host. Direct script calls default to `none`; `all` retains the multi-host compatibility view. Follows `Worklog-Previous-Slug:` through renames; locates the file under `people/$LDAP/{active,archive}/`.

@@ -10,7 +10,7 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 SCRIPT="$REPO/bin/restore-home-links.sh"
-SKILL_BIN="$REPO/skills/worklog/bin"
+SKILL_BIN="$REPO/packages/worklog/bin"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/restore-wl-hooks.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 

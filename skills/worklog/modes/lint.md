@@ -2,13 +2,13 @@
 
 Pure dispatch. Read-only (except `--fix-related`).
 
-**Env prerequisite (no-preamble mode):** requires `WORKLOG_REPO` (cwd or env) and `WORKLOG_BIN`. Prefer `direnv exec "$WORKLOG_REPO" "$WORKLOG_BIN/lint.sh" …`.
+**Env prerequisite (no-preamble mode):** requires `WORKLOG_REPO` (cwd or env) and the installed `worklog` command. Prefer `direnv exec "$WORKLOG_REPO" worklog lint …`.
 
 ```bash
-cd "$WORKLOG_REPO" && "$WORKLOG_BIN/lint.sh" "$@"
+cd "$WORKLOG_REPO" && worklog lint "$@"
 ```
 
-Pass-through flags (see `"$WORKLOG_BIN/lint.sh" --help`): `--cross-task`, `--fix-related`, `--file=<path>`, `--format=markdown|json`, `--okf`.
+Pass-through flags (see `worklog lint --help`): `--cross-task`, `--fix-related`, `--file=<path>`, `--format=markdown|json`, `--okf`.
 
 `--fix-related` writes (auto-stubs `related:` entries from body slug mentions); everything else is read-only. Render output verbatim. Exit code propagates.
 

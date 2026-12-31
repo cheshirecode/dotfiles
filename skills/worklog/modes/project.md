@@ -20,15 +20,15 @@ preamble already completed in this session.
 
 | Form | Notes |
 |---|---|
-| `"$WORKLOG_BIN/project.sh" new <slug> --goal=... --objective=... [--repos=a,b] [--stale-after=30m] [--dry-run]` | Read tasks-JSON on stdin (preferred) or `--tasks-json=...`. Writes the `kind: project` parent + child stubs. `--dry-run` prints the would-be files. |
-| `"$WORKLOG_BIN/project.sh" add-child <project> <child> [--kind=impl] [--title="..."] [--depends-on=a,b] [--repos=owner/repo] [--dry-run]` | Add child stub and parent membership in one commit; idempotent. `--dry-run` prints the plan without those writes. |
-| `"$WORKLOG_BIN/project.sh" next <slug>` | Print first claim-eligible child (deps satisfied + not held by a different session). Exit 1 with reason if nothing eligible. |
-| `"$WORKLOG_BIN/project.sh" claim <child-slug> [--dry-run]` | Claim a task. Pre-commit arbitrates: rejects if on-disk claim is non-stale + different session. `--dry-run` returns `CLAIM_OK` / `LOCKED_BY=<holder>` / `STALE=...` without writing. |
-| `"$WORKLOG_BIN/project.sh" claim next <slug>` | Combo: `next` then `claim`. Walks past locked tasks. |
-| `"$WORKLOG_BIN/project.sh" release <child-slug>` | Clear your own claim. Idempotent. |
-| `"$WORKLOG_BIN/project.sh" reap [--session=<id>] [--stale=<dur>]` | Clear claims whose heartbeat is stale (default 30m). With `--session=<id>` cascades — clears every task that session holds. |
-| `"$WORKLOG_BIN/project.sh" verify <slug> \| --all` | Dep cycles, parent_slug ↔ tasks consistency, orphan claims. Exit `0`/`1`/`2` for clean/warnings/errors. |
-| `"$WORKLOG_BIN/project.sh" list` | Projects + child task rollup (`<slug>  [<status>]  (N tasks: <status counts>) held=K`). |
+| `worklog project new <slug> --goal=... --objective=... [--repos=a,b] [--stale-after=30m] [--dry-run]` | Read tasks-JSON on stdin (preferred) or `--tasks-json=...`. Writes the `kind: project` parent + child stubs. `--dry-run` prints the would-be files. |
+| `worklog project add-child <project> <child> [--kind=impl] [--title="..."] [--depends-on=a,b] [--repos=owner/repo] [--dry-run]` | Add child stub and parent membership in one commit; idempotent. `--dry-run` prints the plan without those writes. |
+| `worklog project next <slug>` | Print first claim-eligible child (deps satisfied + not held by a different session). Exit 1 with reason if nothing eligible. |
+| `worklog project claim <child-slug> [--dry-run]` | Claim a task. Pre-commit arbitrates: rejects if on-disk claim is non-stale + different session. `--dry-run` returns `CLAIM_OK` / `LOCKED_BY=<holder>` / `STALE=...` without writing. |
+| `worklog project claim next <slug>` | Combo: `next` then `claim`. Walks past locked tasks. |
+| `worklog project release <child-slug>` | Clear your own claim. Idempotent. |
+| `worklog project reap [--session=<id>] [--stale=<dur>]` | Clear claims whose heartbeat is stale (default 30m). With `--session=<id>` cascades — clears every task that session holds. |
+| `worklog project verify <slug> \| --all` | Dep cycles, parent_slug ↔ tasks consistency, orphan claims. Exit `0`/`1`/`2` for clean/warnings/errors. |
+| `worklog project list` | Projects + child task rollup (`<slug>  [<status>]  (N tasks: <status counts>) held=K`). |
 
 ## Tasks-JSON shape
 
@@ -46,14 +46,14 @@ Children inherit the project's `--repos` unless they declare their own. `depends
 
 ## Workflow
 
-1. `"$WORKLOG_BIN/project.sh" new <slug> --goal=... --objective=... --repos=cheshirecode/<repo>,cheshirecode/<repo> < tasks.json` — paraphrase a `/stacking-strategy` (cheshirecode/<repo> repo) output into the JSON shape, or hand-write for non-code work.
-2. `"$WORKLOG_BIN/project.sh" next <slug>` — pick the next eligible child.
-3. `"$WORKLOG_BIN/project.sh" claim <child-slug>` — take the lock (one-line commit with `Worklog-Claim:` trailer).
-4. Work the task; `"$WORKLOG_BIN/checkpoint.sh" <child-slug>` advances frontmatter `heartbeat_at:` automatically.
-5. `"$WORKLOG_BIN/archive.sh" <child-slug> --reason=shipped --summary=...` when done (clears the claim, marks status archived).
-6. `"$WORKLOG_BIN/project.sh" next <slug>` again → next eligible.
+1. `worklog project new <slug> --goal=... --objective=... --repos=cheshirecode/<repo>,cheshirecode/<repo> < tasks.json` — paraphrase a `/stacking-strategy` (cheshirecode/<repo> repo) output into the JSON shape, or hand-write for non-code work.
+2. `worklog project next <slug>` — pick the next eligible child.
+3. `worklog project claim <child-slug>` — take the lock (one-line commit with `Worklog-Claim:` trailer).
+4. Work the task; `worklog checkpoint <child-slug>` advances frontmatter `heartbeat_at:` automatically.
+5. `worklog archive <child-slug> --reason=shipped --summary=...` when done (clears the claim, marks status archived).
+6. `worklog project next <slug>` again → next eligible.
 
-When the whole conversation dies mid-task, claims clear automatically after `mutex.stale_after` (default 30m) on the next `"$WORKLOG_BIN/project.sh" reap`.
+When the whole conversation dies mid-task, claims clear automatically after `mutex.stale_after` (default 30m) on the next `worklog project reap`.
 
 ## Cross-host (Claude Code + Codex + Cursor)
 

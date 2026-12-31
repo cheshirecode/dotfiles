@@ -16,8 +16,10 @@ REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
 
 CODEX_SKILL_PATH="${CODEX_SKILL_PATH:-$HOME/.codex/skills/worklog/SKILL.md}"
-MODE_INIT_PATH="${MODE_INIT_PATH:-$SCRIPT_DIR/../modes/init.md}"
-MODE_REGISTRY_PATH="${MODE_REGISTRY_PATH:-$SCRIPT_DIR/../modes/registry.md}"
+PACKAGE_BIN="$(cd "$SCRIPT_DIR" && pwd -P)"
+SOURCE_SKILL="$PACKAGE_BIN/../../../skills/worklog"
+MODE_INIT_PATH="${MODE_INIT_PATH:-$SOURCE_SKILL/modes/init.md}"
+MODE_REGISTRY_PATH="${MODE_REGISTRY_PATH:-$SOURCE_SKILL/modes/registry.md}"
 
 case "${1:-}" in
   -h|--help)

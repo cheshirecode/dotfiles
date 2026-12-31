@@ -13,7 +13,7 @@ import path from "node:path";
 
 const SOURCE = process.env.WORKLOG_SOURCE;
 // In the dotfiles tree the worklog skill is a sibling; env still overrides.
-const DEFAULT_BIN = path.join(import.meta.dirname, "..", "..", "..", "skills", "worklog", "bin");
+const DEFAULT_BIN = path.join(import.meta.dirname, "..", "..", "..", "packages", "worklog", "bin");
 const BIN = process.env.WORKLOG_BIN || (fs.existsSync(DEFAULT_BIN) ? DEFAULT_BIN : "");
 if (!SOURCE || !BIN) {
   // A suite that asserted nothing must not report success. This used to print
@@ -22,7 +22,7 @@ if (!SOURCE || !BIN) {
   // exit 1 below ("assertions failed").
   const missing = [
     !SOURCE && "WORKLOG_SOURCE (a vault to clone; it is never written)",
-    !BIN && `WORKLOG_BIN (the worklog skill's bin/; defaults to the sibling ${DEFAULT_BIN}, absent here)`,
+    !BIN && `WORKLOG_BIN (the worklog package's bin/; defaults to the sibling ${DEFAULT_BIN}, absent here)`,
   ].filter(Boolean);
   console.error(`e2e NOT RUN — nothing was asserted. Set ${missing.join(" and ")}.`);
   process.exit(2);

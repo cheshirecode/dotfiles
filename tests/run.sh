@@ -267,7 +267,7 @@ skill = pathlib.Path("skills/worklog")
 root = (skill / "SKILL.md").read_text()
 protocol = (skill / "references/protocol.md").read_text()
 sync = (skill / "modes/sync.md").read_text()
-export_setup = (skill / "bin/export-setup.sh").read_text()
+export_setup = pathlib.Path("packages/worklog/bin/export-setup.sh").read_text()
 import_mode = (skill / "modes/import.md").read_text()
 
 required_modes = {
@@ -667,7 +667,7 @@ PY
   # reconcile_pr/ is invoked here rather than from the worklog loop below so
   # it keeps its own label and runs first. Glob the directory, not the file:
   # a second reconcile fixture must run by existing, not by being remembered.
-  for t in skills/worklog/tests/reconcile_pr/test_*.sh; do
+  for t in packages/worklog/tests/reconcile_pr/test_*.sh; do
     [[ -e "$t" ]] || continue
     if out=$("${WL_HERMETIC[@]}" bash "$t" 2>&1); then
       ok "worklog PR reconciliation: $(basename "$t" .sh)"
@@ -708,7 +708,7 @@ PY
     fi
   done
   # verify_refs/ likewise keeps its own label and is skipped by the loop below.
-  for t in skills/worklog/tests/verify_refs/test_*.sh; do
+  for t in packages/worklog/tests/verify_refs/test_*.sh; do
     [[ -e "$t" ]] || continue
     if out=$("${WL_HERMETIC[@]}" bash "$t" 2>&1); then
       ok "worklog verify-refs: $(basename "$t" .sh)"
@@ -734,7 +734,7 @@ PY
     fi
   done
 
-  # Everything else under skills/worklog/tests/. Before this, the runner reached
+  # Everything else under packages/worklog/tests/. Before this, the runner reached
   # exactly three of ~20 fixture directories: reconcile_pr, verify_refs and
   # lint/. The other 19 ran only if someone invoked them by hand, so a
   # regression in autosave, project, frontmatter, hooks, okf,
@@ -749,7 +749,7 @@ PY
   #
   # .mjs is globbed alongside .sh: a former worklog_manager/test_units.mjs was named by
   # hand in test_worklog_skill() only, so `run.sh fixtures` never ran it.
-  for t in skills/worklog/tests/*/test_*.sh skills/worklog/tests/*/test_*.mjs; do
+  for t in packages/worklog/tests/*/test_*.sh packages/worklog/tests/*/test_*.mjs; do
     [[ -e "$t" ]] || continue
     case "$t" in
       */lint/*|*/verify_refs/*|*/reconcile_pr/*) continue ;;
@@ -769,7 +769,7 @@ PY
 
   # Lint fixtures were never reachable from this runner either, so a regression
   # in them only surfaced if someone ran them by hand.
-  for t in skills/worklog/tests/lint/*.sh; do
+  for t in packages/worklog/tests/lint/*.sh; do
     if out=$("${WL_HERMETIC[@]}" bash "$t" 2>&1); then
       ok "worklog lint: $(basename "$t" .sh)"
     else
@@ -1981,8 +1981,9 @@ PY
 test_worklog_skill() {
   echo "=== worklog skill (shellcheck + ruff + fixture-vault smoke) ==="
   local skill="$REPO_ROOT/skills/worklog"
-  local sb="$skill/bin"
-  [[ -d "$sb" ]] || { fail "skills/worklog/bin/ missing"; return; }
+  local package="$REPO_ROOT/packages/worklog"
+  local sb="$package/bin"
+  [[ -d "$sb" ]] || { fail "packages/worklog/bin/ missing"; return; }
 
   # 1. shellcheck on all .sh under skill bin/ (excluding git-hooks/ — same severity gate).
   if command -v shellcheck >/dev/null; then
@@ -2003,9 +2004,9 @@ test_worklog_skill() {
       sc_sb="$(shellcheck --severity=warning "${sb_scripts[@]}" 2>&1 | grep -E '^In ')"
       if [ -n "$sc_sb" ]; then
         echo "$sc_sb" >&2
-        fail "shellcheck skills/worklog/bin/"
+        fail "shellcheck packages/worklog/bin/"
       else
-        ok "shellcheck ${#sb_scripts[@]} script(s) under skills/worklog/bin/ (incl. git-hooks)"
+        ok "shellcheck ${#sb_scripts[@]} script(s) under packages/worklog/bin/ (incl. git-hooks)"
       fi
     fi
   else
@@ -2020,16 +2021,16 @@ test_worklog_skill() {
   pyc_sb="$(python3 -m compileall -q "$sb" 2>&1)"
   if [ -n "$pyc_sb" ]; then
     echo "$pyc_sb" | head -10 >&2
-    fail "python compile skills/worklog/bin/"
+    fail "python compile packages/worklog/bin/"
   else
-    ok "python compile skills/worklog/bin/"
+    ok "python compile packages/worklog/bin/"
   fi
   if command -v ruff >/dev/null; then
     if ruff check "$sb" >/dev/null 2>&1; then
-      ok "ruff skills/worklog/bin/"
+      ok "ruff packages/worklog/bin/"
     else
       ruff check "$sb" 2>&1 | head -10 >&2
-      fail "ruff skills/worklog/bin/"
+      fail "ruff packages/worklog/bin/"
     fi
   else
     say SKIP "ruff not installed"
@@ -2141,7 +2142,7 @@ test_worklog_skill() {
   # `run.sh worklog-skill` by existing. The directory is also covered by
   # test_fixtures(); this mode is separately invocable, so it must reach it on
   # its own.
-  for t in "$skill"/tests/context/test_*; do
+  for t in "$package"/tests/context/test_*; do
     [[ -f "$t" ]] || continue
     case "$t" in
       *.sh) runner=(bash) ;;
@@ -2385,6 +2386,23 @@ VERCHECK
     ok "worklog-memory-mcp versions agree ($vers)"
   else
     fail "worklog-memory-mcp version drift - $vers"
+  fi
+
+  if command -v go >/dev/null 2>&1; then
+    if out="$(cd packages/worklog && { go test ./... && go vet ./...; } 2>&1)"; then
+      ok "packages/worklog go test and vet"
+    else
+      fail_with_output "packages/worklog go test and vet" "$out"
+    fi
+    if out="$(bash packages/worklog/tests/cli.sh 2>&1)"; then
+      ok "packages/worklog installed CLI"
+    else
+      fail_with_output "packages/worklog installed CLI" "$out"
+    fi
+  elif [ -n "${CI:-}" ]; then
+    fail "packages/worklog (go not installed in CI)"
+  else
+    say SKIP "packages/worklog (go not installed)"
   fi
 
   # packages/fleet: Go CLI (stdlib-only). Fail closed in CI when go is absent;

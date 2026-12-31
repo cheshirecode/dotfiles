@@ -118,7 +118,7 @@ skills:
       path: skills/worklog
     install_to: ~/.claude/skills/worklog
     # The worklog SKILL ships separately from the _worklog repo. This entry
-    # installs the skill files; bin/install-worklog.sh clones the repo +
+    # installs the agent wrapper; bin/install-worklog.sh builds the CLI and clones the selected repo +
     # wires hooks.
 
   - name: loop-engineering

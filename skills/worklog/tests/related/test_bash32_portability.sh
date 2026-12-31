@@ -5,7 +5,7 @@
 # (fixed in 2bdaaac, which shipped without a test). The suite
 # runs under `env bash` — Homebrew bash 5 on the machines that develop this
 # repo — so nothing here would catch the builtin coming back. The static
-# guard (no bash-4-only construct anywhere under skills/worklog) lives in
+# guard (no bash-4-only construct anywhere under packages/worklog) lives in
 # tests/hygiene/test_bash32_portable.sh. This one is functional:
 # related-search.sh produces real output under /bin/bash (on macOS that is
 # bash 3.2, the interpreter that actually broke).

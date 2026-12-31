@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 export WORKLOG_BIN="${WORKLOG_BIN:-$SCRIPT_DIR}"
 # This suite predates the skill/data split: every step below invokes bin/*.sh
 # by RELATIVE path, asserts core.hooksPath == "bin/git-hooks", and appends to a

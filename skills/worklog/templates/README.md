@@ -29,7 +29,8 @@ Cross-machine, cross-agent work journal for a work engineering org. Git is the s
 
 ## Claude Code users
 
-One skill, twelve modes — see `~/.claude/skills/worklog/SKILL.md`. Bare `/worklog` (or `/worklog help`) prints the subcommand menu.
+Install the shell command with `bin/install-worklog.sh --cli-only` from dotfiles.
+The agent skill has twelve modes — see `~/.claude/skills/worklog/SKILL.md`. Bare `/worklog` (or `/worklog help`) prints the subcommand menu.
 
 First parse on a new machine/session:
 

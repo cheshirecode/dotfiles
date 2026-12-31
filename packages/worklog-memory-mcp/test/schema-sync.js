@@ -20,7 +20,7 @@ import path from "node:path";
 const SERVER = process.env.WMM_SERVER || path.join(import.meta.dirname, "..", "server.js");
 const pkg = path.join(import.meta.dirname, "..");
 const SCHEMA = process.env.WORKLOG_TASK_SCHEMA
-  || path.join(pkg, "..", "..", "skills", "worklog", "task-schema.json");
+  || path.join(pkg, "..", "..", "packages", "worklog", "task-schema.json");
 
 if (!fs.existsSync(SCHEMA)) {
   // Absent is not ok: with no schema this suite asserts nothing about drift.

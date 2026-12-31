@@ -8,11 +8,11 @@ Output lands at `/tmp/worklog-setup-<YYYYMMDD-HHMMSS>.txt`.
 **Does not run the preamble.** No LDAP resolution, no repo pull, no
 checkpoints. Pure export.
 
-**Env prerequisite (no-preamble mode):** `export-setup.sh` needs `WORKLOG_BIN` + a readable `WORKLOG_REPO` (or cwd clone). Prefer `direnv exec "$WORKLOG_REPO" "$WORKLOG_BIN/export-setup.sh"`.
+**Env prerequisite (no-preamble mode):** `export-setup.sh` needs a readable `WORKLOG_REPO` (or cwd clone). Prefer `direnv exec "$WORKLOG_REPO" worklog export-setup`.
 
 ## Steps
 
-1. Run `"$WORKLOG_BIN/export-setup.sh"` (no args). It collects `AGENTS.md`,
+1. Run `worklog export-setup` (no args). It collects `AGENTS.md`,
    `README.md`, `docs/*.md`, `bin/*` (scripts only), both local worklog
    skill roots plus their `modes/*.md` and `references/*.md`, and the advisory agent settings/config surfaces
    (`~/.claude/settings*.json`, `~/.codex/config.toml`). Secrets get

@@ -4,7 +4,7 @@ Produce a verifiable plan for a new task as one Markdown block for a task body o
 
 **Does not run the preamble.** Pure generator — no LDAP, no pull, no writes.
 
-**Env prerequisite (no-preamble mode):** if a pass shells out to `"$WORKLOG_BIN/search.sh"` / `related-search.sh`, set `WORKLOG_BIN` + `WORKLOG_REPO` first (prefer `direnv exec "$WORKLOG_REPO" …`). Empty env is the common cold-session miss.
+**Env prerequisite (no-preamble mode):** run `worklog search` and `worklog related-search` with the target clone’s environment (prefer `direnv exec "$WORKLOG_REPO" …`). Empty env is the common cold-session miss.
 
 ## When to use
 
@@ -17,7 +17,7 @@ Trivial / single-step work: skip. Use `/worklog sync` directly.
 ## Steps
 
 1. Parse the free-form task description from the argument verbatim.
-2. **Propose a slug** per AGENTS.md grammar: `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$`. If a Linear ID is mentioned in the task, use `eng-<N>-<desc>`; else bare `<desc>`. No `wip-` prefix. Keep it short, kebab-case, semantically distinct from existing slugs (the user can rename via `"$WORKLOG_BIN/checkpoint.sh" <new> --rename=<old>` if it collides).
+2. **Propose a slug** per AGENTS.md grammar: `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$`. If a Linear ID is mentioned in the task, use `eng-<N>-<desc>`; else bare `<desc>`. No `wip-` prefix. Keep it short, kebab-case, semantically distinct from existing slugs (the user can rename via `worklog checkpoint <new> --rename=<old>` if it collides).
 3. Build the steps below using available evidence and relevant prior lessons. Do not assume a particular host memory file exists.
 4. Emit the structured block as a fenced code block (lang: `markdown`) so the user can select cleanly. The user pastes the **inner content** into `people/$LDAP/active/<slug>.md` — not the wrapping fence. No prose outside the block.
 
@@ -26,7 +26,7 @@ Trivial / single-step work: skip. Use `/worklog sync` directly.
 - **Target codebase** → use direct reads or literal search for known locations.
   For cross-file investigation, follow relevant call sites in source and consult
   git history when the timing of a change matters.
-- **Worklog corpus** (prior related tasks, projects to reuse) → `"$WORKLOG_BIN/search.sh" <pattern> [filters]` for body grep, `"$WORKLOG_BIN/related-search.sh" <surface-keyword>...` for shared-surface prior-art. Cheap; run before choosing an approach that touch shared surfaces.
+- **Worklog corpus** (prior related tasks, projects to reuse) → `worklog search <pattern> [filters]` for body grep, `worklog related-search <surface-keyword>...` for shared-surface prior-art. Cheap; run before choosing an approach that touch shared surfaces.
 - **Recurring lessons** — reuse relevant lessons when available; do not require host-specific memory setup.
 
 Don't dump every tool into every plan — use them only when the next pass genuinely needs evidence.
@@ -69,7 +69,7 @@ steps need no separate recovery ceremony.
 ## Output template
 
 ```
-# Plan: <proposed-slug>  <!-- per AGENTS.md slug grammar; rename later via `"$WORKLOG_BIN/checkpoint.sh" <new> --rename=<old>` -->
+# Plan: <proposed-slug>  <!-- per AGENTS.md slug grammar; rename later via `worklog checkpoint <new> --rename=<old>` -->
 
 ## Goal
 <one-sentence verifiable success criterion>
@@ -91,7 +91,7 @@ steps need no separate recovery ceremony.
 - <assumption> (check by: <command/lookup>).
 ```
 
-`## Next` is named to match AGENTS.md § In-session progress visibility — the checkboxes are the durable plan and `"$WORKLOG_BIN/context.sh" <slug>` will hydrate them into `TaskCreate` / `update_plan` on resume.
+`## Next` is named to match AGENTS.md § In-session progress visibility — the checkboxes are the durable plan and `worklog context <slug>` will hydrate them into `TaskCreate` / `update_plan` on resume.
 
 ## Composing with the task body template
 

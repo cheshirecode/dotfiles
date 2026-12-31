@@ -84,7 +84,7 @@ did not assert.
 ## Use
 
 The npm package is not published yet, so point at the checkout directly.
-`WORKLOG_BIN` defaults to the sibling worklog skill, so one variable is
+`WORKLOG_BIN` defaults to the sibling worklog package, so one variable is
 enough inside a dotfiles checkout:
 
 ```json

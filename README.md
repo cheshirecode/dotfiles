@@ -39,6 +39,9 @@ default skills, hooks, OpenCode agents and diagnostics. Keep credentials
 
 Use `bin/install-skills.sh` alone for default manifest skills. Name an
 optional skill to install it, for example `bin/install-skills.sh job-search`.
+
+Build the Worklog CLI with `bin/install-worklog.sh --cli-only`. See the
+[Worklog package](packages/worklog/README.md) for setup and compatibility.
 The separate root script `./install.sh` links every local skill, including
 optional ones. It removes dangling links that point into this repo's `skills/`.
 
@@ -62,8 +65,10 @@ In this repo:
 - `packages/loop-run` — the loop-engineering FSM as a pip package. The skill
   is canonical; the package is a generated render
   (`packages/loop-run/tools/sync-from-skill.py --check` fails CI on drift).
+- `packages/worklog` — the Go CLI, vault helpers, schema, and templates.
+  See the [package README](packages/worklog/README.md).
 - `packages/worklog-memory-mcp` — MCP agent-memory server over a worklog
-  vault; wraps the sibling worklog skill's scripts (no cross-repo dependency).
+  vault; wraps the sibling Worklog package's helpers (no cross-repo dependency).
 
 Satellite repos (each exists because its channel requires a standalone repo):
 

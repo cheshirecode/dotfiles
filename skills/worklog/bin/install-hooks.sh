@@ -38,7 +38,7 @@
 #         safe when nothing outer is already relying on it.
 #
 #       - No outer hooksPath → FALLBACK. Set repo-local core.hooksPath
-#         to the skill's git-hooks dir directly (the old, simpler
+#         to the package’s git-hooks dir directly (the old, simpler
 #         behavior) since there's nothing else to preserve.
 #
 # Usage:

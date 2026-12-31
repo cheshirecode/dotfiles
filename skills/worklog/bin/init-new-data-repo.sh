@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap a fresh worklog data repo from the skill's templates/.
+# Bootstrap a fresh worklog data repo from the package's templates/.
 #
 # Usage:
 #   init-new-data-repo.sh <path> [<ldap>]
@@ -31,7 +31,7 @@ usage() {
   cat >&2 <<USAGE
 usage: init-new-data-repo.sh <path> [<ldap>]
 
-Bootstrap a fresh worklog data repo at <path> using the skill's templates.
+Bootstrap a fresh worklog data repo at <path> using the package's templates.
 
 Args:
   <path>   Target directory (created if missing).
@@ -50,8 +50,8 @@ TARGET="$1"
 ARG_LDAP="${2:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TEMPLATES="$SKILL_DIR/templates"
+PACKAGE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+TEMPLATES="$PACKAGE_DIR/templates"
 
 [[ -d "$TEMPLATES" ]] || { echo "init-new-data-repo: missing $TEMPLATES" >&2; exit 1; }
 
@@ -113,22 +113,22 @@ mkdir -p "people/$LDAP/active" "people/$LDAP/archive"
 [[ -f "people/$LDAP/archive/.gitkeep" ]] || touch "people/$LDAP/archive/.gitkeep"
 echo "  = people/$LDAP/{active,archive}/ (stubs in place)"
 
-# 4b. bin/ tombstone — protocol scripts live in the dotfiles skill, not here.
+# 4b. bin/ tombstone — protocol scripts live in the dotfiles package, not here.
 # The README is the only file ever committed under bin/; the pre-commit guard
 # in the skill's git-hooks rejects any other staged bin/* addition.
 mkdir -p bin
 if [[ ! -f bin/README.md ]]; then
   cat > bin/README.md <<TOMBSTONE
-# bin/ moved to dotfiles skill
+# Worklog helpers moved to the dotfiles package
 
 Worklog protocol scripts live in the dotfiles repo at
-\`skills/worklog/bin/\`, installed as \`~/.claude/skills/worklog/bin/\`.
-Invoke them via \`\$WORKLOG_BIN\`.
+\`packages/worklog/bin/\`. The old skill helper path is a compatibility link.
+Use the installed Worklog CLI.
 
 Set up this vault on a new machine or login:
 
-    "\$WORKLOG_BIN/bootstrap.sh" probe
-    "\$WORKLOG_BIN/bootstrap.sh" apply --repo <path> --remote <url>
+    worklog bootstrap probe
+    worklog bootstrap apply --repo <path> --remote <url>
 TOMBSTONE
   echo "  + bin/README.md (tombstone)"
 fi
@@ -147,8 +147,8 @@ if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
   git add -A
   git -c commit.gpgsign=false commit -q -m "Bootstrap worklog data repo for $LDAP
 
-Seeded from skill templates at $SKILL_DIR/templates/.
-Scripts live in $SCRIPT_DIR (the dotfiles skill bin/ — SoT).
+Seeded from package templates at $PACKAGE_DIR/templates/.
+Scripts live in $SCRIPT_DIR (the dotfiles package helpers).
 
 Next steps:
   direnv allow                                     # activate .envrc

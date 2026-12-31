@@ -81,7 +81,7 @@ except (OSError, ValueError, KeyError) as _err:
   # through the pre-commit hook.
   print(
     f"_lint.py: cannot read the task schema at {_SCHEMA_PATH}: {_err}\n"
-    "  Set WORKLOG_TASK_SCHEMA, or restore skills/worklog/task-schema.json.",
+    "  Set WORKLOG_TASK_SCHEMA, or restore packages/worklog/task-schema.json.",
     file=sys.stderr,
   )
   raise SystemExit(2)

@@ -7,7 +7,7 @@
 # Earlier: mapfile died with rc 127 in related-search.sh (2bdaaac).
 #
 # Static lint over every *.sh and every bash-shebang script under
-# skills/worklog/ (extensionless ones too). Refused, named by file:line:
+# packages/worklog/ (extensionless ones too). Refused, named by file:line:
 #   quoted replacement in a pattern substitution (bash 3.2 keeps the quotes)
 #   @ transforms, case-modification expansions, associative arrays (-A),
 #   the array-reading builtins, the pipe-stderr and append-both shorthands,
@@ -112,9 +112,9 @@ ck(f"scanned {len(files)} scripts, at least the {sh_count} *.sh files",
    len(files) >= sh_count > 0)
 ck("bin/checkpoint.sh is among them", "bin/checkpoint.sh" in rel)
 
-findings = [f"skills/worklog/{r}:{n}: {what}: {text}"
+findings = [f"packages/worklog/{r}:{n}: {what}: {text}"
             for p, r in zip(files, rel) for n, what, text in scan(p)]
-ck("no bash-3.2-incompatible construct in skills/worklog", not findings,
+ck("no bash-3.2-incompatible construct in packages/worklog", not findings,
    "\n".join(findings))
 
 print(f"bash32-portable: {passed} passed, {failed} failed")

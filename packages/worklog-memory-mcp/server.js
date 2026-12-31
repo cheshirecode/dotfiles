@@ -9,7 +9,7 @@
 //
 // Env:
 //   WORKLOG_REPO  path to the vault clone (required)
-//   WORKLOG_BIN   path to the worklog skill's bin/ (required)
+//   WORKLOG_BIN   path to the worklog package's bin/ (required)
 //   WORKLOG_LDAP  namespace under people/ (default: from vault convention)
 //
 // Concurrency: the vault's own lock (_flock.py) is a single coarse lock and
@@ -32,12 +32,12 @@ const exec = promisify(execFile);
 const RAW_REPO = process.env.WORKLOG_REPO;
 const REPO = RAW_REPO && fs.existsSync(RAW_REPO) ? fs.realpathSync(RAW_REPO) : RAW_REPO;
 // This package lives inside the dotfiles repo, next to the worklog skill:
-// default WORKLOG_BIN to the sibling skill so a dotfiles checkout is
+// default WORKLOG_BIN to the sibling package so a dotfiles checkout is
 // self-contained; the env var still overrides for installed-skill layouts.
-const DEFAULT_BIN = path.join(import.meta.dirname, "..", "..", "skills", "worklog", "bin");
+const DEFAULT_BIN = path.join(import.meta.dirname, "..", "..", "packages", "worklog", "bin");
 const BIN = process.env.WORKLOG_BIN || (fs.existsSync(DEFAULT_BIN) ? DEFAULT_BIN : "");
 if (!REPO || !BIN) {
-  console.error("worklog-memory-mcp: WORKLOG_REPO is required (WORKLOG_BIN defaults to the sibling worklog skill)");
+  console.error("worklog-memory-mcp: WORKLOG_REPO is required (WORKLOG_BIN defaults to the sibling worklog package)");
   process.exit(78);
 }
 if (!fs.existsSync(REPO)) {
@@ -51,13 +51,13 @@ if (!fs.existsSync(REPO)) {
 // in the vault could not be written through the MCP at all. Both sides now read
 // one schema.
 //
-// Resolution order: an explicit override, then the skill next to WORKLOG_BIN,
-// then the sibling skill in this checkout. The last one is what lets a test
+// Resolution order: an explicit override, then the schema next to WORKLOG_BIN,
+// then the sibling package in this checkout. The last one is what lets a test
 // point WORKLOG_BIN at a probe directory without losing the real vocabulary.
 const SCHEMA_CANDIDATES = [
   process.env.WORKLOG_TASK_SCHEMA,
   BIN && path.join(BIN, "..", "task-schema.json"),
-  path.join(import.meta.dirname, "..", "..", "skills", "worklog", "task-schema.json"),
+  path.join(import.meta.dirname, "..", "..", "packages", "worklog", "task-schema.json"),
 ].filter(Boolean);
 const SCHEMA_PATH = SCHEMA_CANDIDATES.find((p) => fs.existsSync(p));
 if (!SCHEMA_PATH) {

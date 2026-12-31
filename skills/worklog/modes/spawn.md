@@ -4,7 +4,7 @@ Emit a self-contained handoff prompt for the selected host. The receiving sessio
 
 **Does not run the preamble.** No LDAP resolution, no `_worklog` pull, no repo writes. Pure prompt generator.
 
-**Env prerequisite (no-preamble mode):** helpers still need a shell with `WORKLOG_BIN` / `WORKLOG_REPO` (and usually `WORKLOG_LDAP`) set. Prefer `direnv exec "$WORKLOG_REPO" …`. Bake the exports into the handoff prompt below so the cold session does not invent empty env.
+**Env prerequisite (no-preamble mode):** run helpers from a shell with the target clone’s environment. Prefer `direnv exec "$WORKLOG_REPO" …`. Bake the exports into the handoff prompt below so the cold session does not invent empty env.
 
 ## Steps
 
@@ -23,11 +23,10 @@ Relevant repos:
   - <$PROJECTS_DIR>/<repo-a>
   - <$PROJECTS_DIR>/<repo-b>
 
-Worklog env (required before any $WORKLOG_BIN helper):
-  export WORKLOG_BIN="<verified-skill-bin-on-receiving-host>"
+Worklog env (run with the installed worklog CLI):
   export WORKLOG_REPO="${WORKLOG_REPO:-<$PROJECTS_DIR>/_worklog}"
   export WORKLOG_LDAP=<ldap-for-this-task>   # e.g. example-user — omit --ldap on search sweeps to see all namespaces
-  # Prefer: direnv exec "$WORKLOG_REPO" env WORKLOG_LDAP=<ldap> "$WORKLOG_BIN/<helper>.sh" …
+  # Prefer: direnv exec "$WORKLOG_REPO" env WORKLOG_LDAP=<ldap> worklog <command> …
 
 Read these first (in order):
   - $WORKLOG_REPO/AGENTS.md          # worklog protocol

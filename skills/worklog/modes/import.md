@@ -8,7 +8,7 @@ bootstrap case (no prior worklog setup → every file is "new, write").
 **Does not run the preamble.** No `_worklog` pull. Operates on local
 files directly.
 
-**Env prerequisite (no-preamble mode):** know `WORKLOG_BIN` / `WORKLOG_REPO` paths before merging skill or docs files so post-import helpers resolve.
+**Env prerequisite (no-preamble mode):** verify the installed `worklog` command and `WORKLOG_REPO` path before merging skill or docs files so post-import helpers resolve.
 
 ## Input format
 
@@ -92,7 +92,7 @@ awk -v p="<target>" '
 
    Followed by flagged-file paths and advisory diffs.
 
-7. **Suggest a checkpoint:** `"$WORKLOG_BIN/checkpoint.sh" worklog-import-<date>`
+7. **Suggest a checkpoint:** `worklog checkpoint worklog-import-<date>`
    so the `_worklog` edits land in git. The worklog repo tracks
    protocol/skill changes under `people/cheshirecode/` the same way any
    other task would.

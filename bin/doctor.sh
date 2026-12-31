@@ -328,7 +328,7 @@ for vault in "${VAULTS[@]}"; do
     *)   hooks="$vault/$hooks" ;;
   esac
   if [[ ! -e "$hooks/pre-commit" ]]; then
-    fail "$short worklog hooks not installed: commits skip lint (skills/worklog/bin/install-hooks.sh --data-root=$vault --write --git-hooks-only)"
+    fail "$short worklog hooks not installed: commits skip lint (packages/worklog/bin/install-hooks.sh --data-root=$vault --write --git-hooks-only)"
     continue
   fi
   if [[ ! -e "$hooks/pre-commit-identity" ]]; then

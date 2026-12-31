@@ -118,7 +118,7 @@ else bad(`the server serves tools nothing accounts for: ${orphans.join(", ")} â€
 // A renamed flag is the drift the name checks cannot see: the tool keeps
 // building its argv right up to the moment the script rejects it, and the
 // failure surfaces as a runtime error in someone's session, not here.
-const BIN = process.env.WORKLOG_BIN || path.join(pkg, "..", "..", "skills", "worklog", "bin");
+const BIN = process.env.WORKLOG_BIN || path.join(pkg, "..", "..", "packages", "worklog", "bin");
 const contracts = Object.entries(coverage.contracts || {});
 if (contracts.length === 0) {
   bad("coverage.json declares no contracts â€” flag drift is unchecked");

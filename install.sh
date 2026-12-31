@@ -571,4 +571,10 @@ fi
 # log read "no pushidentity rules configured".
 "$REPO_DIR/bin/push-identity.sh" --install || echo "  warning: push-identity install failed (non-fatal)" >&2
 
+# Build the Worklog CLI when Go is available. Vault setup is explicit.
+if command -v go >/dev/null 2>&1 && [ -x "$REPO_DIR/bin/install-worklog.sh" ]; then
+  WORKLOG_INSTALL_BIN="$DEST/.local/bin/worklog" "$REPO_DIR/bin/install-worklog.sh" --cli-only ||
+    echo "  warning: Worklog CLI install failed (non-fatal)" >&2
+fi
+
 echo "Dotfiles installation complete."

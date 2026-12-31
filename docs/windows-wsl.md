@@ -107,7 +107,7 @@ What `bridge-up` runs, so nothing is magic:
 setsid npx -y supergateway \
   --stdio "node <dotfiles>/packages/worklog-memory-mcp/server.js" \
   --outputTransport streamableHttp --host 127.0.0.1 --port 8327
-# env: WORKLOG_REPO=<vault clone>  WORKLOG_BIN=<dotfiles>/skills/worklog/bin
+# env: WORKLOG_REPO=<vault clone>  WORKLOG_BIN=<dotfiles>/packages/worklog/bin
 ```
 
 **The bridge as started by `bridge-up` is NOT supervised and NOT

@@ -13,9 +13,10 @@ set -uo pipefail
 # measures the live vault instead of the stubs. Same hazard tests/run.sh guards.
 unset BASH_ENV
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+SKILL="$ROOT/../../skills/worklog"
 FORGE="$ROOT/bin/forge-prs.sh"
-INIT_MODE="$ROOT/modes/init.md"
+INIT_MODE="$SKILL/modes/init.md"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -26,7 +27,7 @@ check() { # check <label> <condition-result>
 
 # ---------------------------------------------------------------- doc contract
 if [[ -f "$INIT_MODE" ]]; then
-  grep -q 'forge-prs.sh' "$INIT_MODE"; check "init.md light path routes drift through forge-prs.sh" $?
+  grep -Fq 'worklog forge-prs' "$INIT_MODE"; check "init.md light path routes drift through worklog forge-prs" $?
   grep -q 'gap:' "$INIT_MODE"; check "init.md documents an explicit gap: line" $?
   if grep -q 'run `gh pr list --author @me --state open --json' "$INIT_MODE"; then
     check "init.md light path no longer hardcodes gh across all clones" 1

@@ -186,7 +186,7 @@ pattern = 'model-catalog'
 
 [[allowlist]]
 rule = "swallow"
-pattern = 'skills/worklog/bin/'
+pattern = 'packages/worklog/bin/'
 # Worklog helper scripts: per-record JSON/date/meta skips and best-effort
 # metadata reads around a JSONDecodeError/ValueError/OSError/Exception -> the
 # loop moves to the next record; each site documents its fallback inline.

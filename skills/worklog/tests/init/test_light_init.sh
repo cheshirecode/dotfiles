@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
+SKILL="$ROOT/../../skills/worklog"
 WORKLOG_BIN="$ROOT/bin"
-SKILL_ROOT="$ROOT/SKILL.md"
-INIT_MODE="$ROOT/modes/init.md"
+SKILL_ROOT="$SKILL/SKILL.md"
+INIT_MODE="$SKILL/modes/init.md"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
