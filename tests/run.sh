@@ -165,6 +165,33 @@ test_static() {
   else
     fail_with_output "no work identities in commit author or committer headers" "$out"
   fi
+  if out="$(python3 - <<'PY' 2>&1
+import pathlib, sys
+p = pathlib.Path("packages/fleet/scripts/install.sh")
+if not p.is_file():
+    sys.exit(f"missing {p}")
+lines = [
+    (i + 1, line.strip())
+    for i, line in enumerate(p.read_text(encoding="utf-8").splitlines())
+    if line.strip() and not line.strip().startswith("#")
+]
+reload_lines = [i for i, l in lines if "station reload" in l]
+if reload_lines:
+    sys.exit(f"{p} calls 'station reload' on line(s) {reload_lines}; must use 'station restart'")
+mv_lines = [i for i, l in lines if "mv -f" in l]
+restart_lines = [i for i, l in lines if "station restart" in l]
+if not mv_lines:
+    sys.exit(f"{p} missing 'mv -f' install step")
+if not restart_lines:
+    sys.exit(f"{p} missing 'station restart' after binary install")
+if restart_lines[0] <= mv_lines[0]:
+    sys.exit(f"{p} calls 'station restart' (line {restart_lines[0]}) before 'mv -f' (line {mv_lines[0]})")
+PY
+)"; then
+    ok "fleet install.sh calls station restart (not reload) after mv -f"
+  else
+    fail_with_output "fleet install.sh calls station restart (not reload) after mv -f" "$out"
+  fi
 }
 
 test_fixtures() {
