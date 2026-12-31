@@ -4590,24 +4590,24 @@ func resolveStationExecutable(deps Deps) (string, error) {
 	return exe, nil
 }
 
-func stationStopDaemon(ctx context.Context, sub, sockPath, pidPath string, deps Deps) bool {
+func stationStopDaemon(ctx context.Context, sub, sockPath, pidPath string, deps Deps) (bool, error) {
 	_, pidStatErr := os.Stat(pidPath)
 	_, sockStatErr := os.Stat(sockPath)
 	if errors.Is(pidStatErr, os.ErrNotExist) && errors.Is(sockStatErr, os.ErrNotExist) {
-		return true
+		return true, nil
 	}
 	data, err := os.ReadFile(pidPath)
 	if err == nil {
 		if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && pid > 0 {
 			if isStationPID(ctx, sockPath, pid) {
 				if proc, findErr := os.FindProcess(pid); findErr == nil {
-					_ = proc.Signal(syscall.SIGTERM)
-					deadline := time.Now().Add(2 * time.Second)
-					for time.Now().Before(deadline) {
-						if sigErr := proc.Signal(syscall.Signal(0)); sigErr != nil {
-							break
-						}
-						deps.Sleep(50 * time.Millisecond)
+					if err := proc.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+						return false, err
+					}
+					waitCtx, cancel := context.WithTimeout(ctx, station.ShutdownTimeout+time.Second)
+					defer cancel()
+					if err := station.WaitForShutdown(waitCtx, sockPath); err != nil {
+						return false, fmt.Errorf("wait for station pid %d: %w", pid, err)
 					}
 				}
 			} else if pidAlive(pid) {
@@ -4617,7 +4617,7 @@ func stationStopDaemon(ctx context.Context, sub, sockPath, pidPath string, deps 
 	}
 	_ = os.Remove(sockPath)
 	_ = os.Remove(pidPath)
-	return false
+	return false, nil
 }
 
 func stationStartDaemon(ctx context.Context, sub, exe, sockPath, pidPath string, deps Deps) (station.HealthResponse, int, error) {
@@ -4763,7 +4763,11 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		return 0
 
 	case "stop":
-		alreadyStopped := stationStopDaemon(ctx, "stop", sockPath, pidPath, deps)
+		alreadyStopped, err := stationStopDaemon(ctx, "stop", sockPath, pidPath, deps)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station stop: %v\n", err)
+			return 1
+		}
 		if alreadyStopped {
 			if jsonOut {
 				_ = json.NewEncoder(deps.Stdout).Encode(map[string]any{
@@ -4795,7 +4799,10 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 			return 1
 		}
 		rc, err := withStationReloadLock(pidPath, func() int {
-			_ = stationStopDaemon(ctx, "reload", sockPath, pidPath, deps)
+			if _, err := stationStopDaemon(ctx, "reload", sockPath, pidPath, deps); err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+				return 1
+			}
 			h, _, err := stationStartDaemon(ctx, "reload", exe, sockPath, pidPath, deps)
 			if err != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
