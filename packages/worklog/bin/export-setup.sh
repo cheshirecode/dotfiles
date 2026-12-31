@@ -148,14 +148,13 @@ Procedure:
   1. Confirm placeholders with the user.
   2. Create an empty GitHub repo `<your-org>/_worklog`.
   3. Choose a local path for the vault and clone it there.
-  4. Land every file in the "FILE:" sections below at the indicated
-     path, substituting placeholders.
-  5. Install the skill files at `~/.claude/skills/worklog/SKILL.md`
-     and `~/.agents/skills/worklog/SKILL.md` when those agents are in use.
-  6. Apply the Claude Code settings deltas (merge keys; do not clobber
-     existing settings.json unless the user confirms).
-  7. Review the Codex config advisory section and merge only the stable
-     pieces that make sense on the destination machine.
+  4. Apply only vault and skill file blocks that pass the destination
+     checks under "On import". Substitute placeholders before writing.
+     Settings, configuration, and memory blocks are advisory.
+  5. Install the complete skill bundle under `~/.claude/skills/worklog/`
+     and `~/.agents/skills/worklog/` when those agents are in use.
+  6. Review the advisory Claude Code settings with the user for a manual merge.
+  7. Review the advisory Codex configuration with the user for a manual merge.
   8. Review the memory-template section and offer to seed
      `~/.claude/projects/<project-dir>/memory/MEMORY.md` from it.
   9. Run `bin/install-hooks.sh --write` from the worklog repo to wire
