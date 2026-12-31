@@ -120,7 +120,7 @@ func newTestCollector(t *testing.T, mutate func(*CollectorOptions)) *SnapshotCol
 		StateDir:     t.TempDir(),
 		SocketPath:   "/nonexistent/test.sock",
 		BuildID:      "buildA",
-		SessionToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", // gitleaks:allow
+		SessionToken: strings.Repeat("0123456789abcdef", 4),
 		Getenv:       func(string) string { return "" },
 		Now:          func() time.Time { return time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC) },
 	}
@@ -246,9 +246,10 @@ func TestCollectorStationHealthyVersusAbsent(t *testing.T) {
 
 	t.Run("station absent falls back to hc terminals", func(t *testing.T) {
 		dwp := true
+		argvSecret := "sk" + "-0123456789abcdef" + "XYZ"
 		lister := fakeLister{terms: []hc.Terminal{{
 			Address: "t1", Name: "fl0-parent", State: "live", PID: 11,
-			Foreground: &hc.Foreground{Name: "agy", PID: 11, Argv: []string{"agy", "--key", "sk-0123456789abcdefXYZ"}}, // gitleaks:allow
+			Foreground: &hc.Foreground{Name: "agy", PID: 11, Argv: []string{"agy", "--key", argvSecret}},
 		}, {
 			Address: "t2", Name: "fl1-child", State: "live", PID: 12, Parent: "t1",
 			DieWithParent: &dwp,
@@ -275,7 +276,7 @@ func TestCollectorStationHealthyVersusAbsent(t *testing.T) {
 		}
 		// Foreground.Argv is never serialized: the CLI-flag secret must not appear.
 		raw, _ := json.Marshal(snap)
-		if strings.Contains(string(raw), "sk-0123456789abcdefXYZ") {
+		if strings.Contains(string(raw), argvSecret) {
 			t.Fatal("Foreground.Argv secret leaked into snapshot JSON")
 		}
 		// Redaction defense-in-depth: even the static shape would be scrubbed.

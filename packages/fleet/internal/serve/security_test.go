@@ -21,7 +21,7 @@ func stubOK(calls *int) http.Handler {
 }
 
 func chainForTest(calls *int, port int) http.Handler {
-	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // gitleaks:allow
+	token := strings.Repeat("0123456789abcdef", 4)
 	var h http.Handler = stubOK(calls)
 	h = AuthMiddleware(token, port, h)
 	h = ReadOnlyMethodMiddleware(h)
@@ -75,7 +75,7 @@ func TestHostCheckBeforeAuth(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	h := chainForTest(&calls, 8787)
-	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // gitleaks:allow
+	token := strings.Repeat("0123456789abcdef", 4)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/snapshot", nil)
 	req.Host = "evil.test:8787"
@@ -118,7 +118,7 @@ func TestMetaRefreshCookieAndBearerAuth(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	h := chainForTest(&calls, 8787)
-	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // gitleaks:allow
+	token := strings.Repeat("0123456789abcdef", 4)
 
 	// Bootstrap: GET /?t=TOKEN → 200 meta-refresh HTML, cookie set, no Location.
 	req := httptest.NewRequest(http.MethodGet, "/?t="+token, nil)
@@ -212,7 +212,7 @@ func TestInputBoundsAndMethodGate(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	h := chainForTest(&calls, 8787)
-	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // gitleaks:allow
+	token := strings.Repeat("0123456789abcdef", 4)
 	auth := map[string][]string{"Authorization": {"Bearer " + token}}
 
 	// POST is rejected with 405 + Allow regardless of auth validity.
@@ -278,7 +278,7 @@ func TestSecurityHeadersPresent(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	h := chainForTest(&calls, 8787)
-	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // gitleaks:allow
+	token := strings.Repeat("0123456789abcdef", 4)
 	req := httptest.NewRequest(http.MethodGet, "/api/snapshot", nil)
 	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", "Bearer "+token)

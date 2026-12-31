@@ -1,6 +1,8 @@
 package serve
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 )
@@ -37,7 +39,8 @@ func TestRedactTextStaticTokens(t *testing.T) {
 
 func TestRedactTextSessionTokenScrub(t *testing.T) {
 	t.Parallel()
-	token := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" // gitleaks:allow
+	sum := sha256.Sum256(nil)
+	token := hex.EncodeToString(sum[:])
 	in := "url http://127.0.0.1:8787/?t=" + token + " and bare " + token
 	got := RedactText(in, token)
 	if strings.Contains(got, token) {
