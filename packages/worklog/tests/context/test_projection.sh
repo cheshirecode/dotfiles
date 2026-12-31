@@ -84,6 +84,38 @@ class ContextProjection(unittest.TestCase):
             self.assertIn('body',data)
             self.assertIn('work_items',data)
 
+    def test_pr_trailer_authority_and_offline_output(self):
+        self.write(pr=[22], repos=['org/one'])
+
+        def commit(subject, message):
+            subprocess.run(['git', '-c', 'user.name=Tester', '-c', 'user.email=tester@example.invalid',
+                            'commit', '-q', '--allow-empty', '-m', subject, '-m', message],
+                           cwd=self.repo, check=True)
+
+        commit('task-extra: another task', 'Worklog-Slug: task-extra\nWorklog-PR: 33')
+        commit('task: quoted metadata', 'Worklog-Slug: task\nWorklog-PR: 44\n\nQuoted notes.')
+        fallback = json.loads(self.call('--format=json').stdout)
+        self.assertEqual(fallback['pr_linkage'], 'frontmatter-cache')
+        self.assertEqual(fallback['pr_diagnostics'][0]['number'], 22)
+        self.calls.unlink()
+
+        commit('task: attach PR', 'Worklog-Slug: task\nWorklog-PR: 7')
+        self.call('--for=compact', '--format=json')
+        self.assertFalse(self.calls.exists())
+        resume = json.loads(self.call('--format=json').stdout)
+        self.assertEqual(resume['pr_linkage'], 'git-trailer')
+        self.assertEqual([pr['number'] for pr in resume['prs']], [7])
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith('pr view 7 -R org/one '))
+
+        (self.bin/'gh').write_text('#!/bin/sh\nexit 1\n')
+        review = json.loads(self.call('--for=review', '--format=json').stdout)
+        self.assertEqual(review['pr_linkage'], 'git-trailer')
+        self.assertEqual(review['prs'], [])
+        self.assertEqual([d['number'] for d in review['pr_diagnostics']], [7])
+        self.assertIn('Check "item 0"', review['body'])
+
     def test_cache_and_context_share_kernel_parsing(self):
         long_command = 'command-'+'x'*250
         self.file.write_text("---\nslug: 'task'\nstatus: in-progress\nnext_action: >\n  Verify quoted\n  command\n---\n## Next\n- [ ] First line\n  "+long_command+"\n### Detail\n- [ ] Nested current item\n## Old notes\n## Next\n- [ ] Historical item\n")

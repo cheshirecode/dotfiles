@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 
+from _reconcile_pr import authoritative_prs
 from _task_context import make_kernel, kernel_markdown, parse_task_file, parse_work_items
 
 # Repos to enrich PR data against. Format: "owner/repo" full strings.
@@ -66,7 +67,6 @@ def pr_candidates(number, fm, body):
 
 
 def fetch_prs(pr_field, fm, body):
-  # Frontmatter is a cached task association, not authoritative PR linkage.
   values = pr_field if isinstance(pr_field, list) else [pr_field]
   numbers = list(dict.fromkeys(int(v) for v in values if not isinstance(v, bool) and str(v).isdigit()))
   prs, diagnostics = [], []
@@ -127,7 +127,7 @@ def bounded_body(body: str, task_path) -> tuple:
 
 
 def render_markdown(slug: str, for_mode: str, fm: dict, body: str,
-                    commits: list, prs: list, work_items: list, tracker="none", diagnostics=(),
+                    commits: list, prs: list, work_items: list, pr_linkage: str, tracker="none", diagnostics=(),
                     task_path="") -> None:
   print(f"# {slug} — context ({for_mode})")
   print()
@@ -138,7 +138,7 @@ def render_markdown(slug: str, for_mode: str, fm: dict, body: str,
   print()
 
   if prs:
-    print("## PRs (cached task links; live state)")
+    print(f"## PRs ({pr_linkage}; live state)")
     for pr in prs:
       badges = [pr.get("state", "?")]
       if pr.get("isDraft"):
@@ -150,7 +150,7 @@ def render_markdown(slug: str, for_mode: str, fm: dict, body: str,
     print()
 
   if diagnostics:
-    print("## PR enrichment")
+    print(f"## PR enrichment ({pr_linkage})")
     for item in diagnostics:
       print(f"- #{item['number']}: {item['status']} — {item['reason']}")
     print()
@@ -214,17 +214,19 @@ def main() -> None:
     kernel = make_kernel(slug, fm, body, text, file_path, last.get("sha", ""), last.get("subject", ""))
     print(json.dumps(kernel, ensure_ascii=False) if fmt == "json" else kernel_markdown(kernel))
     return
-  prs, diagnostics = fetch_prs(fm.get("pr"), fm, body)
+  numbers = authoritative_prs(pathlib.Path.cwd(), slug)
+  linkage = "git-trailer" if numbers else "frontmatter-cache"
+  prs, diagnostics = fetch_prs(numbers or fm.get("pr"), fm, body)
 
   if fmt == "json":
     print(json.dumps({
       "slug": slug, "mode": for_mode, "frontmatter": fm,
       "commits": commits, "prs": prs, "work_items": work_items,
-      "body": body, "pr_diagnostics": diagnostics, "pr_linkage": "frontmatter-cache",
+      "body": body, "pr_diagnostics": diagnostics, "pr_linkage": linkage,
     }, indent=2, default=str))
     return
 
-  render_markdown(slug, for_mode, fm, body, commits, prs, work_items, tracker, diagnostics,
+  render_markdown(slug, for_mode, fm, body, commits, prs, work_items, linkage, tracker, diagnostics,
                   task_path=pathlib.Path(file_path).resolve())
 
 

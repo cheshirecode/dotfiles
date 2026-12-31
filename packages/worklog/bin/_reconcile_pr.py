@@ -67,7 +67,7 @@ def expected_github_states(status: str, archive_reason: str | None) -> list[str]
 def authoritative_prs(repo: pathlib.Path, slug: str) -> list[int]:
   result = subprocess.run(
     [
-      "git", "log", "--all",
+      "git", "log", "--all", "--fixed-strings", f"--grep={slug}",
       "--format=%x1e%(trailers:key=Worklog-Slug,valueonly=true,separator=%x09)%x1f%(trailers:key=Worklog-PR,valueonly=true,separator=%x09)",
     ],
     cwd=repo,
