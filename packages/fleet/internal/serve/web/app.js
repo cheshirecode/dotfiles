@@ -222,6 +222,27 @@
     });
   }
 
+  function renderPending(pending) {
+    var host = byId("pending-summary");
+    if (!host) return;
+    host.textContent = "";
+    var p = pending || {};
+    var row = el("div", "pending-row");
+    var badge = el("span", "state-badge " + (p.state || "unknown"), p.state || "unknown");
+    row.appendChild(badge);
+    row.appendChild(el("span", "badge", "total " + (p.total || 0)));
+    row.appendChild(el("span", "badge", "board " + (p.board_ready || 0)));
+    row.appendChild(el("span", "badge", "starts " + (p.queued_starts || 0)));
+    row.appendChild(el("span", "badge", "merges " + (p.queued_merges || 0)));
+    if (p.reason) row.appendChild(el("span", "value", p.reason));
+    host.appendChild(row);
+    if (Array.isArray(p.errors) && p.errors.length) {
+      p.errors.forEach(function (errText) {
+        host.appendChild(el("div", "empty", String(errText)));
+      });
+    }
+  }
+
   function renderHealth(snap) {
     byId("build-id").textContent = snap.build_id || "dev";
     var station = snap.station || {};
@@ -231,6 +252,18 @@
     if (typeof station.peers === "number") stationDetail.push(station.peers + " peers");
     if (station.build_mismatch) stationDetail.push("build skew");
     byId("station-detail").textContent = stationDetail.join(" · ");
+    var hb = snap.station_heartbeat || {};
+    var hbState = byId("heartbeat-state");
+    if (hbState) setBadge(hbState, hb.state || "unknown");
+    var hbDetailEl = byId("heartbeat-detail");
+    if (hbDetailEl) {
+      var hbDetail = [];
+      if (typeof hb.age_ms === "number" && (hb.state === "ok" || hb.state === "stale")) {
+        hbDetail.push(Math.max(0, Math.round(hb.age_ms / 1000)) + "s ago");
+      }
+      if (hb.detail) hbDetail.push(hb.detail);
+      hbDetailEl.textContent = hbDetail.join(" · ");
+    }
     var events = snap.event_source || {};
     setBadge(byId("event-state"), events.state || "unknown");
     var quota = snap.quota || {};
@@ -248,6 +281,7 @@
     if (!snap || typeof snap !== "object") return;
     state.snapshot = snap;
     renderHealth(snap);
+    renderPending(snap.pending);
     renderSessions(snap.sessions);
     renderBoard(snap);
     var meta = byId("snapshot-meta");

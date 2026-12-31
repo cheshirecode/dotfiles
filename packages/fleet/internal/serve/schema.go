@@ -19,6 +19,7 @@ const SchemaVersion = 1
 // Four-state status constants aligned with repo diagnostic discipline.
 const (
 	StateOK       = "ok"
+	StateStale    = "stale"
 	StateAbsent   = "absent"
 	StateBroken   = "broken"
 	StateUnknown  = "unknown"
@@ -28,17 +29,40 @@ const (
 // DashboardSnapshot is the full read-only state emitted on GET /api/snapshot
 // and SSE `event: snapshot` frames.
 type DashboardSnapshot struct {
-	SchemaVersion int               `json:"schema_version"`
-	Seq           uint64            `json:"seq"`
-	Hash          string            `json:"hash"`
-	GeneratedAt   time.Time         `json:"generated_at"`
-	BuildID       string            `json:"build_id"`
-	EventSource   EventSourceView   `json:"event_source"`
-	Station       StationView       `json:"station"`
-	Quota         QuotaView         `json:"quota"`
-	Sessions      []SessionView     `json:"sessions"`
-	KeeperSummary KeeperSummaryView `json:"keeper_summary"`
-	Board         BoardView         `json:"board"`
+	SchemaVersion    int                  `json:"schema_version"`
+	Seq              uint64               `json:"seq"`
+	Hash             string               `json:"hash"`
+	GeneratedAt      time.Time            `json:"generated_at"`
+	BuildID          string               `json:"build_id"`
+	EventSource      EventSourceView      `json:"event_source"`
+	Station          StationView          `json:"station"`
+	StationHeartbeat ServiceHeartbeatView `json:"station_heartbeat"`
+	Pending          PendingView          `json:"pending"`
+	Quota            QuotaView            `json:"quota"`
+	Sessions         []SessionView        `json:"sessions"`
+	KeeperSummary    KeeperSummaryView    `json:"keeper_summary"`
+	Board            BoardView            `json:"board"`
+}
+
+// ServiceHeartbeatView exposes read-only servicehb.CheckHeartbeat status.
+type ServiceHeartbeatView struct {
+	Service   string     `json:"service"`
+	State     string     `json:"state"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	AgeMs     int64      `json:"age_ms,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
+}
+
+// PendingView exposes the read-only internal/pending.Scan summary across
+// board, start queue, and merge queue stores.
+type PendingView struct {
+	State        string   `json:"state"`
+	BoardReady   int      `json:"board_ready"`
+	QueuedStarts int      `json:"queued_starts"`
+	QueuedMerges int      `json:"queued_merges"`
+	Total        int      `json:"total"`
+	Reason       string   `json:"reason"`
+	Errors       []string `json:"errors,omitempty"`
 }
 
 // EventSourceView reports the status of the live event stream driving updates.
@@ -178,6 +202,7 @@ func (s DashboardSnapshot) CanonicalHash() (string, error) {
 	clone.Seq = 0
 	clone.Hash = ""
 	clone.GeneratedAt = time.Time{}
+	clone.StationHeartbeat.AgeMs = 0
 	data, err := json.Marshal(clone)
 	if err != nil {
 		return "", err

@@ -56,6 +56,11 @@ func RedactSnapshot(snap *DashboardSnapshot, sessionToken string) {
 	snap.Station.Socket = r(snap.Station.Socket)
 	snap.Station.BuildID = r(snap.Station.BuildID)
 	snap.Station.Detail = r(snap.Station.Detail)
+	snap.StationHeartbeat.Detail = r(snap.StationHeartbeat.Detail)
+	snap.Pending.Reason = r(snap.Pending.Reason)
+	for i := range snap.Pending.Errors {
+		snap.Pending.Errors[i] = r(snap.Pending.Errors[i])
+	}
 	snap.Quota.Source = r(snap.Quota.Source)
 	snap.Quota.Detail = r(snap.Quota.Detail)
 	for i := range snap.Quota.Buckets {

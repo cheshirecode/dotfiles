@@ -13,6 +13,7 @@
   <div class="health-items">
     <span class="health-item"><span class="label">build</span><span id="build-id" class="value">—</span></span>
     <span class="health-item"><span class="label">station</span><span id="station-state" class="state-badge">unknown</span><span id="station-detail" class="value"></span></span>
+    <span class="health-item"><span class="label">heartbeat</span><span id="heartbeat-state" class="state-badge">unknown</span><span id="heartbeat-detail" class="value"></span></span>
     <span class="health-item"><span class="label">events</span><span id="event-state" class="state-badge">unknown</span></span>
     <span class="health-item"><span class="label">quota</span><span id="quota-state" class="state-badge">unknown</span><span id="quota-detail" class="value"></span></span>
   </div>
@@ -20,6 +21,10 @@
 </header>
 <div id="conn-banner" class="conn-banner hidden">connection lost — reconnecting…</div>
 <main>
+  <section id="pending-section" aria-labelledby="pending-heading">
+    <h2 id="pending-heading">Pending</h2>
+    <div id="pending-summary" class="pending-summary"></div>
+  </section>
   <section id="sessions-section" aria-labelledby="sessions-heading">
     <h2 id="sessions-heading">Sessions</h2>
     <div id="session-tree" class="session-tree"></div>

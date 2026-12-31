@@ -23,7 +23,10 @@ import (
 	"github.com/cheshirecode/fleet/internal/hc"
 	"github.com/cheshirecode/fleet/internal/lineage"
 	"github.com/cheshirecode/fleet/internal/mail"
+	"github.com/cheshirecode/fleet/internal/pending"
 	"github.com/cheshirecode/fleet/internal/quota"
+	"github.com/cheshirecode/fleet/internal/servicehb"
+	"github.com/cheshirecode/fleet/internal/startqueue"
 	"github.com/cheshirecode/fleet/internal/station"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 )
@@ -443,8 +446,10 @@ func (c *SnapshotCollector) Collect(ctx context.Context) (*DashboardSnapshot, er
 
 	snap.Sessions = orderSessionsTree(sessions)
 
-	// 3. Read zero-mutation kanban board snapshot.
+	// 3. Read zero-mutation kanban board, pending summary, and station heartbeat.
 	snap.Board = readBoardReadOnly(c.stateDir)
+	snap.Pending = readPendingReadOnly(c.stateDir)
+	snap.StationHeartbeat = readStationHeartbeatReadOnly(c.stateDir, now)
 
 	// 4. Scrub secrets before hashing/emitting.
 	RedactSnapshot(snap, c.sessionToken)
@@ -879,6 +884,67 @@ func sortBoardCards(cards []board.Card) {
 		}
 		return cards[i].ID < cards[j].ID
 	})
+}
+
+const stationHeartbeatMaxAge = 2 * time.Minute
+
+func readStationHeartbeatReadOnly(stateDir string, now time.Time) ServiceHeartbeatView {
+	st := servicehb.CheckHeartbeat(stateDir, "station", stationHeartbeatMaxAge, now)
+	view := ServiceHeartbeatView{
+		Service: st.Service,
+		State:   defaultState(string(st.State)),
+	}
+	if !st.UpdatedAt.IsZero() {
+		t := st.UpdatedAt.UTC()
+		view.UpdatedAt = &t
+	}
+	if st.State == servicehb.StateOK || st.State == servicehb.StateStale {
+		view.AgeMs = st.Age.Milliseconds()
+	}
+	if st.Err != nil {
+		view.Detail = st.Err.Error()
+	}
+	return view
+}
+
+func readPendingReadOnly(stateDir string) PendingView {
+	if strings.TrimSpace(stateDir) == "" {
+		s := pending.Scan(stateDir)
+		return PendingView{
+			State:  StateUnknown,
+			Errors: s.Errors,
+		}
+	}
+	s := pending.Scan(stateDir)
+	state := StateOK
+	if len(s.Errors) > 0 {
+		state = StateUnknown
+	} else if !hasAnyPendingStore(stateDir) {
+		state = StateAbsent
+	}
+	return PendingView{
+		State:        state,
+		BoardReady:   s.BoardReady,
+		QueuedStarts: s.QueuedStarts,
+		QueuedMerges: s.QueuedMerges,
+		Total:        s.Total,
+		Reason:       s.Reason,
+		Errors:       s.Errors,
+	}
+}
+
+func hasAnyPendingStore(stateDir string) bool {
+	paths := []string{
+		filepath.Join(stateDir, board.SnapshotFilename),
+		startqueue.Dir(stateDir),
+		filepath.Join(stateDir, "merge-queue"),
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultState(s string) string {
