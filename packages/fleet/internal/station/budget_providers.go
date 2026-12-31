@@ -22,7 +22,9 @@ const (
 // as quota.StateAbsent without issuing any HTTP request. The API key is never
 // printed or logged.
 func (s *Server) defaultBudgetSnapshots(ctx context.Context, geminiSnap *quota.QuotaSnapshot, now time.Time) map[string]quota.ProviderBudgetSnapshot {
-	return collectDefaultBudgetSnapshots(ctx, geminiSnap, now, s.getenv)
+	snaps := collectDefaultBudgetSnapshots(ctx, geminiSnap, now, s.getenv)
+	s.cacheBudgetSnapshots(snaps)
+	return snaps
 }
 
 func collectDefaultBudgetSnapshots(ctx context.Context, geminiSnap *quota.QuotaSnapshot, now time.Time, getenv func(string) string) map[string]quota.ProviderBudgetSnapshot {

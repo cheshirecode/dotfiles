@@ -311,10 +311,11 @@ type BudgetsResponse struct {
 // `unknown`. station.BudgetSnapshot / GET /budgets remain the per-terminal
 // context-budget telemetry; this endpoint is the provider account-quota view.
 type QuotaResponse struct {
-	SchemaVersion int                  `json:"schema_version"`
-	Gemini        *quota.QuotaSnapshot `json:"gemini"`
-	FailedOver    bool                 `json:"failed_over,omitempty"`
-	BudgetMode    quota.BudgetMode     `json:"budget_mode,omitempty"`
+	SchemaVersion           int                                     `json:"schema_version"`
+	Gemini                  *quota.QuotaSnapshot                    `json:"gemini"`
+	FailedOver              bool                                    `json:"failed_over,omitempty"`
+	BudgetMode              quota.BudgetMode                        `json:"budget_mode,omitempty"`
+	ProviderBudgetSnapshots map[string]quota.ProviderBudgetSnapshot `json:"provider_budget_snapshots,omitempty"`
 }
 
 // BudgetSnapshot holds one live fleet peer's context-budget telemetry snapshot.
@@ -936,6 +937,9 @@ type Server struct {
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
+	// quotaBudgetSnapshots caches the latest generic multi-provider budget
+	// snapshots (including OpenRouter when present) for GET /quota.
+	quotaBudgetSnapshots map[string]quota.ProviderBudgetSnapshot
 	// quotaShadowDecision records the latest advisory decision emitted when
 	// BUDGET_AWARE_HEURISTIC=shadow (never mutates harness or latches).
 	quotaShadowDecision *quota.BudgetDecision
@@ -3922,6 +3926,7 @@ func (s *Server) providerBudgetHold(ctx context.Context, addr string, now time.T
 	var snaps map[string]quota.ProviderBudgetSnapshot
 	if s.budgetSnapsFunc != nil {
 		snaps = s.budgetSnapsFunc(ctx)
+		s.cacheBudgetSnapshots(snaps)
 	} else {
 		s.quotaMu.Lock()
 		cached := s.quotaSnapshot
@@ -3955,9 +3960,29 @@ func (s *Server) providerBudgetHold(ctx context.Context, addr string, now time.T
 
 func (s *Server) budgetSnapshots(ctx context.Context, snap quota.QuotaSnapshot) map[string]quota.ProviderBudgetSnapshot {
 	if s.budgetSnapsFunc != nil {
-		return s.budgetSnapsFunc(ctx)
+		snaps := s.budgetSnapsFunc(ctx)
+		s.cacheBudgetSnapshots(snaps)
+		return snaps
 	}
 	return s.defaultBudgetSnapshots(ctx, &snap, s.nowFunc().UTC())
+}
+
+func (s *Server) cacheBudgetSnapshots(snaps map[string]quota.ProviderBudgetSnapshot) {
+	cloned := cloneBudgetSnapshots(snaps)
+	s.quotaMu.Lock()
+	s.quotaBudgetSnapshots = cloned
+	s.quotaMu.Unlock()
+}
+
+func cloneBudgetSnapshots(snaps map[string]quota.ProviderBudgetSnapshot) map[string]quota.ProviderBudgetSnapshot {
+	if len(snaps) == 0 {
+		return nil
+	}
+	out := make(map[string]quota.ProviderBudgetSnapshot, len(snaps))
+	for k, v := range snaps {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Server) quotaResponse() QuotaResponse {
@@ -3965,10 +3990,11 @@ func (s *Server) quotaResponse() QuotaResponse {
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
 	resp := QuotaResponse{
-		SchemaVersion: SchemaVersion,
-		Gemini:        s.quotaSnapshot,
-		FailedOver:    s.quotaFailedOver,
-		BudgetMode:    mode,
+		SchemaVersion:           SchemaVersion,
+		Gemini:                  s.quotaSnapshot,
+		FailedOver:              s.quotaFailedOver,
+		BudgetMode:              mode,
+		ProviderBudgetSnapshots: cloneBudgetSnapshots(s.quotaBudgetSnapshots),
 	}
 	if resp.Gemini == nil {
 		state := quota.StateUnknown
