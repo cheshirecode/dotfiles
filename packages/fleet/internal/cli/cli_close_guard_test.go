@@ -114,4 +114,27 @@ func TestClose_NonFleetOwnershipGuard(t *testing.T) {
 			t.Fatalf("expected kill and rm calls for fleet=1 close, calls=%v", mock.calls)
 		}
 	})
+
+	t.Run("fleet.kind=cmd tab closes without force", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockHC()
+		mock.getByID["t19d"] = `{
+			"address":"t19d",
+			"name":"go-test-cmd",
+			"state":"live",
+			"labels":{"fleet.kind":"cmd","fleet.parent_lineage":"lin-orch"}
+		}`
+		mock.lsJSON = `{"terminals":[{"address":"t19d","name":"go-test-cmd","state":"live"}]}`
+		deps, _, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME": t.TempDir(),
+		}, map[string]bool{"hc": true})
+
+		rc := Run(context.Background(), []string{"close", "t19d"}, deps)
+		if rc != 0 {
+			t.Fatalf("close fleet.kind=cmd rc=%d, want 0 (stderr=%q)", rc, stderr.String())
+		}
+		if mock.countCmd("kill") != 1 || mock.countCmd("rm") != 1 {
+			t.Fatalf("expected kill and rm calls for fleet.kind=cmd close, calls=%v", mock.calls)
+		}
+	})
 }

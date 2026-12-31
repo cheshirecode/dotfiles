@@ -4121,10 +4121,11 @@ func cmdClose(ctx context.Context, args []string, deps Deps) int {
 			targetLineage = detail.Name
 		}
 		// ADR-0015 §4: refuse closing non-fleet terminals unless --force is passed.
-		if !force && detail.Labels["fleet"] != "1" {
+		// Non-LLM command tabs spawned by `fleet run` carry fleet.kind=cmd instead of fleet=1.
+		if !force && detail.Labels["fleet"] != "1" && detail.Labels["fleet.kind"] != "cmd" {
 			_, _ = fmt.Fprintf(
 				deps.Stderr,
-				"close: refused: %s is not fleet-owned (missing fleet=1 label); running: %s (pass --force to close it)\n",
+				"close: refused: %s is not fleet-owned (missing fleet=1 or fleet.kind=cmd label); running: %s (pass --force to close it)\n",
 				targetAddr,
 				describeTerminalCommand(detail),
 			)
