@@ -11,6 +11,9 @@
 #   (g) leak-guard fails -> reports failed (git push never invoked)
 #   (h) fleet report exits non-zero -> explicit non-silent diagnostic to stderr & log
 #   (i) gh run watch succeeds -> reports done with run_id and exit=0
+#   (j) direnv stderr noise does not break gh run list JSON parsing
+#   (k) gh run list fails -> stderr error message is still reported
+#   (l) >250KB gh run watch output -> no ARG_MAX error; clean <=300-rune report preserving run_id and exit code
 
 set -uo pipefail
 
@@ -120,7 +123,9 @@ if [ "${1:-}" = "run" ] && [ "${2:-}" = "list" ]; then
   exit 0
 fi
 if [ "${1:-}" = "run" ] && [ "${2:-}" = "watch" ]; then
-  if [ -n "${STUB_GH_WATCH_OUT:-}" ]; then
+  if [ -n "${STUB_GH_WATCH_OUT_FILE:-}" ] && [ -f "$STUB_GH_WATCH_OUT_FILE" ]; then
+    cat "$STUB_GH_WATCH_OUT_FILE" >&2
+  elif [ -n "${STUB_GH_WATCH_OUT:-}" ]; then
     printf '%s\n' "$STUB_GH_WATCH_OUT" >&2
   fi
   exit "${STUB_GH_WATCH_RC:-0}"
@@ -363,6 +368,41 @@ if [ "$rc" -eq 1 ] \
   pass "(k) gh run list failure preserves stderr error message"
 else
   fail "(k) gh run list failure preserves stderr" "rc=$rc reports=$reports out=$out"
+fi
+
+# (l) >250KB gh run watch output -> must not hit ARG_MAX ("Argument list too long")
+d="$(make_case huge_watch_output)"
+big_out="$d/watch_260kb.log"
+python3 - "$big_out" <<'PY'
+import sys
+line = "job static: step failed " + ("x" * 75) + "\n"
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    # ~260 KB (> 250 KB, well above Linux 128 KiB MAX_ARG_STRLEN)
+    for _ in range(2660):
+        fh.write(line)
+PY
+out="$(run_case "$d" HC_TERMINAL_ID=t1 \
+  STUB_GH_LIST_JSON='[{"databaseId":52919493511,"status":"in_progress"}]' \
+  STUB_GH_WATCH_RC=5 \
+  STUB_GH_WATCH_OUT_FILE="$big_out" 2>&1)"
+rc=$?
+reports="$(cat "$d/reports.log")"
+msg="${reports#failed|}"
+rune_check="$(FPC_MSG="$msg" python3 - <<'PY'
+import os
+msg = os.environ["FPC_MSG"]
+n = len(msg)
+ok = (0 < n <= 300) and ("run_id=52919493511" in msg) and ("exit=5" in msg)
+print(f"{'OK' if ok else 'BAD'} len={n}")
+PY
+)"
+if [ "$rc" -eq 5 ] \
+  && ! printf '%s' "$out" | grep -q 'Argument list too long' \
+  && printf '%s' "$reports" | grep -q '^failed|' \
+  && printf '%s' "$rune_check" | grep -q '^OK '; then
+  pass "(l) >250KB gh run watch output truncated <=300 runes without ARG_MAX ($rune_check)"
+else
+  fail "(l) >250KB gh run watch output" "rc=$rc reports_line=$(printf '%s' "$reports" | head -c 200) rune_check=$rune_check out_head=$(printf '%s' "$out" | head -c 200)"
 fi
 
 echo "test_fleet_push_ci: $PASS pass, $FAIL fail"

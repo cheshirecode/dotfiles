@@ -78,12 +78,13 @@ format_report_msg() {
   local body="$1"
   local run_id="$2"
   local exit_code="$3"
-  FPC_BODY="$body" FPC_RUN_ID="$run_id" FPC_EXIT="$exit_code" python3 - <<'PY'
+  printf '%s' "$body" | FPC_RUN_ID="$run_id" FPC_EXIT="$exit_code" python3 -c '
 import os
 import re
+import sys
 
 MAX_RUNES = 300
-body = os.environ.get("FPC_BODY", "")
+body = sys.stdin.read()
 run_id = os.environ.get("FPC_RUN_ID", "")
 exit_code = os.environ.get("FPC_EXIT", "0")
 
@@ -107,7 +108,7 @@ elif body:
         missing.append(f"run_id={run_id}")
     if not has_exit:
         missing.append(f"exit={exit_code}")
-    full = f"{body} {' '.join(missing)}"
+    full = f"{body} " + " ".join(missing)
 else:
     full = tag
 
@@ -122,7 +123,7 @@ else:
         if budget < 0:
             budget = 0
         print(body[:budget] + "…" + suffix, end="")
-PY
+'
 }
 
 emit_report() {
