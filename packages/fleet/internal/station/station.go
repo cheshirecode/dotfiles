@@ -887,8 +887,9 @@ type Server struct {
 	quotaCycleFunc      func(ctx context.Context, addr, harness, model string) error
 	handbackPreflight   func(ctx context.Context) error
 	quotaMu             sync.Mutex
-	quotaFailedOver     bool            // aggregate latch: true if any live orchestrator peer is failed over
-	quotaPeerFailedOver map[string]bool // per-lineage failover latch for multi-orchestrator CheckQuota
+	quotaFailedOver     bool                          // aggregate latch: true if any live orchestrator peer is failed over
+	quotaPeerFailedOver map[string]bool               // per-lineage failover latch for multi-orchestrator CheckQuota
+	quotaPeerEntries    map[string]QuotaFailoverEntry // per-lineage persisted failover metadata (ADR-0028)
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
@@ -1040,6 +1041,9 @@ func NewServer(cfg ServerConfig) *Server {
 		notifyCh:           make(chan struct{}, 1),
 	}
 	s.loadRespawnStatesLocked()
+	s.quotaMu.Lock()
+	s.loadQuotaFailoverLocked()
+	s.quotaMu.Unlock()
 	s.routes()
 	return s
 }
@@ -1379,6 +1383,9 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		if s.quotaPeerFailedOver == nil {
 			s.quotaPeerFailedOver = map[string]bool{}
 		}
+		if s.quotaPeerEntries == nil {
+			s.quotaPeerEntries = map[string]QuotaFailoverEntry{}
+		}
 		failedOver, tracked := s.quotaPeerFailedOver[peer.lineage]
 		// Preserve single-peer callers/tests that pre-set s.quotaFailedOver directly.
 		if !tracked && s.quotaFailedOver && len(peers) == 1 {
@@ -1388,9 +1395,22 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 		// Reconcile the in-memory latch against the live terminal's fleet.harness
 		// label so a station restart while an orchestrator is on a stand-in still
 		// recognizes failover state and hands back once quota refills.
+		reconciled := false
 		if !failedOver && curNorm != "" && curNorm != strings.ToLower(strings.TrimSpace(handbackHarness)) {
 			failedOver = true
 			s.quotaPeerFailedOver[peer.lineage] = true
+			s.quotaPeerEntries[peer.lineage] = QuotaFailoverEntry{
+				FailedOver:  true,
+				Provider:    snap.Source,
+				FromHarness: handbackHarness,
+				ToHarness:   peer.harness,
+				Reason:      "reconciled_from_live_label",
+				UpdatedAt:   s.nowFunc().UTC(),
+			}
+			reconciled = true
+		}
+		if reconciled {
+			_ = s.saveQuotaFailoverLocked()
 		}
 		s.quotaMu.Unlock()
 
@@ -1406,6 +1426,16 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 			failedOver = true
 			s.quotaMu.Lock()
 			s.quotaPeerFailedOver[peer.lineage] = true
+			s.quotaPeerEntries[peer.lineage] = QuotaFailoverEntry{
+				FailedOver:  true,
+				Provider:    snap.Source,
+				FromHarness: peer.harness,
+				ToHarness:   failoverHarness,
+				Reason:      "quota_exhausted",
+				UpdatedAt:   s.nowFunc().UTC(),
+			}
+			s.quotaFailedOver = true
+			_ = s.saveQuotaFailoverLocked()
 			s.quotaMu.Unlock()
 		} else if failedOver && snap.GeminiMinFraction > quota.HandbackThreshold {
 			// Handback edge: already failed over and Gemini refilled past the 5pt
@@ -1425,6 +1455,8 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 			failedOver = false
 			s.quotaMu.Lock()
 			s.quotaPeerFailedOver[peer.lineage] = false
+			delete(s.quotaPeerEntries, peer.lineage)
+			_ = s.saveQuotaFailoverLocked()
 			s.quotaMu.Unlock()
 		}
 
@@ -1435,7 +1467,11 @@ func (s *Server) CheckQuota(ctx context.Context) error {
 
 	if mode != quota.BudgetModeShadow {
 		s.quotaMu.Lock()
+		changed := s.quotaFailedOver != anyFailedOver
 		s.quotaFailedOver = anyFailedOver
+		if changed {
+			_ = s.saveQuotaFailoverLocked()
+		}
 		s.quotaMu.Unlock()
 	}
 	return firstErr
