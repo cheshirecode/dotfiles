@@ -2,6 +2,8 @@
 
 Every architectural choice in `fleet`—including lessons carried forward from the removed `oc-herdr` prototype and the first bash `herdr-fleet`/`herdr-agent` implementation (`e912e96`)—is recorded here before implementation changes. ADRs 0015-0020 synthesize the upstream design record; their source mapping lives in the disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
 
+**North-star goal (`fleet`):** make `fleet` an automated, always-on software factory — self-improving, low-token, non-blocking, and guard-hardened.
+
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-herdr-core-transport-and-stateless-labels.md) | `herdr-core` (`hc`) transport and stateless atomic labels | Accepted |

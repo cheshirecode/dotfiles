@@ -6,9 +6,9 @@ Status: Proposed.
 
 **Disposition: NEW Proposed ADR (extending [ADR-0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) Accepted as the closest parent).** No existing Accepted or Proposed ADR in `packages/fleet/docs/adr/` (32 pre-existing ADRs scanned) or `docs/decisions/` (3 files: `agent-guidance.md`, `portable-loop-engineering.md`, `two-upstreams-boundary.md`) covers a self-improving orchestrator retrospective loop or `fleet-retro` skill: `ADR-0007` line 148 explicitly deferred `0106 retrospective`, `ADR-0029` only cites a one-off 2026-12-23 session audit as context, and `skills/adr-research/bin/adr-overlap --query "self-improving orchestrator retro lessons-to-guards always-on software factory" --json` returns `disposition: "NEW"` (highest pre-existing match: `ADR-0021`, `score=0.79`). Existing ADR-0021 invariants (`fleet.kind=cmd` command tabs, `fleetOrchestratorAllowed["run"]`, `TestOrchestratorTemplateMatchesGuard`, and the `fleet run` vs `mechanic` tradeoff) remain unchanged; this ADR adds a read-only retrospective workflow proposal (`fleet-retro`) that layers on top of those contracts and captures the operational lessons observed across the `2026-12-30/31` session (`26dc5ac` -> `2caba65`).
 
-### North-Star Goal
+### Fleet North-Star Context
 
-Make `fleet` an **automated, always-on software factory** — **self-improving, low-token, non-blocking, and guard-hardened**. To close that loop without relying on human memory or chat history, **orchestrators (this one and others, across spaces and sessions) run `fleet-retro` to review past mistakes and inefficiencies and convert them into concrete standing improvements via `/lessons-to-guards`** (plus ADR updates when contracts or boundaries evolve).
+The north-star goal of `fleet` development as a whole (recorded in [README.md](README.md)) is to make `fleet` an **automated, always-on software factory** — **self-improving, low-token, non-blocking, and guard-hardened**. `fleet-retro` is **not** that goal itself; it is a **feedback loop serving that broader goal**: **orchestrators (this one and others, across spaces and sessions) run `fleet-retro` to review past mistakes and inefficiencies and convert them into concrete standing improvements via `/lessons-to-guards`** (plus ADR updates when contracts or boundaries evolve).
 
 During that session, live orchestration across `fl1-orchestrator-1` (`t158`) and child lanes surfaced seven concrete operational signals (six friction points and one clear zero-LLM win), plus ten pre-existing `lessonscan.py` findings in `packages/fleet`. Currently, capturing these lessons into ADRs and `/lessons-to-guards` relies on manual orchestrator reconstruction from chat memory and ad-hoc git/log checks.
 
@@ -39,7 +39,7 @@ During that session, live orchestration across `fl1-orchestrator-1` (`t158`) and
 
 ## Decision
 
-Propose a read-only **`fleet-retro` skill** (not yet implemented in `skills/`) that orchestrators across spaces and sessions run to review past mistakes and inefficiencies and turn a finished orchestration window into an evidence-backed retrospective report, ready to feed `/lessons-to-guards` and follow-up ADRs without mutating repository or production fleet state. This advances the north-star goal of making `fleet` an automated, always-on software factory (self-improving, low-token, non-blocking, guard-hardened).
+Propose a read-only **`fleet-retro` skill** (not yet implemented in `skills/`) that orchestrators across spaces and sessions run to review past mistakes and inefficiencies and turn a finished orchestration window into an evidence-backed retrospective report, ready to feed `/lessons-to-guards` and follow-up ADRs without mutating repository or production fleet state. It acts as a feedback loop serving the broader `fleet` north-star goal recorded in [README.md](README.md) (automated, always-on software factory: self-improving, low-token, non-blocking, guard-hardened).
 
 ### Proposed `fleet-retro` Skill Design (Planned)
 
