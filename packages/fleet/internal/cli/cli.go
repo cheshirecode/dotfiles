@@ -1798,7 +1798,7 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 	} else {
 		runOpts.Parent = opts.parent
 	}
-	term, err := deps.Client.Run(ctx, runOpts)
+	term, err := runManagedTemplate(ctx, runOpts, harness, deps)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: new: %v\n", err)
 		return 1
@@ -1808,9 +1808,9 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 
-	sent, ok := settleAndDeliver(ctx, term.Address, harness, cfg, taskBody, taskFull, deps)
+	sent, ok := finishManagedLaunch(ctx, term, harness, cfg, taskBody, taskFull, deps)
 	if !ok {
-		_, _ = fmt.Fprintf(deps.Stderr, "new: %s exited before readiness — check the lane command in the template\n", name)
+		_, _ = fmt.Fprintf(deps.Stderr, "new: %s (%s) exited before readiness or task delivery failed; inspect with fleet read %s\n", name, term.Address, term.Address)
 		return 4
 	}
 
@@ -3446,7 +3446,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 	}
 	beforeSnap := station.SnapshotTerminal(term, beforeActiveWork, beforeBoundChildren)
 
-	newTerm, err := deps.Client.Run(ctx, hc.RunOptions{
+	newTerm, err := runManagedTemplate(ctx, hc.RunOptions{
 		Name:          repName,
 		Cwd:           cwd,
 		NoParent:      true,
@@ -3454,7 +3454,7 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		Labels:        labels,
 		Template:      lane,
 		Task:          taskFull,
-	})
+	}, harness, deps)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: cycle: %v\n", err)
 		return 1
@@ -3464,9 +3464,9 @@ func cmdCycle(ctx context.Context, args []string, deps Deps) int {
 		return 1
 	}
 
-	sent, ok := settleAndDeliver(ctx, newTerm.Address, harness, cfg, handoffBody, taskFull, deps)
+	sent, ok := finishManagedLaunch(ctx, newTerm, harness, cfg, handoffBody, taskFull, deps)
 	if !ok {
-		_, _ = fmt.Fprintf(deps.Stderr, "cycle: %s exited before readiness — check the lane command in the template\n", repName)
+		_, _ = fmt.Fprintf(deps.Stderr, "cycle: %s (%s) did not complete task delivery; inspect with fleet read %s\n", repName, newTerm.Address, newTerm.Address)
 		return 4
 	}
 
