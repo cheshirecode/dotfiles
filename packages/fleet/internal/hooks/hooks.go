@@ -99,7 +99,7 @@ func Evaluate(ctx context.Context, in Input, env PolicyEnv) Decision {
 const unparseablePayloadReason = "fleet-orchestrator guard: could not parse the tool name from this hook payload; failing closed for " + LaneOrchestrator + " sessions (set " + EnvAllowDirect + "=1 to override, or report this as a fleet bug)"
 
 func delegationHint() string {
-	return "orchestrator sessions must delegate hands-on work: spawn a lane session with `fleet new` or message one with `fleet send`. To bypass this guard, set " + EnvAllowDirect + "=1"
+	return "orchestrator sessions must delegate hands-on work: spawn a lane session with `fleet new` (use `--role mechanic|coder` for LLM work) or message one with `fleet send`, or use `fleet run -- <cmd...>` for deterministic zero-LLM shell tasks. To bypass this guard, set " + EnvAllowDirect + "=1"
 }
 
 // Tool classification.
@@ -417,11 +417,11 @@ var fleetOrchestratorAllowed = map[string]bool{
 	"board":   true, // ADR-0026: internal fleet kanban board
 	"help":    true, // P0-1: CLI usage discovery
 	"route":   true, // B1: ADR-0025 §4 zero-LLM deterministic router probe
+	"run":     true, // ADR-0021: non-LLM command tabs (fleet.kind=cmd)
 	"station": true, // Owner directive: allow orchestrators to manage/reload station daemon
 }
 
 var fleetOrchestratorDenials = map[string]string{
-	"run":        "fleet run executes hands-on work directly; delegate to a worker with fleet new --role coder|mechanic or fleet send",
 	"await":      "fleet await blocks the coordinator turn; dispatch async with fleet new/send and yield the turn so fleet report wakes you",
 	"agent-exec": "fleet agent-exec starts an interactive agent session directly; delegate with fleet new instead",
 	"setup":      "fleet setup mutates harness configuration and is not allowed in orchestrator sessions",
