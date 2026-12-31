@@ -47,9 +47,11 @@ dotfiles_require_python_version() {
 # The Claude guard uses only the standard library. A launcher or dispatcher
 # failure exits 2 so Claude reports a blocking hook error.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -o pipefail
   dotfiles_require_python_version "Worklog guard" || exit 2
   if ! "$DOTFILES_PYTHON" "$@"; then
-    printf 'Worklog guard: dispatcher failed with %s. Repair the interpreter or reinstall Worklog hooks.\n'       "$DOTFILES_PYTHON" >&2
+    printf 'Worklog guard: dispatcher failed with %s. Repair the interpreter or reinstall Worklog hooks.\n' \
+      "$DOTFILES_PYTHON" >&2
     exit 2
   fi
 fi

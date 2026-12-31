@@ -42,7 +42,9 @@ now=$(date +%s)
 # parse failure is reported; the hook still always exits 0.
 # shellcheck source=../python-runtime.sh
 . "$SKILL_BIN/python-runtime.sh"
-dotfiles_require_python post-commit || exit 0
+# The lint command reports unavailable YAML. The JSON reader only needs
+# Python itself so it can surface that diagnostic with the other lint errors.
+dotfiles_require_python_version post-commit || exit 0
 LINT_ERR="$(mktemp)"
 "$SKILL_BIN/lint.sh" --cross-task --format=json 2>"$LINT_ERR" | LINT_ERR="$LINT_ERR" "$DOTFILES_PYTHON" -c "
 import json, os, sys
