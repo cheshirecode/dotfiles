@@ -26,3 +26,4 @@ Every file that only grows is a future incident: a track log of 46 KB/day, a rep
 
 - Builds on [ADR-0005](0005-cross-platform-wsl2-and-xdg-isolation.md) (XDG layout), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md) (bridge cap), and [ADR-0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) (lineage identity).
 - Source designs 0032, 0041, 0050, 0072, 0077, 0079, 0085, 0088, 0093, 0105; disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md).
+- Implemented: `a0adbeb`/`d16eb63`/`fdffd5f` (`fleet sweep`, prune, stale-peer auto-ack), `823fbc9` (mailbox compaction), `08d743b` (`cmdClose` track event), `15f1de3` (`start`/`report` events to `track.jsonl`). Remains `Proposed` pending single paths module, 1 MiB track rotation, and §7 reference graph.
