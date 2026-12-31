@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cheshirecode/fleet/schemas/error_envelope.schema.json",
+  "title": "ADR-0015 CLI Error Envelope",
+  "description": "Canonical JSON error shape required by ADR-0015 §§1,6: {\"error\":{\"code\",\"message\"}}.",
+  "type": "object",
+  "required": ["error"],
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "usage_error",
+            "internal_error",
+            "not_found",
+            "not_an_agent",
+            "target_blocked",
+            "unavailable",
+            "timeout",
+            "bad_brief",
+            "secret_detected",
+            "scope_denied"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
