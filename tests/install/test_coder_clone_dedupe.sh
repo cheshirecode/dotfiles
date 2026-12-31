@@ -29,12 +29,21 @@ run_from_clone() {  # <home> -> installer output
 PRIMARY="$TMP/primary"
 mk_primary "$PRIMARY" || { echo "FAIL: could not build the primary fixture"; exit 1; }
 PRIMARY="$(cd "$PRIMARY" && pwd -P)"
+printf '/skills/cache-only/\n' >> "$PRIMARY/.git/info/exclude"
+mkdir -p "$PRIMARY/skills/cache-only"
+printf '__pycache__\n' > "$PRIMARY/skills/cache-only/cache"
 
 # --- Case 1: clean clone, ~/.bashrc linked into it with a template append.
 H1="$TMP/h1"; C1="$H1/.config/coder-clone/dotfiles"; mkdir -p "$H1/.config/coder-clone"
 git clone -q "$PRIMARY" "$C1"
 printf 'echo template-line\n' >> "$C1/.bashrc"
 ln -s "$C1/.bashrc" "$H1/.bashrc"
+for root in .agents .claude .cursor; do
+  mkdir -p "$H1/$root/skills"
+  ln -s "$C1/skills/council" "$H1/$root/skills/council"
+done
+mkdir -p "$H1/.claude/skills/pr-review"
+printf 'user-owned\n' > "$H1/.claude/skills/pr-review/SKILL.md"
 out1="$(run_from_clone "$H1")"
 
 if [ ! -L "$C1" ]; then
@@ -49,6 +58,16 @@ grep -qx 'echo template-line' "$H1/.bashrc" 2>/dev/null || note "case 1: the tem
 [ -z "$(git -C "$PRIMARY" status --porcelain)" ] || note "case 1: the primary checkout was left dirty"
 [ "$(readlink -f "$H1/.bash_profile" 2>/dev/null)" = "$PRIMARY/.bash_profile" ] ||
   note "case 1: ~/.bash_profile does not resolve into the primary"
+for root in .agents .claude .cursor; do
+  [[ "$(readlink "$H1/$root/skills/council")" == "$C1/skills/council" ]] ||
+    note "case 1: owned relocated link in $root was repointed"
+  [[ -f "$H1/$root/skills/council/SKILL.md" ]] ||
+    note "case 1: owned relocated link in $root cannot resolve"
+  [[ ! -e "$H1/$root/skills/cache-only" && ! -L "$H1/$root/skills/cache-only" ]] ||
+    note "case 1: $root projects a cache-only directory"
+done
+grep -qx 'user-owned' "$H1/.claude/skills/pr-review/SKILL.md" ||
+  note "case 1: user-owned skill copy was modified"
 printf '%s\n' "$out1" | grep -q 'Dotfiles installation complete.' || note "case 1: installer did not reach its last line"
 
 # --- Case 2: a dirty clone is kept.

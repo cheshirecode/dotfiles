@@ -17,6 +17,8 @@ override="$CURSOR_SKILLS_DIR/agentic-dev"
 mkdir -p "$checkout/bin" "$checkout/manifest" "$checkout/skills" \
   "$(dirname "$managed")" "$copied" "$(dirname "$override")" "$fixture/local-skill"
 cp "$repo/bin/install-skills.sh" "$checkout/bin/install-skills.sh"
+mkdir -p "$checkout/packages/worklog/bin"
+cp "$repo/packages/worklog/bin/python-runtime.sh" "$checkout/packages/worklog/bin/"
 cp -R "$repo/skills/karpathy-guidelines" "$checkout/skills/"
 cat > "$checkout/manifest/skills.yaml" <<'MANIFEST'
 skills:
