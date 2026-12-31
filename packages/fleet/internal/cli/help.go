@@ -38,7 +38,7 @@ const (
 
 Start a lane session with atomic fleet.* labels.
 Run 'fleet --help' for the full option list (role, lane, harness, model,
-brief, lineage, worktree, gen-cap, max-tabs, ...).`
+brief, lineage, worktree, gen-cap, max-tabs, no-queue, ...).`
 
 	usageList  = "usage: fleet ls|list [--all] [--json]"
 	usageGet   = "usage: fleet get NAME"
