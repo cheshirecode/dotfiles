@@ -25,7 +25,6 @@ from typing import Any
 
 from _frontmatter import (
   ENG_RE,
-  FRONTMATTER_RE,
   ensure_list as _ensure_list,
   parse_pr_numbers as _parse_pr_numbers,
   parse_task_file,

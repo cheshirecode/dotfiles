@@ -4,7 +4,8 @@ import hashlib
 from pathlib import Path
 import re
 
-from _frontmatter import parse_task_text as parse_task_file
+# Re-exported for _context.py, compact-kernels.sh, kernels-roster.sh, preamble.sh.
+from _frontmatter import parse_task_text as parse_task_file  # noqa: F401
 
 
 def next_section(body: str) -> str:
