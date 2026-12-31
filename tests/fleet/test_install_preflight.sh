@@ -102,7 +102,6 @@ run_case() {
         bash "$SCRIPT" >"$out_file" 2>"$err_file" || rc=$?
     CASE_RC="$rc"
     CASE_CALLS="$dir/calls.log"
-    CASE_OUT="$out_file"
     CASE_ERR="$err_file"
 }
 
