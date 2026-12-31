@@ -12,7 +12,7 @@ An explicit slug always takes step 1. If `$CLAUDE_CODE_SESSION_ID`, `$CODEX_SESS
 
    On archive: **always generate a 2–3 line `--summary`** before invoking the script. Scan the task body for the outcome, the key invariant, and what's left open; collapse into prose. The script warns if absent but proceeds. The field lands in frontmatter as `summary:` — grep-browsable without opening the file.
 
-   **After the checkpoint or archive succeeds**, hydrate the in-session tracker for the touched slug's still-unchecked `## Next` items (per AGENTS.md § In-session progress visibility): `TaskCreate` for Claude Code, `update_plan` for Codex, canvas todo for Cursor. Skip if there are ≤2 unchecked items remaining (single-step or trivial) or if the slug just got archived (terminal). Use `worklog context <slug>` — its "Tracker-ready snippet" section formats each item ready to paste/exec.
+   **After the checkpoint or archive succeeds**, hydrate the in-session tracker for the touched slug's still-unchecked `## Next` items (per AGENTS.md § In-session progress visibility): `TaskCreate` for Claude Code, `update_plan` for Codex, canvas todo for Cursor. Skip if there are ≤2 unchecked items remaining (single-step or trivial) or if the slug just got archived (terminal). Request resume Markdown with the active host's explicit `--tracker` flag and follow [context mode](context.md). A bare context call omits the snippet.
 
    Done.
 

@@ -141,9 +141,9 @@ durable task in an ephemeral tracker.
 
 Do not hydrate `TaskCreate` or `update_plan` before the user selects a task.
 
-After the user selects or resumes a slug, run
-`worklog context <slug>`. Its "Tracker-ready snippet" formats that
-task's unchecked `## Next` items. Hydrate only that focused task:
+After the user selects a slug, request resume Markdown with the active host's
+explicit `--tracker` flag. Follow [context mode](context.md) to verify task
+state and hydrate only that focused task:
 
 - **Claude Code:** invoke `TaskCreate` for its unchecked items, using the slug
   as `metadata.slug`.

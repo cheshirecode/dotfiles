@@ -1,16 +1,21 @@
 # Codex setup — worklog
 
-Codex CLI / Codex App use the same `_worklog` repo as Claude Code. The task file format, slug grammar, and `$WORKLOG_BIN/*` helpers are all shared. The only differences are **how the skill is installed** and **what runs at session boundaries** — Codex has no equivalent of Claude Code's `PreCompact` / `SessionEnd` hooks.
+Codex uses the same vault and compiled Worklog command as Claude Code.
+This repository wires the automatic autosave hooks for Claude Code.
 
 ## Install
 
-1. **Clone** `_worklog` under `$PROJECTS_DIR/_worklog` (same as Claude — the repo is machine-shared).
-2. **Install the Codex skill file**: install `~/.codex/skills/worklog/SKILL.md` from the exported setup artifact or the current machine's synced skill. It is Codex-native: same protocol and helpers as Claude, but a command surface that routes to mode files and maps tracker work to `update_plan` and documents Codex's no-hooks session-end flow.
-3. **`rg --version`** succeeds (required for interactive grep).
+1. Open the vault or follow the [vault setup](../README.md).
+2. From the dotfiles checkout, run `bin/install-skills.sh worklog`.
+   It installs the whole skill, including `modes/` and `references/`,
+   to the shared `~/.agents/skills/worklog` directory. For a manual
+   `~/.codex/skills/worklog` installation, copy the complete skill directory
+   with its relative files. Restart Codex after installation.
+3. Check that `rg --version` succeeds for interactive searches.
 
 ## Compaction / session-end story (manual, not hooked)
 
-Codex has no `PreCompact` or `SessionEnd` hooks equivalent. Two consequences:
+With this repo's manual Codex workflow:
 
 - **Durable task state** won't auto-save before a conversation summary. Use prompt-level `/worklog sync <slug>` when you made meaningful task progress; use `worklog autosave` only as a slugless safety snapshot for uncommitted edits that do not yet have a clean checkpoint target.
 - **Compact kernels** won't auto-dump. Run `worklog compact-kernels` manually before ending a session — it writes `.cache/compact-kernels.md` for the next session to pick up.
@@ -20,7 +25,8 @@ Recommended flow at session end:
 ```bash
 cd "$PROJECTS_DIR/_worklog"
 # In chat: /worklog sync <slug>
-worklog checkpoint <slug>   # shell alternative when the exact save is known
+slug=example-task          # replace with the selected task slug
+worklog checkpoint "$slug" # shell alternative for an authorized task checkpoint
 worklog autosave            # optional safety snapshot if dirty worklog edits remain
 worklog compact-kernels     # dump per-active-task resume kernels
 ```
@@ -37,7 +43,8 @@ After editing the vault README, AGENTS.md or Codex skill, run this with your dot
 
 ```bash
 export WORKLOG_REPO="$PROJECTS_DIR/_worklog"
-bash /path/to/dotfiles/packages/worklog/bin/codex-surface-check.sh
+CODEX_SKILL_PATH="$HOME/.agents/skills/worklog/SKILL.md" \
+  bash /path/to/dotfiles/packages/worklog/bin/codex-surface-check.sh
 ```
 
 The check only verifies command-menu parity across the repo docs and the local Codex skill. It is deliberately narrow: behavior still belongs to `AGENTS.md` and the helper scripts.

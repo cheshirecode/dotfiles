@@ -2,9 +2,9 @@
 
 This file is a compact vault-local stub (`<= 16,000 B`). The canonical operational protocol lives in the `worklog` skill to avoid template-vs-vault drift:
 
-- **Canonical quick reference:** `$WORKLOG_BIN/../references/protocol.md` (`skills/worklog/references/protocol.md` in `dotfiles`)
-- **Mode & preamble routing:** `$WORKLOG_BIN/../SKILL.md` and `$WORKLOG_BIN/../references/preamble.md`
-- **Task schema:** `$WORKLOG_BIN/../task-schema.json`
+- **Canonical quick reference:** in the dotfiles checkout, open `skills/worklog/references/protocol.md`.
+- **Mode routing:** use the full installed Worklog skill or `skills/worklog/SKILL.md` and its references in the checkout.
+- **Task schema:** `packages/worklog/task-schema.json` in the checkout. The compiled command dispatches to `packages/worklog/bin/`. These are separate from the installed skill.
 - **Vault root entrypoint:** [../AGENTS.md](../AGENTS.md)
 - **Helper recipes & cheatsheet:** [helpers.md](./helpers.md) · [cheatsheet.md](./cheatsheet.md)
 
@@ -18,7 +18,7 @@ This file is a compact vault-local stub (`<= 16,000 B`). The canonical operation
 
 ## Protocol invariants (summary)
 
-Details and edge cases live in `$WORKLOG_BIN/../references/protocol.md`.
+Use `skills/worklog/references/protocol.md` in the checkout for edge cases.
 
 - **Slugs:** `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$`. Rename via `worklog checkpoint <new> --rename=<old>` (only while `status != archived`).
 - **Status FSM:** `draft → ready → in-progress → in-review → shipping → archived`, plus `blocked` (`next_action` must start with `Waiting on`). `archived` is terminal — use `worklog archive <slug> --reason=<shipped|declined|abandoned|superseded|merged|obsolete>` and open a new task with `reopens: <old-slug>` for follow-ons.
