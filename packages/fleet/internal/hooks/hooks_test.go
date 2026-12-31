@@ -1534,3 +1534,57 @@ func TestEvaluate_AgyArgPathShapes(t *testing.T) {
 		})
 	}
 }
+
+// TestOrchestratorTemplateMatchesGuard prevents drift between the orchestrator
+// lane prompt (templates/fleet-orchestrator.md) and the pre-tool guard policy:
+// deterministic zero-LLM shell tasks use `fleet run` (allowed by the guard),
+// while `mechanic` is reserved for LLM-assisted tasks and direct hands-on
+// commands remain blocked.
+func TestOrchestratorTemplateMatchesGuard(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "templates", "fleet-orchestrator.md"))
+	if err != nil {
+		t.Fatalf("read fleet-orchestrator.md: %v", err)
+	}
+	doc := string(raw)
+
+	// Guard against "never run ... `fleet run`" reappearing in the template.
+	if idx := strings.Index(doc, "never run"); idx >= 0 {
+		section := doc[idx:]
+		if end := strings.Index(section, "\n- "); end >= 0 {
+			section = section[:end]
+		}
+		if strings.Contains(section, "fleet run") {
+			t.Fatalf("fleet-orchestrator.md still forbids `fleet run` under 'never run': %q", section)
+		}
+	}
+
+	// Verify the template states the zero-LLM `fleet run` vs LLM `mechanic` contract.
+	if !strings.Contains(doc, "fleet run -- <cmd...>") || !strings.Contains(strings.ToLower(doc), "zero-llm") {
+		t.Fatalf("fleet-orchestrator.md missing zero-LLM `fleet run -- <cmd...>` guidance")
+	}
+	if !strings.Contains(doc, "mechanic") {
+		t.Fatalf("fleet-orchestrator.md missing `mechanic` role guidance for LLM tasks")
+	}
+
+	env := map[string]string{EnvLane: LaneOrchestrator}
+	for _, cmd := range []string{
+		"fleet run --help",
+		"fleet run -- echo hi",
+		"fleet run --tab-name tests -- go test ./...",
+	} {
+		if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, env, nil); d.Decision != DecisionAllow {
+			t.Fatalf("command %q: decision = %+v, want allow", cmd, d)
+		}
+	}
+	for _, cmd := range []string{
+		"bash -c true",
+		"go test ./...",
+		"env",
+		"git commit -m test",
+	} {
+		if d := evalWith(t, Input{Tool: "Bash", Args: map[string]any{"command": cmd}}, env, nil); d.Decision != DecisionDeny {
+			t.Fatalf("command %q: decision = %+v, want deny", cmd, d)
+		}
+	}
+}
