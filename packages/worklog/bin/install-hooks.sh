@@ -176,7 +176,7 @@ if (( GIT_HOOKS_ONLY )); then
   echo "install-hooks: --git-hooks-only, leaving $SETTINGS untouched"
 else
 python3 - "$SETTINGS" "$AUTOSAVE" "$FLUSH" "$KERNELS" "$MODE" "$WRITE" "$REPO_ROOT" "$WORKLOG_LDAP_FROM_ENVRC" "$DISPATCH" "$GUARDS_DIR" <<'PY'
-import json, os, pathlib, sys
+import json, os, pathlib, shlex, sys
 
 settings_path, autosave, flush, kernels, mode, write_flag, repo_root, worklog_ldap, dispatch, guards_dir = sys.argv[1:11]
 write = write_flag == "1"
@@ -210,8 +210,8 @@ if not isinstance(hooks, dict):
   sys.exit(1)
 
 def entry_references_worklog_script(entry):
-  # Match autosave/compact-kernels hooks — current skill path or legacy
-  # _worklog/bin/ tombstone era — so reinstall migrates stale entries.
+  # Match helper names across quoted package paths and legacy _worklog/bin/
+  # paths, including old compact-kernels hooks.
   if not isinstance(entry, dict):
     return False
   for h in entry.get("hooks", []) or []:
@@ -225,54 +225,38 @@ def entry_references_worklog_script(entry):
 
 
 def build_command(script, event):
-  env_parts = [f'WORKLOG_REPO="{repo_root}"']
+  command_path = shlex.quote(script)
+  if script == dispatch:
+    return f"WORKLOG_GUARDS_PATH={shlex.quote(guards_dir)} python3 {command_path}"
+  env_parts = [f"WORKLOG_REPO={shlex.quote(repo_root)}"]
   if worklog_ldap:
-    env_parts.append(f'WORKLOG_LDAP="{worklog_ldap}"')
+    env_parts.append(f"WORKLOG_LDAP={shlex.quote(worklog_ldap)}")
   env = " ".join(env_parts)
   if script == autosave:
-    return f"{env} {script} {AUTOSAVE_FLAGS[event]}"
-  if script == dispatch:
-    return f'WORKLOG_GUARDS_PATH="{guards_dir}" python3 {script}'
-  return f"{env} {script}"
+    return f"{env} {command_path} {AUTOSAVE_FLAGS[event]}"
+  return f"{env} {command_path}"
 
 changed = False
 
 for event in EVENTS:
-  event_list = hooks.setdefault(event, [])
+  event_list = hooks.get(event, [])
   if not isinstance(event_list, list):
     print(f"install-hooks: settings.hooks.{event} is not a list", file=sys.stderr)
     sys.exit(1)
 
+  desired = [e for e in event_list if not entry_references_worklog_script(e)]
   if mode == "install":
-    before = len(event_list)
-    event_list[:] = [e for e in event_list if not entry_references_worklog_script(e)]
-    if len(event_list) != before:
-      changed = True
-    desired = []
     for script in SCRIPTS_BY_EVENT[event]:
       desired.append({
         "matcher": "",
         "hooks": [{"type": "command", "command": build_command(script, event)}],
       })
-    for entry in desired:
-      cmd = entry["hooks"][0]["command"]
-      if not any(
-        isinstance(e, dict)
-        and any(
-          isinstance(h, dict) and h.get("type") == "command" and h.get("command") == cmd
-          for h in (e.get("hooks") or [])
-        )
-        for e in event_list
-      ):
-        event_list.append(entry)
-        changed = True
-  else:
-    before = len(event_list)
-    event_list[:] = [e for e in event_list if not entry_references_worklog_script(e)]
-    if len(event_list) != before:
-      changed = True
 
-  if not event_list:
+  if desired != event_list:
+    changed = True
+  if desired:
+    hooks[event] = desired
+  else:
     hooks.pop(event, None)
 
 rendered = json.dumps(data, indent=2) + "\n"

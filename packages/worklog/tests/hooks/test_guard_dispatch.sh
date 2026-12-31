@@ -6,13 +6,8 @@
 set -uo pipefail
 
 SKILL_BIN="$(cd "$(dirname "$0")/../../bin" && pwd -P)"
-# Resolved: macOS TMPDIR ends in "/" (and /var is a symlink), while
-# install-hooks.sh stores the data root as `cd && pwd` prints it; the grep
-# below compares the two literally.
 TMP="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gd-fixture.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
-# Match the path the installer gets by entering the directory.
-TMP="$(cd "$TMP" && pwd -P)"
 
 fails=0
 note() { echo "FAIL: $1"; fails=$((fails + 1)); }
@@ -55,19 +50,24 @@ printf '%s' "$out" | grep -q 'no_force.py' || note "every directory on the path 
 # absent -> none; uninstall removes it; foreign PreToolUse entries survive.
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 : > "$GIT_CONFIG_GLOBAL"
-V="$TMP/vault"; git init -q "$V"; git -C "$V" config worklog.namespace someone
+V="$TMP/data vault"; git init -q "$V"; git -C "$V" config worklog.namespace someone
+HOOK_BIN="$TMP/dotfiles checkout/bin"
+mkdir -p "$HOOK_BIN"
+cp -R "$SKILL_BIN/." "$HOOK_BIN/"
 S="$TMP/settings.json"
 printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python3 /elsewhere/own_guard.py"}]}]}}' > "$S"
-CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install without guards failed"
+CLAUDE_SETTINGS="$S" bash "$HOOK_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install without guards failed"
 grep -q guard-dispatch.py "$S" && note "dispatcher installed although people/someone/guards is absent"
 mkdir -p "$V/people/someone/guards"
-CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install with guards failed"
-python3 - "$S" "$V/people/someone/guards" "$SKILL_BIN/guard-dispatch.py" <<'PY_CHECK' \
-  || note "expected one PreToolUse dispatcher with the namespace guards path"
+cp "$G/no_force.py" "$V/people/someone/guards/"
+CLAUDE_SETTINGS="$S" bash "$HOOK_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install with guards failed"
+python3 - "$S" "$BASH_EV" <<'PY_CHECK' \
+  || note "expected one PreToolUse dispatcher that loads the namespace guard"
 import json
+import subprocess
 import sys
 
-settings, guards_dir, dispatcher = sys.argv[1:]
+settings, event = sys.argv[1:]
 with open(settings) as f:
     entries = json.load(f)["hooks"]["PreToolUse"]
 dispatch_commands = [
@@ -76,10 +76,17 @@ dispatch_commands = [
     for hook in entry["hooks"]
     if hook["type"] == "command" and "guard-dispatch.py" in hook["command"]
 ]
-assert dispatch_commands == [f'WORKLOG_GUARDS_PATH="{guards_dir}" python3 {dispatcher}'], dispatch_commands
+assert len(dispatch_commands) == 1, dispatch_commands
+run = subprocess.run(
+    ["/bin/bash", "-c", dispatch_commands[0]], input=event, text=True, capture_output=True,
+)
+assert run.returncode == 0, run.stderr
+decision = json.loads(run.stdout)["hookSpecificOutput"]
+assert decision["permissionDecision"] == "deny", decision
+assert decision["permissionDecisionReason"] == "[no_force.py] force-push denied", decision
 PY_CHECK
 grep -q own_guard.py "$S" || note "install removed a PreToolUse entry it does not own"
-CLAUDE_SETTINGS="$S" bash "$SKILL_BIN/install-hooks.sh" --data-root="$V" --uninstall --write >/dev/null 2>&1
+CLAUDE_SETTINGS="$S" bash "$HOOK_BIN/install-hooks.sh" --data-root="$V" --uninstall --write >/dev/null 2>&1 || note "uninstall failed"
 grep -q guard-dispatch.py "$S" && note "uninstall left the dispatcher"
 grep -q own_guard.py "$S" || note "uninstall removed a PreToolUse entry it does not own"
 
