@@ -1,6 +1,6 @@
 # 0018: Batch pre-commit and checkpoint subprocesses
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-30
 
 ## Context
@@ -37,9 +37,9 @@ flowchart LR
   end
 ```
 
-1. **Batch `_claim.py` inside `git-hooks/pre-commit` *(planned)*.** Add `arbitrate-batch` to `_claim.py` accepting multiple staged/HEAD pairs and caching `project-stale-after` in-process; invoke once after the `pre-commit` loop (`O(1)` vs `O(2N)` forks), preserving per-file diagnostics and exit `2`.
-2. **Replace `git-hooks/pre-commit:106` JSON parse with `jq` fast-path *(planned)*.** Mirror `3386c14`'s `checkpoint.sh` pattern, keeping `python3 -c` strictly as fallback when `jq` is absent.
-3. **Collapse remaining `checkpoint.sh` forks *(planned)*.** Emit normalized `FM_PRS` from `apply_edit` (eliminating line 547's `python3` re-read) and combine post-edit structural integrity checking with the edit pass while keeping the pre-edit backup gate fail-closed.
+1. **Batch `_claim.py` inside `git-hooks/pre-commit` *(implemented `d9f60b0`)*.** Add `arbitrate-batch` to `_claim.py` accepting multiple staged/HEAD pairs and caching `project-stale-after` in-process; invoke once after the `pre-commit` loop (`O(1)` vs `O(2N)` forks), preserving per-file diagnostics and exit `2`.
+2. **Replace `git-hooks/pre-commit:106` JSON parse with `jq` fast-path *(implemented `d9f60b0`)*.** Mirror `3386c14`'s `checkpoint.sh` pattern, keeping `python3 -c` strictly as fallback when `jq` is absent.
+3. **Collapse remaining `checkpoint.sh` forks *(implemented `d9f60b0`)*.** Emit normalized `FM_PRS` from `apply_edit` (eliminating line 547's `python3` re-read) and combine post-edit structural integrity checking with the edit pass while keeping the pre-edit backup gate fail-closed.
 
 ## Edge Cases & Failure Modes
 
@@ -67,6 +67,7 @@ flowchart LR
 
 ## Evidence / History
 
+- `d9f60b0` (2026-12-31): landed batched `_claim.py` arbitration, `pre-commit` fast-path, and `checkpoint.sh` fork reductions (`packages/worklog/bin/{_claim.py,checkpoint.sh,git-hooks/pre-commit}`).
 - `/tmp/worklog-bin-audit.md` (§3 cold-start baselines, §4 Ranks 1 and 3).
 - `3386c14` (`933f882`), `9bfdbbb`, `795845a`.
 - Builds on [ADR-0005](0005-checkpoint-autosave-and-compaction-durability.md), [ADR-0007](0007-integrity-gate-strict-yaml-and-boundary-lint.md), [ADR-0010](0010-claims-locking-and-project-runner-freeze.md).

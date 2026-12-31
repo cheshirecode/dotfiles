@@ -1,6 +1,6 @@
 # 0019: Shared frontmatter helper
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-30
 
 ## Context
@@ -27,9 +27,9 @@ flowchart TD
   Mod --> P2["Phase 2: _claim.py, _lint.py (keeps _strict_yaml), okf.py"]
 ```
 
-1. **Extract `skills/worklog/bin/_frontmatter.py` *(planned)*.** Export one contract: `FRONTMATTER_RE`, `ENG_RE`, `split_frontmatter`, `parse_frontmatter`, `parse_task_file(path)` / `parse_task_text(text)`, `ensure_list`, and `parse_pr_numbers`.
-2. **Lazy `yaml` import + conservative stdlib fast path *(planned)*.** Parse provably flat headers in stdlib; fall back immediately to lazy `import yaml; yaml.safe_load(...)` on nested indentation, block sequences (`- item`), block scalars (`|`, `>`), anchors/aliases, inline mappings (`{...}`), or ambiguous quoting.
-3. **Phased adoption *(planned)*.** Phase 1 migrates `_index.py`, `_init_scan.py`, and `_task_context.py` (~120–180 L / ~4–6 KB removed); Phase 2 shares `split_frontmatter` / `FRONTMATTER_RE` across `_claim.py`, `_lint.py`, and `okf.py`.
+1. **Extract `skills/worklog/bin/_frontmatter.py` *(implemented `107daca`)*.** Export one contract: `FRONTMATTER_RE`, `ENG_RE`, `split_frontmatter`, `parse_frontmatter`, `parse_task_file(path)` / `parse_task_text(text)`, `ensure_list`, and `parse_pr_numbers`.
+2. **Lazy `yaml` import + conservative stdlib fast path *(implemented `107daca`)*.** Parse provably flat headers in stdlib; fall back immediately to lazy `import yaml; yaml.safe_load(...)` on nested indentation, block sequences (`- item`), block scalars (`|`, `>`), anchors/aliases, inline mappings (`{...}`), or ambiguous quoting.
+3. **Phased adoption *(Phase 1 implemented `107daca`; Phase 2 future work)*.** Phase 1 migrated `_index.py`, `_init_scan.py`, and `_task_context.py` with tests under `packages/worklog/tests/frontmatter/test_frontmatter_helper.sh`. Phase 2 (sharing `split_frontmatter` / `FRONTMATTER_RE` across `_claim.py`, `_lint.py`, and `okf.py`) remains a separate follow-up.
 
 ## Edge Cases & Failure Modes
 
@@ -56,6 +56,7 @@ flowchart TD
 
 ## Evidence / History
 
+- `107daca` (2026-12-31): landed Phase 1 (`packages/worklog/bin/{_frontmatter.py,_index.py,_init_scan.py,_task_context.py}` and `packages/worklog/tests/frontmatter/test_frontmatter_helper.sh`). Phase 2 adoption (`_claim.py`, `_lint.py`, `okf.py`) remains a separate follow-up.
 - `/tmp/worklog-bin-audit.md` (§2b, §3, §4 Rank 4).
 - `3386c14` (`933f882`), `18a1c5a`.
 - Builds on [ADR-0007](0007-integrity-gate-strict-yaml-and-boundary-lint.md), [ADR-0008](0008-okf-sync-and-auto-slug-link.md), [ADR-0014](0014-cold-start-external-scan-and-dedup.md).

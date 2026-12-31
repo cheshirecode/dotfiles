@@ -28,11 +28,11 @@ machine-specific overrides such as `MAX_CMD_TABS` locally.
 | [0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) | Optimistic batch merge queue for multi-session worktrees | Accepted |
 | [0013](0013-ephemeral-sessions-independent-lifecycles-and-lineage-hierarchy.md) | Ephemeral sessions, independent lifecycles, and lineage-keyed hierarchy | Accepted |
 | [0014](0014-bound-lifecycles-for-on-demand-subagents-and-common-registry.md) | Bound lifecycles for on-demand sub-agents and common registry reporting | Accepted |
-| [0015](0015-guarded-delivery-turn-gated-wait-and-session-contract.md) | Guarded delivery, turn-gated wait, and session contract | Proposed |
-| [0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) | Hardened respawn: cutover, process guard, and storm limit | Proposed |
-| [0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) | Mail triage, long bodies, secret guards, and hook deadlines | Proposed |
-| [0018](0018-governor-scopes-start-queue-and-supervision.md) | Governor scopes, start queue, and supervision | Proposed |
-| [0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) | Bounded storage, lifecycle log, deslop, and sweep | Proposed |
+| [0015](0015-guarded-delivery-turn-gated-wait-and-session-contract.md) | Guarded delivery, turn-gated wait, and session contract | Accepted |
+| [0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) | Hardened respawn: cutover, process guard, and storm limit | Accepted |
+| [0017](0017-mail-triage-long-bodies-secret-guards-and-hook-deadlines.md) | Mail triage, long bodies, secret guards, and hook deadlines | Accepted |
+| [0018](0018-governor-scopes-start-queue-and-supervision.md) | Governor scopes, start queue, and supervision | Accepted |
+| [0019](0019-bounded-storage-lifecycle-log-deslop-and-sweep.md) | Bounded storage, lifecycle log, deslop, and sweep | Accepted |
 | [0020](0020-event-driven-dashboard-and-control-hardening.md) | Event-driven dashboard and control hardening (Phase 1 MVP) | Accepted |
 | [0021](0021-tab-naming-command-tabs-and-deterministic-telemetry.md) | Tab naming, non-LLM command tabs, and deterministic telemetry | Accepted |
 | [0022](0022-two-phase-lineage-messaging-and-space-isolation.md) | Two-phase lineage messaging and per-space coordinator isolation | Accepted |
@@ -41,7 +41,7 @@ machine-specific overrides such as `MAX_CMD_TABS` locally.
 | [0025](0025-deterministic-harness-and-model-routing.md) | Deterministic harness and model routing | Accepted |
 | [0026](0026-internal-fleet-kanban-board.md) | Internal fleet kanban board | Accepted |
 | [0027](0027-seamless-cross-platform-fleet-updates.md) | Seamless cross-platform fleet updates | Accepted |
-| [0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md) | Generic provider quota and balance-aware routing and respawn | Proposed |
+| [0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md) | Generic provider quota and balance-aware routing and respawn | Accepted |
 | [0029](0029-cpu-first-mail-telemetry-and-worker-pinning.md) | CPU-first mail coalescing, WAL telemetry, and worker pinning | Accepted |
 | [0030](0030-fleet-retro-skill-and-session-lessons.md) | `fleet-retro` skill and 2026-12-30/31 session lessons | Accepted |
 | [0031](0031-in-place-station-reload-and-binary-restart-contract.md) | In-place station reload vs binary restart and `build_id` contract | Accepted |
