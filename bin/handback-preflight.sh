@@ -41,7 +41,7 @@
 # Inputs (env, overridable for tests):
 #   FLEET_BIN                fleet CLI (default: fleet)
 #   HERDR_FLEET_STATE        fleet state dir (default: ~/.local/state/herdr-fleet)
-#   HANDBACK_BRIDGE_LINEAGE  orchestrator lineage id (default: fl0-orchestrator-1)
+#   HANDBACK_BRIDGE_LINEAGE  orchestrator lineage id (default: orchestrator)
 #   HANDBACK_BRIDGE_PATH     override the bridge-note path directly
 #   HANDBACK_PROCEDURE_FILE  handback procedure text (default:
 #                            <state>/handback-procedure.md)
@@ -56,7 +56,7 @@ set -uo pipefail
 
 FLEET_BIN="${FLEET_BIN:-fleet}"
 STATE_DIR="${HERDR_FLEET_STATE:-$HOME/.local/state/herdr-fleet}"
-BRIDGE_LINEAGE="${HANDBACK_BRIDGE_LINEAGE:-fl0-orchestrator-1}"
+BRIDGE_LINEAGE="${HANDBACK_BRIDGE_LINEAGE:-orchestrator}"
 BRIDGE_PATH="${HANDBACK_BRIDGE_PATH:-$STATE_DIR/bridge/$BRIDGE_LINEAGE.md}"
 PROCEDURE_FILE="${HANDBACK_PROCEDURE_FILE:-$STATE_DIR/handback-procedure.md}"
 AUTOMATIONS_JSON="${HC_AUTOMATIONS_JSON:-}"

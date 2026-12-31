@@ -359,6 +359,44 @@ printf '%s\n' "$out" | grep -q '^ok: board-vs-bridge: every bridge-named session
   || note "cmd-tab (c): missing ok line for board-vs-bridge: $out"
 printf '%s\n' "$out" | grep -q '^broken:' && note "cmd-tab (c): unexpected broken line: $out"
 
+# --- 15. default lineage resolves to bridge/orchestrator.md -----------------
+# When HANDBACK_BRIDGE_LINEAGE and HANDBACK_BRIDGE_PATH are unset, the guard
+# must check $HERDR_FLEET_STATE/bridge/orchestrator.md directly instead of a
+# stale lineage id like fl0-orchestrator-1.
+write_sessions "$LIVE_SESSIONS"
+rm -f "$BRIDGE"
+default_bridge="$TMP/state/bridge/orchestrator.md"
+cat > "$default_bridge" <<'EOF'
+# Bridge: orchestrator
+
+## COMMITS
+- t78: handback guard landed
+
+## OWNER DIRECTIVE
+- hand back to agy at the quota boundary
+
+## HANDBACK
+- expected-live: t78, t80, t81, fl0-orchestrator-1
+
+## PERSONAL-TASKS
+- none open
+
+## WINDOWS
+- win worker idle
+EOF
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(env -u HANDBACK_BRIDGE_LINEAGE -u HANDBACK_BRIDGE_PATH \
+  FLEET_LS_JSON="$SESSIONS" HANDBACK_PROCEDURE_FILE="$PROC" \
+  HC_AUTOMATIONS_JSON="$AUTOMATIONS" bash "$GUARD" 2>&1); rc=$?
+[ "$rc" = 0 ] || note "default-lineage: expected exit 0 against bridge/orchestrator.md, got $rc: $out"
+printf '%s\n' "$out" | grep -q '^ok: bridge note .*bridge/orchestrator\.md within 3072-byte budget' \
+  || note "default-lineage: guard did not read bridge/orchestrator.md by default: $out"
+printf '%s\n' "$out" | grep -q '^ok: board-vs-bridge: every bridge-named session is live' \
+  || note "default-lineage: board-vs-bridge did not run against bridge/orchestrator.md: $out"
+printf '%s\n' "$out" | grep -q '^broken:' && note "default-lineage: unexpected broken line: $out"
+rm -f "$default_bridge"
+
 if [ "$fails" -ne 0 ]; then
   echo "FAIL: $fails assertion(s) failed in handback-preflight fixtures"
   exit 1
