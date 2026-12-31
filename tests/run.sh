@@ -957,10 +957,13 @@ PY
   HOME="$fake_home" PYTHONPATH="${python_site_path}${PYTHONPATH:+:$PYTHONPATH}" ./bin/install-skills.sh council >/dev/null 2>&1
   rc=$?
   set +e
-  if [[ $rc -eq 0 ]]; then
-    ok "install-skills accepts duplicate-identical unowned copy (exit=0)"
+  if [[ $rc -eq 0 && -d "$unowned_dst" && ! -L "$unowned_dst" && ! -e "$unowned_dst/.installed_from" ]] &&
+    diff -r "$REPO_ROOT/skills/council" "$unowned_dst" >/dev/null &&
+    cmp "$REPO_ROOT/skills/council/SKILL.md" "$fake_home/.agents/skills/council/SKILL.md" &&
+    cmp "$REPO_ROOT/skills/council/SKILL.md" "$fake_home/.cursor/skills/council/SKILL.md"; then
+    ok "install-skills keeps an identical user copy and installs the remaining roots"
   else
-    fail "install-skills rejected duplicate-identical unowned copy (got exit=$rc, expected 0)"
+    fail "install-skills did not preserve the identical user copy and install the remaining roots (exit=$rc)"
   fi
   rm -rf "$fake_home"
 

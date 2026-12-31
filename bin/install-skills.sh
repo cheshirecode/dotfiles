@@ -161,20 +161,25 @@ def has_our_sentinel(dst, src, source_info, git_identity):
 class SkillRefused(Exception):
     pass
 
-def preflight(destinations, name, src, source_info, git_identity=None):
+def preflight(destinations, name, src, source_info, git_identity=None, *, allow_identical=True):
+    writable = []
     unowned = []
     for dst in destinations:
-        if not (dst.is_symlink() or dst.exists()):
-            continue
-        if has_our_sentinel(dst, src, source_info, git_identity):
-            continue
-        unowned.append(str(dst))
+        if not (dst.is_symlink() or dst.exists()) or has_our_sentinel(dst, src, source_info, git_identity):
+            writable.append(dst)
+        elif (allow_identical and not dst.is_symlink() and dst.is_dir() and src.is_dir()
+              and tree_digest(dst) == tree_digest(src)):
+            # The skill is already available. Keep the copy user-owned.
+            print(f"  keep identical user copy of {name}: {dst}")
+        else:
+            unowned.append(str(dst))
     if unowned:
         paths = "\n  ".join(unowned)
         raise SkillRefused(
             f"refusing to replace unowned {name} targets:\n  {paths}\n"
             "  Inspect them and move them aside if safe, then rerun bin/install-skills.sh."
         )
+    return writable
 
 def write_sentinel(dst, source_info):
     """Record the installed tree because copytree materializes symlinks."""
@@ -234,8 +239,7 @@ def install_subpath(entry):
         sys.stderr.write(f"install-skills: refusing {entry['name']}: {err}\n")
         sys.exit(3)
     source_info = f"subpath:{entry['source']['path']}"
-    destinations = install_destinations(entry)
-    preflight(destinations, entry["name"], src, source_info)
+    destinations = preflight(install_destinations(entry), entry["name"], src, source_info)
     for dst in destinations:
         link_or_copy(
             src,
@@ -277,9 +281,6 @@ def install_git(entry):
     skill_dir = cache / subdir
     prefix, suffix = f"git:{repo}@", f":{subdir}" if subdir else ""
     source_info = f"{prefix}{ref}{suffix}"
-    destinations = install_destinations(entry)
-    preflight(destinations, name, skill_dir, source_info, (prefix, suffix))
-
     url = f"https://github.com/{repo}.git"
     current = False
     if cache.is_symlink():
@@ -295,6 +296,10 @@ def install_git(entry):
             validate_git_skill(cache, subdir, name)
             print(f"  reuse {name}: {cache} at {ref[:12]}")
 
+    destinations = preflight(
+        install_destinations(entry), name, skill_dir, source_info,
+        (prefix, suffix), allow_identical=current,
+    )
     if not current:
         print(f"  {'upgrade' if cache.exists() else 'clone'} {name}: {repo} at {ref[:12]} → {cache}")
         if not dry:

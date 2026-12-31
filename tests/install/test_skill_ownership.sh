@@ -94,6 +94,20 @@ grep -Fxq "# Old pinned skill" "$cache_pin/SKILL.md"
 # A prohibited transport makes fetching fail. An exact warm pin skips it.
 GIT_ALLOW_PROTOCOL=none "$installer" pin > "$fixture/warm"
 grep -Fq 'reuse pin:' "$fixture/warm"
+# An identical unmarked copy at the current pin satisfies the requested
+# install. A newer pin may not adopt or mutate it.
+unlink "$cache_pin"
+cp -R "$cache/skills/pin" "$cache_pin"
+GIT_ALLOW_PROTOCOL=none "$installer" pin > "$fixture/identical"
+grep -Fq 'keep identical user copy of pin:' "$fixture/identical"
+[[ ! -L "$cache_pin" && ! -e "$cache_pin/.installed_from" ]]
+manifest "$next"
+rc=0
+"$installer" pin > "$fixture/unowned-update" 2>&1 || rc=$?
+[[ "$rc" == 3 && "$(git -C "$cache" rev-parse HEAD)" == "$old" ]]
+mv "$cache_pin" "$fixture/intact-user-pin"
+manifest "$old"
+"$installer" pin > "$fixture/reinstall"
 manifest "$next"
 rc=0
 GIT_ALLOW_PROTOCOL=none "$installer" pin > "$fixture/fetch-failed" 2>&1 || rc=$?
