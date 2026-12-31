@@ -25,7 +25,8 @@ karpathy-guidelines. State the constraints and the check the change must pass.
 | OpenCode | Shared `~/.agents/skills` or Claude compatibility directory |
 | Cursor | `~/.cursor/skills` |
 
-If the preview asks for Python or PyYAML, run `bin/install-runtime-deps.sh` and retry. Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
+If the preview asks for Python or PyYAML, run `bin/install-runtime-deps.sh` and retry. For noninteractive provisioning, set `INSTALL_RUNTIME_DEPS_YES=1`.
+Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
 
 ## Install the environment
 

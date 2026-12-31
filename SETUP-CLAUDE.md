@@ -42,7 +42,7 @@ Run these checks from this repository.
 
 ```bash
 for root in ~/.claude/skills ~/.agents/skills ~/.cursor/skills; do
-  cmp skills/karpathy-guidelines/SKILL.md "$root/karpathy-guidelines/SKILL.md" || exit 1
+  cmp skills/karpathy-guidelines/SKILL.md "$root/karpathy-guidelines/SKILL.md" || printf 'missing or different in %s\n' "$root"
 done
 ```
 
@@ -63,6 +63,14 @@ For additional tools see [MCP setup](docs/mcp-servers.md).
 
 ## Upgrade
 
+After a Homebrew Python upgrade, rerun `bin/install-runtime-deps.sh` to repair
+the managed runtime if its interpreter moved. Setup preserves any directory
+at the runtime path that it cannot verify it created. Inspect it and move it
+aside before rerunning setup if the installer reports an ownership conflict.
+
+Worklog’s Claude guard launcher uses Python 3.10+ without a PyYAML requirement.
+If the interpreter or dispatcher fails, the hook reports a blocking error.
+
 Pull in the same checkout. For a host upgrade, preview with
 `bin/install-skills.sh --dry-run` and run `bin/install-skills.sh` without a
 skill name. This installs the default set and prunes the dangling managed
@@ -77,8 +85,12 @@ Claude skill directory.
 
 ## Platforms
 
-macOS arm64 and Linux arm64 are the validation targets. macOS shell fixtures
-exercise Bash 3.2 and the isolated Python route with an installed Homebrew
-interpreter. Linux guest checks cover GNU Bash and Ubuntu. Intel, WSL, other
-distro package provisioning, proprietary client sign-in and production Coder
-mounts have yet to be verified for this setup.
+| Environment | Verification for this setup |
+| --- | --- |
+| macOS arm64 | Native Bash 3.2 fixtures and isolated Python setup and repair using an existing Homebrew Python. Fresh Homebrew package provisioning was outside this run. |
+| Ubuntu 24.04 arm64 | Native-architecture Linux guests covered apt and the pinned gitleaks release, plus network-isolated fresh, upgrade and rerun checks. |
+| Ubuntu amd64 | The CI matrix has an Ubuntu route. This run used arm64 guests. |
+| Intel macOS, WSL, dnf, pacman and apk | Package provisioning was outside this run. |
+
+Proprietary client sign-in and production Coder mounts were outside these
+checks. Native Windows uses the WSL setup path.
