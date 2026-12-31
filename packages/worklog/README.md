@@ -42,7 +42,9 @@ package helpers where they need the script or hook interface. This preserves
 the existing read, write and dry-run semantics and supports existing vaults
 without rewriting their files.
 
-Run `bash tests/run.sh fixtures` (or `bash packages/worklog/tests/run.sh`) for
-Worklog's full fixture suite, and `bash tests/run.sh worklog-skill` for the
-E2E and context checks. The `packages` lane runs `go test`/`go vet` on
-`cmd/worklog` and exercises the installed command in a disposable home.
+Run `bash tests/run.sh fixtures` for routine regressions and
+`bash tests/run.sh worklog-skill` for disposable vault bootstrap and E2E
+checks. Run `bash packages/worklog/tests/run.sh` for the full shell fixture
+suite, or invoke the affected Worklog fixture directly. The `packages`
+lane runs `go test` and `go vet` and exercises the installed command in a
+disposable home.

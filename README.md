@@ -60,7 +60,8 @@ success criteria in the skill. Move task-specific detail to references.
 Run `tests/run.sh static`, then the affected lane (`fixtures`, `worklog-skill`
 or `packages`). Check `bin/leak-guard.sh --tree`. Install test tools from the
 [CI lane setup](.github/workflows/ci.yml), and rerun any required checks that were
-skipped for missing tools.
+skipped for missing tools. `fixtures` covers routine regressions. Run other
+tests from their component's test directory when changing that component.
 
 ## Ecosystem
 
