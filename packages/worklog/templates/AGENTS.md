@@ -4,9 +4,11 @@ Compact vault entrypoint for any session (human or agent) editing `_worklog`.
 
 Keep this vault entry point under 16,000 bytes. The Worklog skill owns the full protocol.
 
-- Quick reference (slugs, FSM, editing rules, hooks, search ladder): `$WORKLOG_BIN/../references/protocol.md`
-- Mode & preamble routing: `$WORKLOG_BIN/../SKILL.md` and `$WORKLOG_BIN/../references/preamble.md`
-- Local vault supplements: [docs/protocol.md](./docs/protocol.md) · [docs/helpers.md](./docs/helpers.md) · [docs/cheatsheet.md](./docs/cheatsheet.md)
+- With the skill installed, use its `SKILL.md` for mode routing and
+  `references/protocol.md` for task edits. In a dotfiles checkout those files
+  are under `skills/worklog/`.
+- With the CLI only, use [the local protocol](docs/protocol.md),
+  [helpers](docs/helpers.md) and [cheatsheet](docs/cheatsheet.md).
 
 ## What this repo owns (single source of truth)
 
@@ -19,22 +21,21 @@ Keep this vault entry point under 16,000 bytes. The Worklog skill owns the full 
 - **Namespace boundary:** edit only `people/$LDAP/`. Other `people/*/` namespaces are read-only.
 - **Slug is the join key:** `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$` (globally unique across `people/*/`). Reference past work by `<slug>` + commit subject prefix, not raw git SHAs.
 - **Minimal frontmatter:** `slug`, `status`, `kind`, `project`, `repos`, `last_updated`, `next_action` plus `## Context`, `## Invariants`, `## Next`. Kinds are additive (Liskov); see `task-schema.json` and `references/protocol.md`.
-- **Status FSM:** `draft → ready → in-progress → in-review → shipping → archived` (plus `blocked`, where `next_action` starts with `Waiting on`). `archived` is terminal (`$WORKLOG_BIN/archive.sh <slug> --reason=...`).
-- **Trailer authority:** `Worklog-Slug:`, `Worklog-Status:`, and `Worklog-PR:` git trailers are authoritative over frontmatter caches. Prefer `$WORKLOG_BIN/checkpoint.sh` and `$WORKLOG_BIN/autosave.sh` over hand-rolled commits.
+- **Status FSM:** `draft → ready → in-progress → in-review → shipping → archived` (plus `blocked`, where `next_action` starts with `Waiting on`). `archived` is terminal (`worklog archive`).
+- **Trailer authority:** `Worklog-Slug:`, `Worklog-Status:`, and `Worklog-PR:` git trailers are authoritative over frontmatter caches. Prefer `worklog checkpoint` and `worklog autosave` over hand-rolled commits.
 - **Sync discipline:** never `git rebase`, `git pull --rebase`, or force-push during normal sync (only explicit maintenance ops like `log-compact.sh` / `cache-purge.sh`).
 
-## Paths & environment
+## Paths and environment
 
-```bash
-WORKLOG_BIN="${WORKLOG_BIN:-$HOME/.claude/skills/worklog/bin}"
-WORKLOG_REPO="${WORKLOG_REPO:?per-clone .envrc must export this}"
-```
-
-Identity (`$LDAP`) resolves per-clone from `WORKLOG_LDAP`, else clone git config / email, else `$USER`. Run `"$WORKLOG_BIN/preamble.sh" --minimal` (or `--full`) per `SKILL.md` before mutating the vault.
+Use the installed `worklog` command from this vault or set `WORKLOG_REPO`.
+Select the clone's environment before running helpers. Namespace comes from
+`WORKLOG_LDAP`, `WORKLOG_NS`, clone Git config, Git email, then `$USER`.
+Use `worklog preamble --light` for a local roster without a pull or cache rebuild.
+The skill owns when to use the other preamble flags.
 
 ## Codex / CLI `worklog` command surface
 
-When the user begins a message with `worklog <subcommand>`, execute the corresponding `$WORKLOG_BIN` workflow rather than describing it (Codex uses `update_plan` wherever Claude Code uses `TaskCreate`):
+When the user begins a message with `worklog <subcommand>`, treat it as an agent workflow request. Use compiled commands for deterministic steps. Codex uses `update_plan` for tracker actions:
 
 - `worklog help`
 - `worklog init [--full|--light]`
@@ -51,6 +52,6 @@ When the user begins a message with `worklog <subcommand>`, execute the correspo
 
 ## Tooling shortlist
 
-- Save / archive: `"$WORKLOG_BIN/checkpoint.sh"`, `"$WORKLOG_BIN/archive.sh"`, `"$WORKLOG_BIN/autosave.sh"`
-- Read / search: `"$WORKLOG_BIN/context.sh"`, `"$WORKLOG_BIN/status.sh"`, `"$WORKLOG_BIN/search.sh"` (uses `rg` with POSIX `grep` fallback)
-- Validate / hooks: `"$WORKLOG_BIN/lint.sh"`, `"$WORKLOG_BIN/install-hooks.sh" --write`
+- Save and archive with `worklog checkpoint`, `worklog autosave` and `worklog archive`.
+- Read with `worklog context`, `worklog status` and `worklog search`.
+- Validate with `worklog lint`; set up hooks with `worklog install-hooks --write`.

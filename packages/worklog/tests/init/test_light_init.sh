@@ -15,9 +15,9 @@ same() {
   [[ "$2" == "$3" ]] || { printf 'FAIL: %s changed\n  before: %s\n  after:  %s\n' "$1" "$2" "$3"; exit 1; }
 }
 
-grep -Fq '`--minimal` (default and `--light`)' "$SKILL_ROOT"
-grep -Fq '`--full` (explicit `--full`)' "$SKILL_ROOT"
-grep -Fq 'Default and `--light` use `preamble.sh --minimal`' "$INIT_MODE"
+grep -Fq 'select the `--light` preamble by default' "$SKILL_ROOT"
+grep -Fq 'An explicit `--full` selects the full preamble' "$SKILL_ROOT"
+grep -Fq 'Default and `--light` use `worklog preamble --light`' "$INIT_MODE"
 grep -Fq 'Do not hydrate `TaskCreate` or `update_plan` before the user selects a task.' "$INIT_MODE"
 if grep -Fq 'for any active task with ≥3 unchecked items' "$INIT_MODE"; then
   echo "FAIL: init still hydrates every multi-step active task"
@@ -73,7 +73,7 @@ same "git status" "$before_status" "$after_status"
 same "kernel cache mtime" "$before_kernel_mtime" "$after_kernel_mtime"
 same "pull stamp mtime" "$before_pull_mtime" "$after_pull_mtime"
 
-echo "ok: --minimal accepted (non-mutating)"
+echo "ok: --minimal leaves a fresh cache and dirty work intact"
 
 # Restore fixture for --light test
 git -C "$TMP" checkout -- .
@@ -93,7 +93,16 @@ same "git status" "$before_status" "$after_status"
 same "kernel cache mtime" "$before_kernel_mtime" "$after_kernel_mtime"
 same "pull stamp mtime" "$before_pull_mtime" "$after_pull_mtime"
 
-echo "ok: --light accepted and behaves identically to --minimal"
+# Exercise the cold cache so a rebuild cannot hide behind a matching mtime.
+mv "$TMP/.cache/compact-kernels.json" "$TMP/seed-kernels.json"
+result="$(WORKLOG_REPO="$TMP" WORKLOG_LDAP=tester "$WORKLOG_BIN/preamble.sh" --light)"
+if [[ -e "$TMP/.cache/compact-kernels.json" ]]; then
+  echo "FAIL: --light rebuilt a missing kernel cache"
+  exit 1
+fi
+grep -Fq 'roster-health: missing' <<< "$result"
+grep -Fq 'light-init' <<< "$result"
+echo "ok: --light uses the raw roster without rebuilding kernels"
 
 # Adversarial: unknown flags must be rejected.
 if "$WORKLOG_BIN/preamble.sh" --bogus >/dev/null 2>&1; then

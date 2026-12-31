@@ -5,7 +5,7 @@ Codex CLI / Codex App use the same `_worklog` repo as Claude Code. The task file
 ## Install
 
 1. **Clone** `_worklog` under `$PROJECTS_DIR/_worklog` (same as Claude — the repo is machine-shared).
-2. **Install the Codex skill file**: install `~/.codex/skills/worklog/SKILL.md` from the exported setup artifact or the current machine's synced skill. It is Codex-native: same protocol and helpers as Claude, but a single-file command surface that maps tracker work to `update_plan` and documents Codex's no-hooks session-end flow.
+2. **Install the Codex skill file**: install `~/.codex/skills/worklog/SKILL.md` from the exported setup artifact or the current machine's synced skill. It is Codex-native: same protocol and helpers as Claude, but a command surface that routes to mode files and maps tracker work to `update_plan` and documents Codex's no-hooks session-end flow.
 3. **`rg --version`** succeeds (required for interactive grep).
 
 ## Compaction / session-end story (manual, not hooked)
@@ -25,7 +25,7 @@ cd $PROJECTS_DIR/_worklog
 "$WORKLOG_BIN/compact-kernels.sh"     # dump per-active-task resume kernels
 ```
 
-On **session start** (Codex), run the minimal preamble first. Its bounded
+On **session start** (Codex), run `worklog preamble --light` first for a roster without pull or rebuild. Its bounded
 roster uses fresh kernel JSON or a read-only raw Markdown fallback. Read
 `_worklog/.cache/compact-kernels.md` only when full detail is needed, then
 re-read the specific `people/<ldap>/active/<slug>.md` you're resuming. The task

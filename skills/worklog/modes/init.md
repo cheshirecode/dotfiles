@@ -1,9 +1,9 @@
 # Mode: `init`
 
-**Routing contract:** Default and `--light` use `preamble.sh --minimal`; only
-explicit `--full` uses `preamble.sh --full`. Select the preamble from the user
-flag before reading this mode. Light init must not pull, autosave, commit, push,
-or rebuild caches.
+**Routing contract:** Default and `--light` use `worklog preamble --light`.
+An explicit `--full` uses `worklog preamble --full`. Select the preamble from the user
+flag before reading this mode. The light preamble can create a namespace.
+It skips pull, autosave, commits, pushes and kernel cache rebuilds.
 
 Onboard a session. Light by default; escalates to a full external scan when drift is detected or the user explicitly asks.
 

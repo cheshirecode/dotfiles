@@ -37,7 +37,8 @@ Read only `modes/<mode>.md` for the selected mode. Use the installed `worklog`
 CLI in the target clone's environment. Read the [preamble reference](references/preamble.md)
 when running a preamble or resolving the clone environment.
 
-- `init`: select `--minimal` (default and `--light`) or `--full` (explicit `--full`).
+- `init`: select the `--light` preamble by default or with `--light`.
+  An explicit `--full` selects the full preamble.
   Follow the mode's bootstrap path if no vault resolves. Read the vault's `AGENTS.md`.
 - `status`, `context`: minimal preamble.
 - `sync`: full preamble. [Sync mode](modes/sync.md) selects the save path and task-writing reference.

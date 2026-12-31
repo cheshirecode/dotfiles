@@ -4,10 +4,11 @@
 # pull / namespace check / kernel roster, all sequenced).
 #
 # Modes:
-#   --minimal   LDAP + projects-dir + namespace + kernel roster. No pull.
-#               Use for status / context / project read-only.
-#   --full      Above + rate-limited git pull (5-min stamp at
-#               .cache/preamble-pull-stamp). Use for init / sync / review.
+#   --light     Resolve namespace and read the roster. Skip pull and kernel rebuild.
+#   --minimal   Same as light, but refresh stale, missing, or mismatched kernels.
+#               Use for status / context / project read-only routes.
+#   --full      Minimal + rate-limited git pull (5-min stamp at
+#               .cache/preamble-pull-stamp). Use when the mode requires sync.
 #   (default)   Same as --full.
 #
 # Output is line-shaped KEY=VAL for the caller (Claude) to parse, followed
@@ -25,7 +26,6 @@ case "$mode" in
   --minimal|--light|--full) ;;
   *) echo "usage: $0 [--minimal|--light|--full]" >&2; exit 2 ;;
 esac
-[[ "$mode" == "--light" ]] && mode="--minimal"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
@@ -107,7 +107,7 @@ printf '\n### roster\n'
 # probe_kernels sets kernel_state (missing|stale|invalid|mismatch|fresh) and the
 # kernel_* numbers. No hook writes the cache any more (2026-12-13; it cost
 # ~0.55 s on every compaction and session end), so a missing, stale or drifted
-# cache is rebuilt here. An invalid cache stays as it is for a person to read.
+# cache is rebuilt in minimal and full mode. An invalid cache stays as it is.
 probe_kernels() {
   kernel_state="missing"
   [[ -f .cache/compact-kernels.json ]] || return 0
@@ -156,15 +156,17 @@ PY
   fi
 }
 probe_kernels
-case "$kernel_state" in
-  missing|stale|mismatch)
-    kernel_was="$kernel_state"
-    if bash "$SCRIPT_DIR/compact-kernels.sh" >/dev/null 2>&1; then
-      printf '# roster-health: rebuilt kernels (was %s)\n' "$kernel_was"
-      probe_kernels
-    fi
-    ;;
-esac
+if [[ "$mode" != "--light" ]]; then
+  case "$kernel_state" in
+    missing|stale|mismatch)
+      kernel_was="$kernel_state"
+      if bash "$SCRIPT_DIR/compact-kernels.sh" >/dev/null 2>&1; then
+        printf '# roster-health: rebuilt kernels (was %s)\n' "$kernel_was"
+        probe_kernels
+      fi
+      ;;
+  esac
+fi
 roster_mode="raw"
 case "$kernel_state" in
   missing)

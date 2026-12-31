@@ -2,25 +2,36 @@
 
 Run helpers from a shell that has the target clone's environment loaded. Prefer `direnv exec "$WORKLOG_REPO" ...` when the clone has `.envrc`; direct `source` is only safe for plain shell exports and may fail on direnv helpers such as `source_up`. Required shape:
 
-- `WORKLOG_REPO` points at the live data repo (`.../_worklog`). **Required for all modes except `help` and `init`.** If no vault resolves (env unset and cwd not inside a clone), `init` runs its bootstrap path ([init bootstrap](../modes/init.md#bootstrap--no-vault-on-this-machine-or-login)); every other mode errors with: `WORKLOG_REPO not set — run from a worklog clone or set it explicitly.`
-- `worklog` is the compiled command from `packages/worklog`. Install it with `bin/install-worklog.sh --cli-only`. Existing `WORKLOG_BIN` overrides still select the helper directory.
-- `WORKLOG_LDAP` is optional but authoritative when set; otherwise helpers read the clone's `git config worklog.namespace`, then git email, then `$USER`. The clone config is what a shell without direnv (hook, agent tool call) sees.
-- `--help` paths must not require any of those variables to be set.
+- Use `WORKLOG_REPO` to select a vault explicitly, or run from inside a clone
+  containing `people/`. If the resolver cannot locate a vault, follow its
+  instruction to set `WORKLOG_REPO` or enter the clone. Init can bootstrap one.
+- Install the compiled command with `bin/install-worklog.sh --cli-only` from
+  the dotfiles root. An explicit `WORKLOG_BIN` can still override its helper directory.
+- Namespace resolution uses `WORKLOG_LDAP`, then `WORKLOG_NS`, then the clone's
+  `worklog.namespace`, Git email, and `$USER`. Clear inherited overrides when
+  switching vaults. Command help needs no vault environment.
 
-## Preamble — single call
+## Preamble
+
+With the clone environment loaded through direnv:
 
 ```bash
 vault=/absolute/path/to/_worklog
-(cd "$vault" && direnv exec . worklog preamble --minimal)
+(cd "$vault" && direnv exec . worklog preamble --light)
 ```
 
-Use the resolved clone path and substitute `--full` when the mode requires it.
-For a clone without `.envrc`, run `worklog preamble --minimal` from that
-clone after loading its environment.
+Use the resolved clone path. Without `.envrc`, enter the clone and run
+`worklog preamble --light` after selecting its environment. Use the mode's flag:
 
-The command emits `LDAP=`, `PROJECTS_DIR=`, `NAMESPACE=`, `PULL=` key/value lines plus a `### roster` block (top 15 active tasks by `last_updated`, one tab-separated line each). Both paths resolve LDAP and inspect the namespace/roster. Full mode additionally handles the rate-limited pull and dirty-tree autosave.
+| Flag | Effects |
+| --- | --- |
+| `--light` | Read the roster from fresh kernels or raw task files. Skip kernel rebuild, autosave and pull. |
+| `--minimal` | Also rebuild missing, stale or mismatched kernels. Skip autosave and pull. |
+| `--full` | Also check for dirty work before a rate-limited pull. Autosave can commit and push before that pull. |
 
-Skip re-invocation within the same session — preamble.sh is idempotent but the tool turns aren't free.
+All flags can create a missing namespace. Output includes `LDAP=`,
+`PROJECTS_DIR=`, `NAMESPACE=`, `PULL=` and a roster of up to 15 active tasks.
+Skip repeating the preamble in the same session.
 
 ### Tracker hydration (after preamble)
 
