@@ -196,6 +196,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdTelemetry(ctx, args[1:], deps)
 	case "cycle":
 		return cmdCycle(ctx, args[1:], deps)
+	case "revive":
+		return cmdRevive(ctx, args[1:], deps)
 	case "stop":
 		return cmdStop(ctx, args[1:], deps)
 	case "close":
@@ -264,6 +266,8 @@ func printUsage(w io.Writer) {
   tree [--all] [--json]          Show fleet parent/child lineage hierarchy
   telemetry NAME [--json]        Read per-harness context/idle telemetry
   cycle NAME [opts]              Stateless respawn preserving lineage/worktree/gen
+  revive LINEAGE [--dry-run] [--json]
+                                 Resume a closed local lineage in a new tab (ADR-0016)
   stop NAME                      Interrupt a session's current turn
   close [--cascade] NAME         Kill and remove a session (refuses die_with_parent children)
   report [progress|blocked|done|failed] MSG... | --file PATH|-
