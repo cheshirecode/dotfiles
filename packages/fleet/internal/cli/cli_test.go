@@ -4454,6 +4454,141 @@ func TestWave4_CutoverDriftStoreBodyAndSweepPrune(t *testing.T) {
 	})
 }
 
+type failingLSRunner struct{}
+
+func (failingLSRunner) Run(_ context.Context, _ string, _ ...string) ([]byte, []byte, int, error) {
+	return nil, []byte("hc ls unavailable"), 1, nil
+}
+
+func TestCmdSweep_LivePeers(t *testing.T) {
+	t.Parallel()
+
+	seed := func(t *testing.T, stateDir string) {
+		t.Helper()
+		staleAt := time.Now().UTC().Add(-25 * time.Hour).Format(time.RFC3339)
+		entries := []mail.Message{
+			{ID: "m-dead-note", From: "dead-peer", To: "lin-target", Kind: "note", Body: "stale note from dead peer", CreatedAt: staleAt},
+			{ID: "m-dead-ask", From: "dead-peer", To: "lin-target", Kind: "ask", Body: "stale ask from dead peer", CreatedAt: staleAt},
+			{ID: "m-live-addr", From: "t14m", To: "lin-target", Kind: "note", Body: "stale note from live addr", CreatedAt: staleAt},
+			{ID: "m-live-name", From: "live-worker", To: "lin-target", Kind: "note", Body: "stale note from live name", CreatedAt: staleAt},
+			{ID: "m-live-lineage", From: "lin-live", To: "lin-target", Kind: "note", Body: "stale note from live lineage", CreatedAt: staleAt},
+		}
+		for _, m := range entries {
+			if _, err := mail.Append(stateDir, "lin-target", m); err != nil {
+				t.Fatalf("append %s: %v", m.ID, err)
+			}
+		}
+	}
+
+	readAcked := func(t *testing.T, stateDir string) map[string]bool {
+		t.Helper()
+		msgs, err := mail.Inbox(stateDir, "lin-target", false)
+		if err != nil {
+			t.Fatalf("inbox: %v", err)
+		}
+		got := make(map[string]bool, len(msgs))
+		for _, m := range msgs {
+			got[m.ID] = m.Acked
+		}
+		return got
+	}
+
+	t.Run("auto-acks stale departed peer mail and preserves live identities", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.lsJSON = `{"terminals":[{"address":"t14m","name":"live-worker","state":"live","labels":{"fleet.lineage":"lin-live"}}]}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		stateDir := config.StateDir(deps.Getenv)
+		seed(t, stateDir)
+
+		if rc := Run(context.Background(), []string{"sweep", "--json"}, deps); rc != 0 {
+			t.Fatalf("sweep rc=%d stderr=%q", rc, stderr.String())
+		}
+		var rep struct {
+			AutoAckedMail int `json:"auto_acked_mail"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal sweep report: %v\nraw: %s", err, out.String())
+		}
+		if rep.AutoAckedMail != 1 {
+			t.Fatalf("auto_acked_mail = %d, want 1", rep.AutoAckedMail)
+		}
+		gotAcked := readAcked(t, stateDir)
+		wantAcked := map[string]bool{
+			"m-dead-note":    true,
+			"m-dead-ask":     false,
+			"m-live-addr":    false,
+			"m-live-name":    false,
+			"m-live-lineage": false,
+		}
+		for id, want := range wantAcked {
+			if got, ok := gotAcked[id]; !ok || got != want {
+				t.Fatalf("message %s acked=%v (present=%v), want %v", id, got, ok, want)
+			}
+		}
+	})
+
+	t.Run("skips auto-ack when hc list fails", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		deps, out, stderr := testDeps(newMockHC(), map[string]string{
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		deps.Client = hc.New(failingLSRunner{})
+		stateDir := config.StateDir(deps.Getenv)
+		seed(t, stateDir)
+
+		if rc := Run(context.Background(), []string{"sweep", "--json"}, deps); rc != 0 {
+			t.Fatalf("sweep rc=%d stderr=%q", rc, stderr.String())
+		}
+		var rep struct {
+			AutoAckedMail int `json:"auto_acked_mail"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal sweep report: %v\nraw: %s", err, out.String())
+		}
+		if rep.AutoAckedMail != 0 {
+			t.Fatalf("auto_acked_mail = %d, want 0 when hc ls fails", rep.AutoAckedMail)
+		}
+		gotAcked := readAcked(t, stateDir)
+		if gotAcked["m-dead-note"] {
+			t.Fatalf("m-dead-note was auto-acked despite hc ls failure")
+		}
+	})
+
+	t.Run("skips auto-ack on dry run", func(t *testing.T) {
+		t.Parallel()
+		stateHome := t.TempDir()
+		mock := newMockHC()
+		mock.lsJSON = `{"terminals":[]}`
+		deps, out, stderr := testDeps(mock, map[string]string{
+			"XDG_STATE_HOME": stateHome,
+		}, map[string]bool{"hc": true})
+		stateDir := config.StateDir(deps.Getenv)
+		seed(t, stateDir)
+
+		if rc := Run(context.Background(), []string{"sweep", "--dry-run", "--json"}, deps); rc != 0 {
+			t.Fatalf("sweep dry-run rc=%d stderr=%q", rc, stderr.String())
+		}
+		var rep struct {
+			AutoAckedMail int `json:"auto_acked_mail"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal sweep report: %v\nraw: %s", err, out.String())
+		}
+		if rep.AutoAckedMail != 0 {
+			t.Fatalf("dry-run auto_acked_mail = %d, want 0", rep.AutoAckedMail)
+		}
+		gotAcked := readAcked(t, stateDir)
+		if gotAcked["m-dead-note"] {
+			t.Fatalf("m-dead-note was auto-acked during --dry-run")
+		}
+	})
+}
+
 func TestADR0017_MailInboxTextMarksShownAndCapsBodies(t *testing.T) {
 	t.Parallel()
 	stateHome := t.TempDir()

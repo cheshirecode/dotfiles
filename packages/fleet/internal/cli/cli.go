@@ -5378,11 +5378,20 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 		}
 	}
 	liveLineages := map[string]bool{}
+	var livePeers map[string]bool
 	if deps.Client != nil {
 		if terms, err := deps.Client.List(ctx, false); err == nil {
+			livePeers = map[string]bool{}
 			for _, t := range terms {
-				if lin := t.Labels["fleet.lineage"]; lin != "" {
+				if lin := strings.TrimSpace(t.Labels["fleet.lineage"]); lin != "" {
 					liveLineages[lin] = true
+					livePeers[lin] = true
+				}
+				if addr := strings.TrimSpace(t.Address); addr != "" {
+					livePeers[addr] = true
+				}
+				if name := strings.TrimSpace(t.Name); name != "" {
+					livePeers[name] = true
 				}
 			}
 		}
@@ -5393,6 +5402,7 @@ func cmdSweep(ctx context.Context, args []string, deps Deps) int {
 		WorklogDir:     worklogDir,
 		StateDir:       stateDir,
 		LiveLineages:   liveLineages,
+		LivePeers:      livePeers,
 		PinnedLineages: pinnedLineagesFromScript(deps),
 	})
 	if err != nil {
