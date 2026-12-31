@@ -3,6 +3,13 @@
 Status: Accepted
 Date: 2026-12-30
 
+## Current clone recovery
+
+Use the instructions printed by [the recovery helper](../../bin/post-rewrite-prompt.sh)
+for the safety ref associated with the rewrite. Confirm the rewrite completed
+and verify the intended tree changes against that ref before resetting a
+destination clone. Commit or stash local edits before following the reset instructions.
+
 ## Context
 
 Normal `_worklog` synchronization forbids `git rebase` and force-pushing because multiple machines share the journal. However, two real maintenance problems require bounded history rewrites in single-committer windows: (1) high-frequency `<slug>: checkpoint` bursts bloating `git log` noise; and (2) historical `.cache/` files committed before `.cache/` was gitignored, which caused `git rebase` to fail twice on 2026-04-27 with "untracked working tree files would be overwritten". On the same day, an earlier `git filter-repo --commit-callback` path in `log-compact.sh --apply` discarded file changes from 613 unrelated commits, establishing strict safety requirements for every rewrite tool.
