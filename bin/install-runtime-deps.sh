@@ -98,7 +98,7 @@ runtime_marker="$DOTFILES_PYTHON_HOME/.dotfiles-managed"
 runtime_marker_value="dotfiles-python-runtime-v1"
 
 check_runtime_ownership() {
-  local link rel
+  local link rel target
   dotfiles_has_python_runtime || return 0
   if [[ ! -d "$DOTFILES_PYTHON_HOME" || -L "$DOTFILES_PYTHON_HOME" ||
         ! -f "$runtime_marker" || -L "$runtime_marker" ||
@@ -109,8 +109,15 @@ check_runtime_ownership() {
   while IFS= read -r -d '' link; do
     rel="${link#"$DOTFILES_PYTHON_HOME/"}"
     case "$rel" in
-      bin/python|bin/python3|bin/$'\317\200'thon) continue ;;
+      bin/python|bin/python3) continue ;;
       bin/python3.*) [[ "$rel" =~ ^bin/python3\.[0-9]+$ ]] && continue ;;
+      bin/*)
+        # Homebrew can add extra interpreter aliases whose targets stay in bin.
+        target="$(readlink "$link")"
+        if [[ "$rel" == "bin/${link##*/}" && "$target" =~ ^python3(\.[0-9]+)?$ ]]; then
+          continue
+        fi
+        ;;
       lib64) [[ "$(readlink "$link")" == lib ]] && continue ;;
     esac
     echo "install-runtime-deps: preserving unexpected symlink $link. Inspect and move it aside before retrying." >&2
@@ -119,16 +126,15 @@ check_runtime_ownership() {
 }
 
 claim_python_runtime() {
-  local parent lock
+  local parent
   parent="$(dirname "$DOTFILES_PYTHON_HOME")"
   mkdir -p "$parent"
-  lock="$parent/.python-setup-lock"
-  if ! mkdir "$lock"; then
-    echo "install-runtime-deps: Python setup is locked at $lock. If no setup is running, remove the empty lock directory and retry." >&2
+  runtime_lock="$parent/.python-setup-lock"
+  if ! mkdir "$runtime_lock"; then
+    echo "install-runtime-deps: Python setup is locked at $runtime_lock. If no setup is running, remove the empty lock directory and retry." >&2
     return 1
   fi
-  # shellcheck disable=SC2064  # ref to this function's local lock path
-  trap "rmdir $(printf '%q' "$lock")" EXIT
+  trap 'rmdir "$runtime_lock"' EXIT
   check_runtime_ownership
   if ! dotfiles_has_python_runtime; then
     mkdir "$DOTFILES_PYTHON_HOME"
@@ -251,7 +257,7 @@ if (( python_needed || ${#missing[@]} )); then
     managed_python="$DOTFILES_PYTHON_HOME/bin/python3"
     # venv preserves existing interpreter aliases on a rerun. Remove stale
     # aliases it owns so it can recreate them with this base Python.
-    for alias_path in "$DOTFILES_PYTHON_HOME/bin"/python{,3,3.*} "$DOTFILES_PYTHON_HOME/bin/"$'\317\200'thon; do
+    for alias_path in "$DOTFILES_PYTHON_HOME/bin"/python{,3,3.*}; do
       if [[ -L "$alias_path" && ! "$alias_path" -ef "$base_python" ]]; then
         unlink "$alias_path"
       fi
