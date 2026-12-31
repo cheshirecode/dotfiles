@@ -1,0 +1,56 @@
+# 0019: Shared frontmatter helper
+
+Status: Proposed
+Date: 2026-12-30
+
+## Context
+
+`/tmp/worklog-bin-audit.md` (§2b, §3) documented heavy duplication of YAML frontmatter parsing and task metadata normalization across `skills/worklog/bin/`:
+
+- `yaml.safe_load` is called independently in **9 scripts**: `_claim.py`, `_index.py`, `_init_scan.py`, `_integrity.py`, `_lint.py`, `_project.py`, `_reconcile_pr.py`, `_task_context.py`, and `okf.py`.
+- `FRONTMATTER_RE` (`^---\n...\n---\n`) is duplicated across **10 files** (adding `auto-slug-link.py` and `_embed.py`) with subtle delimiter/newline differences.
+- `parse_task_file` is duplicated across `_index.py:35`, `_init_scan.py:24`, and `_task_context.py:9` (with diverging `Path` vs `str` signatures).
+- `_ensure_list`, `_parse_pr_numbers`, and `ENG_RE` (`\bENG-\d+\b`) are duplicated verbatim between `_index.py` and `_init_scan.py`.
+
+Unconditional top-level `import yaml` also adds **+18.7 ms** median cold-start latency (`38.5 ms` vs `19.8 ms` bare `python3`).
+
+## Decision
+
+1. **Extract `skills/worklog/bin/_frontmatter.py` *(planned)*.** Export a single parse contract:
+   - `FRONTMATTER_RE`, `ENG_RE`, `split_frontmatter(text) -> tuple[str | None, str]`
+   - `parse_frontmatter(raw_yaml) -> dict[str, Any]`
+   - `parse_task_file(path: pathlib.Path)` and `parse_task_text(text: str)` (explicitly separating path vs text callers)
+   - `ensure_list(value)` and `parse_pr_numbers(value)`
+2. **Lazy `yaml` import + conservative stdlib fast path *(planned)*.** Do not `import yaml` at module import time. Parse flat `key: value` / quoted scalar / inline flow-list headers in stdlib, falling back immediately to lazy `import yaml; yaml.safe_load(...)` on any nested indentation, block sequence (`- item`), block scalar (`|`, `>`), anchor/alias (`&`, `*`), inline mapping (`{...}`), or ambiguous quoting.
+3. **Phased adoption *(planned)*.**
+   - **Phase 1:** migrate `_index.py`, `_init_scan.py`, and `_task_context.py` (~120–180 lines / ~4–6 KB deduplicated).
+   - **Phase 2 (follow-on):** adopt `split_frontmatter` / `FRONTMATTER_RE` in `_claim.py`, `_lint.py`, and `okf.py`, while keeping `_lint.py`'s `_strict_yaml()` validator and `_claim.py`'s round-trip writer intact.
+
+## Edge Cases & Failure Modes
+
+- **Stdlib fast-path divergence from PyYAML:** Subtle YAML types (booleans like `yes`/`no`, unquoted `YYYY-MM-DD` dates parsed as `datetime.date` by `yaml.safe_load`, colons inside unquoted strings, escaped quotes) can silently disagree with `yaml.safe_load`. The fast path must restrict itself to provably equivalent flat constructs and fall back to PyYAML on any ambiguity.
+- **Malformed frontmatter tolerance vs strictness:** `_init_scan.py` intentionally uses a permissive line fallback on `yaml.YAMLError` ([ADR-0014](0014-cold-start-external-scan-and-dedup.md)), whereas `_lint.py` must reject malformed YAML ([ADR-0007](0007-integrity-gate-strict-yaml-and-boundary-lint.md)). `_frontmatter.py` must expose strict parsing by default and require explicit opt-in for permissive fallback.
+- **Files with CRLF or missing trailing newline after closing `---`:** `okf.py` matches `\n---\n?` while `_index.py` matches `\n---\n`; `split_frontmatter` must handle end-of-file closing delimiters cleanly without corrupting body-only rewriters like `auto-slug-link.py`.
+
+## Alternatives and consequences
+
+- **Keep independent parsers in each script:** Zero migration effort, but guarantees continued drift and preserves +18.7 ms PyYAML overhead everywhere.
+- **Always call `yaml.safe_load` with no stdlib fast path:** Still deduplicates ~120–180 lines (safe fallback if real vault files routinely contain nested `related:` / `claim:` blocks that trigger PyYAML anyway).
+- **Consequence:** Single parse contract across `skills/worklog/bin/` and lower cold-start cost on flat task headers, contingent on differential equivalence tests against `yaml.safe_load`.
+
+## Non-Goals
+
+- Changing `skills/worklog/task-schema.json` ([ADR-0002](0002-task-schema-kinds-and-lifecycle.md)).
+- Replacing `_lint.py`'s strict validation or modifying frozen `_project.py` ([ADR-0010](0010-claims-locking-and-project-runner-freeze.md)).
+
+## Verification
+
+- Differential unit tests under `skills/worklog/tests/frontmatter/` asserting exact equality between `_frontmatter.parse_frontmatter` and `yaml.safe_load` across all task fixtures and edge cases (dates, booleans, colons, block lists, nested `claim:` maps, malformed YAML).
+- Assertion that `"yaml" not in sys.modules` on flat-header fixtures.
+- Existing `skills/worklog/tests/{frontmatter,init,lint,okf}/` suites pass unchanged.
+
+## Evidence / History
+
+- `/tmp/worklog-bin-audit.md` (§2b, §3, §4 Rank 4).
+- `3386c14` (`933f882`), `18a1c5a`.
+- Builds on [ADR-0007](0007-integrity-gate-strict-yaml-and-boundary-lint.md), [ADR-0008](0008-okf-sync-and-auto-slug-link.md), [ADR-0014](0014-cold-start-external-scan-and-dedup.md).
