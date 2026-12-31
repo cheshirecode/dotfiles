@@ -13,10 +13,10 @@
 #   -- @params: key=val, key=val   (optional)
 #   -- @max-rows: 1000             (optional; default 1000)
 #
-# PII rule (enforced on `run` + `new`):
+# PII rule (enforced on `run`; `new` writes a fixed scaffold):
 #   No literal email addresses, no /^[A-Za-z0-9+/=]{20,}$/ tokens
 #   (catches base64-encoded user_id / org_id pasted directly).
-#   Use parameters via `bq --parameter=name:STRING:value` if you need them.
+#   Parameterized queries require a separate bq invocation with --parameter.
 #
 # Usage:
 #   bin/sql.sh list [<slug>]                   list saved queries

@@ -20,7 +20,7 @@ flowchart LR
 
 1. **Per-slug SQL library (`skills/worklog/bin/sql.sh`).** Manages `queries/<slug>/<name>.sql` via `list`, `show`, `run [--no-cache]`, and `new`.
 2. **Required metadata headers.** `-- @env: prod|staging` and `-- @description: <one-liner>` are required; `-- @params:` and `-- @max-rows:` (default `1000`) are optional.
-3. **PII safety gate on `new` and `run`.** Blocks literal emails and `>=20`-char base64 tokens (`/^[A-Za-z0-9+/=]{20,}$/`), requiring runtime `bq --parameter=name:STRING:value`.
+3. **PII safety gate on `run`.** Blocks literal emails and `>=20`-char base64 tokens (`/^[A-Za-z0-9+/=]{20,}$/`). The `new` command writes a fixed scaffold. Parameterized queries require a separate `bq` invocation with `--parameter`.
 4. **Path-keyed result cache.** Stores JSON output in gitignored `.cache/queries/<slug>/<name>.json` for reviewer reproducibility; `--no-cache` forces fresh execution.
 
 ## Edge Cases & Failure Modes

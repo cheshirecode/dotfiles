@@ -8,7 +8,7 @@
 #
 # Subcommands:
 #   new <slug>                Create a project task file + child task stubs.
-#                             Reads optional tasks-JSON from stdin or --tasks-json=.
+#                             Requires tasks JSON from stdin or --tasks-json=.
 #                             Required: --goal, --objective. Optional:
 #                             --stale-after=30m, --adopt, --dry-run.
 #   add-child <project> <child>

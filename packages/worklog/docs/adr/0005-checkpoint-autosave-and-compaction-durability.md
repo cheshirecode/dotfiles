@@ -28,7 +28,7 @@ sequenceDiagram
    - **Audit-trail layer (`checkpoint.sh` + `checkpoint-batch.sh`):** per-slug (or atomic multi-slug JSON-stdin) commit running `okf.py`, `_claim.py tick`, `auto-slug-link.py`, `_integrity.py`, `lint.sh`, trailers, and `push_with_retry`.
 2. **One-shot preamble (`preamble.sh`).** Emits `KEY=VAL` + top-15 `### roster` (`--minimal`/`--light` offline; `--full` adds 5-min `.cache/preamble-pull-stamp` pull + `detect_dirty_worklog`).
 3. **On-demand resume kernels (`.cache/compact-kernels.{md,json}`).** Single ~300 ms Python pass (`compact-kernels.sh`, replacing ~2.86 s per-slug loop). Removed from hooks on 2026-12-13 (saved ~0.55 s/hook); `preamble.sh` rebuilds when >1h stale and falls back to raw Markdown if absent.
-4. **Offline `context.sh` vs opt-in `verify-refs.sh`.** `context.sh` (`resume`/`review`/`compact`, `worklog-context/v1`) stays local/offline for recovery. `verify-refs.sh` is opt-in and network-bound (`!NNNN` / `KEY-NNNN`), exiting `3` on stale refs and degrading to `unchecked` (exit `0`) without tokens.
+4. **Offline recovery context.** `context.sh --for=compact` (`worklog-context/v1`) stays local. Resume and review may query GitHub for linked PRs when a repository resolves. The local task and commit context remains available if enrichment fails. The separate `verify-refs.sh` check is opt-in and network-bound (`!NNNN` / `KEY-NNNN`), exiting `3` on stale refs and degrading to `unchecked` (exit `0`) without tokens.
 5. **Watermark transcript capture (`_dump_transcript.py`).** Appends only Claude JSONL messages newer than `mtime(transcripts/<slug>.md)` on status flip or archive.
 
 ## Edge Cases & Failure Modes

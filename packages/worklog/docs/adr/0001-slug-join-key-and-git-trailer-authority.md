@@ -19,7 +19,7 @@ erDiagram
 ```
 
 1. **Slug as universal join key (grep is the index).** Every task carries a globally unique slug across `people/*/` matching `^(eng-\d+-)?[a-z0-9]+(-[a-z0-9]+)*$` (lowercase kebab, 1–4 tokens, ≤30 chars; optional `eng-<N>-` prefix when Linear ID is known; no `wip-`). Literal grep joins all surfaces without a bridge DB.
-2. **Git trailer authority over frontmatter cache.** `Worklog-PR:` trailers in git log win over frontmatter `pr:` (`_reconcile_pr.py`, `_status.py`, `_context.py`). Commits emit `Worklog-{Slug,Status,Kind,Linear,Project,PR,Previous-Slug}:` via `checkpoint.sh`, `checkpoint-batch.sh`, and `archive.sh`.
+2. **Git trailer authority over frontmatter cache.** `Worklog-PR:` trailers in git log win over frontmatter `pr:` (`_reconcile_pr.py`, `_status.py`, `_context.py`). Resume and review context use PR trailers whose `Worklog-Slug:` includes the exact task slug. When no applicable PR trailer exists, they can use the cached frontmatter PR numbers. Checkpoint and archive emit task PR trailers. Batch checkpoint emits slug and status trailers and updates each task's PR cache.
 3. **No SHA navigation.** History rewrites ([ADR-0013](0013-history-rewrite-and-recovery-safety.md)) change SHAs; cite `<slug> + commit subject prefix` (≤80 chars; meta commits use `protocol:`, `bin:`, `docs:`).
 4. **Commit-time enforcement (`git-hooks/commit-msg`).** Blocks invalid `Worklog-Status:` values, unresolved `Worklog-Slug:` trailers (suggesting close matches via `slug.sh`), and paired `Worklog-Status:` vs frontmatter `status:` mismatches.
 5. **Rename trail.** Active renames (`status != archived`) use `checkpoint.sh <new> --rename=<old>`, emitting `Worklog-Previous-Slug: <old>`.

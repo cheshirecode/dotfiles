@@ -31,7 +31,7 @@ flowchart LR
 - **Unmerged closed PRs:** Closing a PR without merging does **not** auto-archive or flip the task to `shipping`, because the author may reopen or open a replacement PR.
 - **Abandoned/declined archives with closed-unmerged PRs:** `_reconcile_pr.py` tracks `NON_SHIPPING_ARCHIVE_REASONS = {"abandoned", "declined"}` so archived tasks whose PRs were closed without merging are not misreported as state drift.
 - **Stale `in-review` without PR linkage:** `_lint.py --cross-task` flags tasks sitting in `in-review` >14 days with no `Worklog-PR:` trailer in git log, catching hand-flipped tasks that never linked a PR.
-- **Sequential `gh pr view` timeouts in `_context.py`:** `_context.py:83` invokes `gh pr view` sequentially per linked PR (10 s timeout each); tasks linking many PRs incur additive network wait during `context.sh --for=resume` (whereas `--for=compact` omits PR queries entirely).
+- **Context PR enrichment:** Resume and review use same-task `Worklog-PR:` trailers, with cached frontmatter links as a fallback when no applicable trailer exists. They attempt `gh pr view` for each link with one resolved repository, with a 10 s timeout per query. Missing, ambiguous, or unavailable enrichment leaves the local context usable. Compact remains offline.
 
 ## Alternatives and consequences
 

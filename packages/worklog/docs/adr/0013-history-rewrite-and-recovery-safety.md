@@ -38,7 +38,7 @@ flowchart TD
 
 - **Forbid all history rewrites permanently:** Rejected — historical `.cache/` commits would permanently break rebase recovery and checkpoint bursts would permanently clutter `git log`.
 - **Rely on manual ad-hoc `git filter-repo` / `rebase` commands:** Rejected — error-prone and omits safety tags and cross-machine recovery prompts.
-- **Consequence:** Rewrites are dry-run-first, remote-tagged, tree-fingerprint-verified, and paired with deterministic multi-machine recovery instructions.
+- **Consequence:** Rewrites are dry-run-first and remote-tagged. The compaction fixture verifies the final tree fingerprint. Cache purge deliberately changes tracked cache paths. The recovery prompt identifies the safety ref so the operator can verify the intended tree changes before syncing another clone.
 
 ## Evidence / History
 

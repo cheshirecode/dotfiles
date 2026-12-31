@@ -34,7 +34,7 @@ stateDiagram-v2
 
 - **Setting `status: archived` via `checkpoint.sh`:** Explicitly rejected; writing frontmatter alone strands the file in `active/`, violating state/directory consistency (`_lint.py` warns on `archive/` files whose `status != archived` and vice versa).
 - **Editing an archived task via MCP:** `memory_checkpoint` resolves across both `active/` and `archive/` and refuses edits to `archive/` files (`archived tasks are a closed record`). Post-ship regressions open a new task with `reopens: <old-slug>`.
-- **`commit-msg` vs `task-schema.json` `ready` gap:** Note that `git-hooks/commit-msg` currently hardcodes a 6-value `valid_status` case statement omitting `ready`; any commit emitting `Worklog-Status: ready` would hit `commit-msg` rejection unless synchronized with `task-schema.json`.
+- **Ready checkpoints:** The single and batch checkpoint commands accept `ready`, and the installed hook checks its trailer against task frontmatter. Standup and grouped status output both include ready tasks.
 - **Missing `summary:` on archive:** `archive.sh` warns when `--summary` is omitted (five historical archived tasks lacked summaries), while MCP `memory_archive` requires a non-empty `summary` string.
 - **Schema resolution in tests:** `server.js` checks `WORKLOG_TASK_SCHEMA`, then `WORKLOG_BIN/../task-schema.json`, then sibling `skills/worklog/task-schema.json`, allowing test harnesses to point `WORKLOG_BIN` at a probe directory without duplicating the schema.
 
