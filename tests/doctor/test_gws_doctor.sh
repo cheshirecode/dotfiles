@@ -35,7 +35,7 @@ case "${1:-} ${2:-}" in
         echo '{"emailAddress":"user@example.com","messagesTotal":10,"threadsTotal":5}'
         exit 0 ;;
       sleep)
-        exec sleep 3 ;;
+        exec python3 "$MOCKDIR/hanging-probe.py" "$MOCKDIR" "$1" ;;
       badjson)
         echo '{"unexpected":true}'
         exit 0 ;;
@@ -51,7 +51,7 @@ case "${1:-} ${2:-}" in
         echo '{"files":[{"id":"1","name":"sample","mimeType":"text/plain"}]}'
         exit 0 ;;
       sleep)
-        exec sleep 3 ;;
+        exec python3 "$MOCKDIR/hanging-probe.py" "$MOCKDIR" "$1" ;;
       forbidden)
         echo "Using keyring backend: keyring"
         echo '{"error":{"code":403,"message":"The user has not granted the app access to the file.","reason":"appNotAuthorizedToFile"}}'
@@ -66,6 +66,23 @@ case "${1:-} ${2:-}" in
 esac
 STUB
 chmod +x "$BIN/gws"
+
+cat > "$BIN/hanging-probe.py" <<'PY'
+import os, signal, sys, time
+from pathlib import Path
+
+directory, api = sys.argv[1:]
+if os.fork() == 0:
+    def terminated(_signum, _frame):
+        Path(directory, api + "-child-terminated").touch()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, terminated)
+    Path(directory, api + "-child-started").touch()
+    time.sleep(4)
+    sys.exit(0)
+os.wait()
+PY
 
 make_creds() {
   local dir="$1"
@@ -110,6 +127,15 @@ run_doc sleep sleep "$CFG" 1
 elapsed_s=$(( $(date +%s) - start_s ))
 check "hanging probes hit timeout and exit 1" \
   "$([ "$LAST_RC" = 1 ] && [ "$elapsed_s" -le 4 ] && grep -Fq 'gmail failed (timed out after 1s); drive failed (timed out after 1s)' <<< "$LAST_OUT" && echo 0 || echo 1)"
+
+check "both timed-out probes terminate their child processes" \
+  "$([ -e "$BIN/gmail-child-started" ] && [ -e "$BIN/drive-child-started" ] && \
+    [ -e "$BIN/gmail-child-terminated" ] && [ -e "$BIN/drive-child-terminated" ] && echo 0 || echo 1)"
+
+run_doc ok ok "$CFG" 2s
+check "timeout accepts a seconds suffix" "$([ "$LAST_RC" = 0 ] && echo 0 || echo 1)"
+run_doc ok ok "$CFG" 0
+check "zero disables the timeout" "$([ "$LAST_RC" = 0 ] && echo 0 || echo 1)"
 
 # 6. missing-creds: empty GWS_CONFIG_DIR -> exit 1 without invoking APIs
 EMPTY_CFG="$TMP/empty-cfg"
