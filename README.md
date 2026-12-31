@@ -33,8 +33,9 @@ Back up local configuration. From the checkout root, use Bash and check
 [the Python and PyYAML prerequisite](SETUP-CLAUDE.md#prerequisites) before
 `bin/install.sh --dry-run`. Run `bin/install.sh` to install dependencies,
 default skills, OpenCode agents and Fleet hooks. Go 1.24 or newer is needed
-to build Worklog and Fleet. Install and start [herdr-core](https://herdr.dev/core/)
-before the full Fleet setup. On a fresh shell, put `$HOME/.local/bin` on PATH
+to build Worklog and Fleet. Full Fleet setup needs a running [herdr-core](https://herdr.dev/core/)
+and a supported harness such as Codex or OpenCode on PATH. On a fresh shell,
+put `$HOME/.local/bin` on PATH
 if your shell profile has not added it. Keep credentials
 [local](docs/machine-local-secrets.md).
 
