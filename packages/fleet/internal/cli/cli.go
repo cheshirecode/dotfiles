@@ -1977,6 +1977,42 @@ func defaultCommandTabName(argv []string) string {
 	return name
 }
 
+// DefaultMaxCmdTabs caps concurrent live fleet.kind=cmd tabs spawned by
+// `fleet run` to prevent command-tab storms. Override via MAX_CMD_TABS env
+// var (non-negative integer; 0 disables the cap).
+const (
+	DefaultMaxCmdTabs = 16
+	EnvMaxCmdTabs     = "MAX_CMD_TABS"
+)
+
+func resolveMaxCmdTabs(getenv func(string) string) (int, error) {
+	raw := ""
+	if getenv != nil {
+		raw = strings.TrimSpace(getenv(EnvMaxCmdTabs))
+	}
+	if raw == "" {
+		return DefaultMaxCmdTabs, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer, got %q", EnvMaxCmdTabs, raw)
+	}
+	return n, nil
+}
+
+func countCmdTerminals(terms []hc.Terminal) int {
+	n := 0
+	for _, term := range terms {
+		if term.State != "" && term.State != "live" {
+			continue
+		}
+		if term.Labels["fleet.kind"] == "cmd" {
+			n++
+		}
+	}
+	return n
+}
+
 func cmdRun(ctx context.Context, args []string, deps Deps) int {
 	var (
 		tabName string
@@ -2058,7 +2094,7 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 		case arg == "--json":
 			jsonOut = true
 		case arg == "-h", arg == "--help":
-			_, _ = fmt.Fprintln(deps.Stdout, "usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>")
+			_, _ = fmt.Fprintf(deps.Stdout, "usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>\n\nEnv:\n  %s=N   Max concurrent live fleet.kind=cmd tabs (default %d; 0 disables)\n", EnvMaxCmdTabs, DefaultMaxCmdTabs)
 			return 0
 		default:
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: unknown option %s (put command after --)\n", arg)
@@ -2068,6 +2104,20 @@ func cmdRun(ctx context.Context, args []string, deps Deps) int {
 	if !hasDoubleDash || len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		_, _ = fmt.Fprintln(deps.Stderr, "fleet: run: usage: fleet run [--tab-name NAME] [--name NAME] [--cwd DIR] [--space ID | --no-space] [--on MACHINE] [--label K=V] [--json] -- <command...>")
 		return 2
+	}
+
+	maxCmdTabs, err := resolveMaxCmdTabs(deps.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: %v\n", err)
+		return 2
+	}
+	if maxCmdTabs > 0 {
+		if liveTerms, listErr := deps.Client.List(ctx, false); listErr == nil {
+			if liveCmd := countCmdTerminals(liveTerms); liveCmd >= maxCmdTabs {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: run: refused: live fleet.kind=cmd tab count %d reached %s %d (override with %s=N or 0 to disable)\n", liveCmd, EnvMaxCmdTabs, maxCmdTabs, EnvMaxCmdTabs)
+				return 3
+			}
+		}
 	}
 
 	_, parentSpace, parentLineage := parentContext(ctx, "", deps)
@@ -2442,12 +2492,20 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		if prNum != "" {
 			ghArgs = []string{"pr", "checks", prNum, "--watch"}
 		} else {
-			ghArgs = []string{"run", "watch", runID}
+			ghArgs = []string{"run", "watch", runID, "--exit-status"}
 		}
 		if repo != "" {
 			ghArgs = append(ghArgs, "--repo", repo)
 		}
-		stdout, stderr, code, err := deps.ExecCmd(ctx, "gh", ghArgs...)
+		bin := "gh"
+		execArgs := ghArgs
+		if wd, err := deps.Getwd(); err == nil && wd != "" {
+			if _, statErr := os.Stat(filepath.Join(wd, ".envrc")); statErr == nil {
+				bin = "direnv"
+				execArgs = append([]string{"exec", ".", "gh"}, ghArgs...)
+			}
+		}
+		stdout, stderr, code, err := deps.ExecCmd(ctx, bin, execArgs...)
 		if len(stdout) > 0 {
 			_, _ = deps.Stdout.Write(stdout)
 		}
