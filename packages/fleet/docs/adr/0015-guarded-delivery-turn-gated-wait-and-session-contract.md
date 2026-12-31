@@ -1,6 +1,6 @@
 # 0015: Guarded delivery, turn-gated wait, and session contract
 
-Status: Proposed.
+Status: Accepted.
 
 ## Context
 
@@ -26,4 +26,4 @@ Status: Proposed.
 
 - Source designs 0005, 0008, 0016, 0017, 0018, 0036, and 0073 (upstream design record, disposition table in [ADR-0007](0007-phased-roadmap-sessions-coordination-controls-dashboard.md)).
 - Builds on [ADR-0001](0001-herdr-core-transport-and-stateless-labels.md) (transport), [ADR-0003](0003-status-silent-tui-delivery.md) (delivery), [ADR-0004](0004-lineage-generation-cap-and-no-commit-workers.md) (report contract), and [ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md) (mail).
-- Implemented: `cde2d0b` (`deliver()` guard), `31be843` (`send --wait-turn`), `3668875` (`fleet await` turn-gated `idle`/`report` + `--then-send`), `42b9834` (error-code registry + `error_envelope.schema.json`). Remains `Proposed` pending per-target result array, idempotency key, and full command schemas.
+- Implemented: `cde2d0b` (`deliver()` guard, 64 KiB brief cap), `31be843` (`send --wait-turn`), `3668875` (`fleet await` turn-gated `idle`/`report` + `--then-send`), `42b9834` (error-code registry + `error_envelope.schema.json`), `8c1a981` (`fleet close` non-fleet guard), `01725e3` (`fleet.kind=cmd` close without `--force`), `15f1de3` (lifecycle log lines for `start`/`report`). Future work / separate follow-ups: per-target result array, paid remote create idempotency key, full generated command schemas beyond `error_envelope.schema.json`, `Report to` mail routing beyond `fleet.parent_lineage`, and kept-brief copy in state.

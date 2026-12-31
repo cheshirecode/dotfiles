@@ -1,6 +1,6 @@
 # 0020: Retire zero-caller CLIs and lint warnings
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-30
 
 ## Context
@@ -26,9 +26,9 @@ flowchart LR
   Warn["8 standing _worklog lint warnings"] --> Fix["Fix vault task files (never silence _lint.py) -> 0 err, 0 warn"]
 ```
 
-1. **Retire zero-caller, zero-test CLIs *(planned)*.** Remove `sql.sh` (superseding [ADR-0016](0016-sql-libraries-and-pii-safety.md) once executed) and `task-guard.sh`, scrubbing all references in `references/protocol.md`, `templates/docs/{cheatsheet,helpers}.md`, and `init-new-data-repo.sh`. `refactor.sh` was retained after adding `_refactor.py` and `tests/refactor/test_refactor.sh`.
-2. **Keep tested standalone CLIs & clarify `_stacking_strategy_parser.py` *(planned)*.** Keep the 5 tested CLIs (`refactor.sh`, `verify-refs.sh`, `forge-prs.sh`, `cache-purge.sh`, `safe-commit-push.sh`) + dev-only `e2e-docker.sh`; document `_stacking_strategy_parser.py` explicitly as prompt-invoked in its header, `modes/project.md`, and `templates/docs/cheatsheet.md`.
-3. **Clear the 8 standing `_worklog` lint warnings *(planned)*.** Repair the underlying vault task files rather than adding carve-outs in `_lint.py`, establishing a clean `0 errors, 0 warnings` baseline for [ADR-0021](0021-worklog-space-lifecycle-and-maintenance-cadence.md).
+1. **Retire zero-caller, zero-test CLIs *(implemented `38c3ec4`)*.** Removed `sql.sh` (superseding [ADR-0016](0016-sql-libraries-and-pii-safety.md)) and `task-guard.sh`, scrubbing all references in `references/protocol.md`, `templates/docs/{cheatsheet,helpers}.md`, `init-new-data-repo.sh`, and `cmd/worklog/main{,_test}.go`. `refactor.sh` was retained after adding `_refactor.py` and `tests/refactor/test_refactor.sh`.
+2. **Keep tested standalone CLIs & clarify `_stacking_strategy_parser.py` *(implemented `38c3ec4`)*.** Keep the 5 tested CLIs (`refactor.sh`, `verify-refs.sh`, `forge-prs.sh`, `cache-purge.sh`, `safe-commit-push.sh`) + dev-only `e2e-docker.sh`; documented `_stacking_strategy_parser.py` explicitly as prompt-invoked in its header and `templates/docs/cheatsheet.md`.
+3. **Clear the 8 standing `_worklog` lint warnings *(separate vault follow-up)*.** Repair the underlying vault task files rather than adding carve-outs in `_lint.py`, establishing a clean `0 errors, 0 warnings` baseline for [ADR-0021](0021-worklog-space-lifecycle-and-maintenance-cadence.md).
 
 ## Edge Cases & Failure Modes
 
@@ -56,5 +56,6 @@ flowchart LR
 
 ## Evidence / History
 
+- `38c3ec4` (2026-12-31): retired `sql.sh` and `task-guard.sh`, scrubbed doc/template/Go references, and documented `_stacking_strategy_parser.py` as prompt-invoked. Vault-side cleanup of the 8 standing `_worklog` lint warnings remains a separate operational follow-up.
 - `/tmp/worklog-bin-audit.md` (§2a, §4 Rank 5, secondary quick wins).
 - `18a1c5a`, `1db1811`; relates to [ADR-0010](0010-claims-locking-and-project-runner-freeze.md), [ADR-0016](0016-sql-libraries-and-pii-safety.md).

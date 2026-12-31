@@ -1,6 +1,6 @@
 # 0028: Generic provider quota and balance-aware routing and respawn
 
-Status: Proposed (core station/CLI failover primitives shipped in `d16027c`/`aa4166a`; `b-0006` `ProviderBudgetSnapshot` and `EvaluateBudgetSwitch` shipped in `78f4571`; `BUDGET_AWARE_HEURISTIC` wired into `station GET /quota` + `fleet doctor` in `9b809a0`; `SnapshotToProviderBudget`, `router.Resolve`, and `cmdRoute`/`routeSpawn` wiring shipped in `75b8047`/`94d240f`/`caa9cdc`; shadow-mode soak pending).
+Status: Accepted (core contract, OpenRouter balance adapter, env config parser, and station/router/CLI wiring shipped; `BUDGET_AWARE_HEURISTIC=0` stays off by default until the shadow-mode soak completes).
 
 ## Context
 
@@ -116,5 +116,5 @@ Keep `BUDGET_AWARE_HEURISTIC=0` by default until:
 - 2026-12-30 (`75b8047`): added `SnapshotToProviderBudget` adapter helper in `internal/quota/heuristic.go`.
 - 2026-12-30 (`94d240f`): wired opt-in ADR-0028 budget heuristic into `router.Resolve`.
 - 2026-12-30 (`caa9cdc`): wired ADR-0028 budget snapshots into `cmdRoute` and `routeSpawn` via cached station `GET /quota` (`Status` remains `Proposed` pending shadow-mode soak).
-- Implemented (2026-12-31): `38f793c` (budget staleness + exhausted deferral), `d9893c2` (balance snapshot model + provider mapping), `8f80920` (`HANDBACK_BRIDGE_LINEAGE` default to orchestrator). Remains `Proposed` pending shadow-mode soak.
+- Implemented (2026-12-31): `38f793c` (budget staleness + exhausted deferral), `d9893c2` (balance snapshot model + provider mapping), `8f80920` (`HANDBACK_BRIDGE_LINEAGE` default to orchestrator), `3f84782` (OpenRouter balance adapter), `bb6cfc1` (per-provider §4 env config parser), `09bcca7` (wired OpenRouter balance and env budget config into station `defaultBudgetSnapshots`). Future work / runtime gate: keep `BUDGET_AWARE_HEURISTIC=0` by default until the shadow-mode soak and rollout/vetting criteria above complete.
 - Related: [ADR-0008](0008-script-first-context-budget-and-stateless-respawn.md), [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md), [ADR-0011](0011-worklog-paired-respawn-and-3kb-bridge-memory-cap.md), [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md), [ADR-0023](0023-harness-startup-overhead-token-budgets-and-script-first-loops.md), [ADR-0025](0025-deterministic-harness-and-model-routing.md).

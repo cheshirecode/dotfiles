@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Architectural choices for `skills/worklog/`, `packages/worklog-memory-mcp/`, and the `_worklog` vault protocol. ADRs `0001`–`0017` record the accepted existing design; ADRs `0018`–`0021` record proposed follow-ups. Fleet-wide coordination ADRs live in [packages/fleet/docs/adr/](../../../../packages/fleet/docs/adr/README.md).
+Architectural choices for `skills/worklog/`, `packages/worklog-memory-mcp/`, and the `_worklog` vault protocol. ADRs `0001`–`0020` record the accepted existing design; ADR `0021` records a proposed operational follow-up. Fleet-wide coordination ADRs live in [packages/fleet/docs/adr/](../../../../packages/fleet/docs/adr/README.md).
 
 ## Architecture Map
 
@@ -29,21 +29,23 @@ flowchart LR
     A16["0016 SQL + PII"]
     A17["0017 Bootstrap + Hooks"]
   end
-  subgraph Next["5. Proposed (0018-0021)"]
+  subgraph Landed["5. Accepted Follow-ups (0018-0020)"]
     P18["0018 Batch Forks"]
     P19["0019 _frontmatter.py"]
     P20["0020 Retire CLIs + Warnings"]
+  end
+  subgraph Next["6. Proposed (0021)"]
     P21["0021 Space Lifecycle"]
   end
-  Data --> Safety --> Query --> Surfaces --> Next
+  Data --> Safety --> Query --> Surfaces --> Landed --> Next
 ```
 
 ## Fresh-Session Reading Order
 
 1. **Core model (`0001`–`0004`):** slug join key, `task-schema.json` FSM, code/data split, relations.
 2. **Write safety (`0005`–`0008`):** checkpoint vs autosave, provenance/merge recovery, integrity/lint/boundary gates, OKF/wikilinks.
-3. **Query, MCP & ops (`0009`–`0017`):** `.cache/` search, frozen `project.sh`, fail-closed MCP env, PR linkage, history rewrites, cold start, budgets, SQL, bootstrap/hooks.
-4. **Open proposals (`0018`–`0021`):** subprocess batching, shared frontmatter helper, CLI/warning cleanup, parked space cadence.
+3. **Query, MCP & ops (`0009`–`0020`):** `.cache/` search, frozen `project.sh`, fail-closed MCP env, PR linkage, history rewrites, cold start, budgets, SQL, bootstrap/hooks, subprocess batching, shared frontmatter helper, CLI cleanup.
+4. **Open proposal (`0021`):** parked space cadence.
 
 ## Index
 
@@ -66,9 +68,9 @@ flowchart LR
 | [0015](0015-doc-budget-templates-and-ownership-split.md) | Doc budget, templates, and ownership split | Accepted |
 | [0016](0016-sql-libraries-and-pii-safety.md) | Per-slug SQL libraries and PII safety | Accepted |
 | [0017](0017-multi-harness-surface-bootstrap-and-export.md) | Multi-harness surface, bootstrap, and export | Accepted |
-| [0018](0018-batch-pre-commit-and-checkpoint-subprocesses.md) | Batch pre-commit and checkpoint subprocesses | Proposed |
-| [0019](0019-shared-frontmatter-helper.md) | Shared frontmatter helper | Proposed |
-| [0020](0020-retire-zero-caller-clis-and-lint-warnings.md) | Retire zero-caller CLIs and lint warnings | Proposed |
+| [0018](0018-batch-pre-commit-and-checkpoint-subprocesses.md) | Batch pre-commit and checkpoint subprocesses | Accepted |
+| [0019](0019-shared-frontmatter-helper.md) | Shared frontmatter helper | Accepted |
+| [0020](0020-retire-zero-caller-clis-and-lint-warnings.md) | Retire zero-caller CLIs and lint warnings | Accepted |
 | [0021](0021-worklog-space-lifecycle-and-maintenance-cadence.md) | Worklog space lifecycle and maintenance cadence | Proposed |
 
 ## Format
