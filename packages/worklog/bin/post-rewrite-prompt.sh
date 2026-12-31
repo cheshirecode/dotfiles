@@ -17,29 +17,34 @@
 
 set -euo pipefail
 
+REASON=""
+TAG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --reason=*) REASON="${1#--reason=}" ;;
+    --reason)
+      [[ $# -ge 2 ]] || { echo "post-rewrite-prompt: --reason requires a value" >&2; exit 2; }
+      REASON="$2"
+      shift
+      ;;
+    -h|--help) sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *)
+      if [[ -z "$TAG" ]]; then
+        TAG="$1"
+      else
+        echo "post-rewrite-prompt: unexpected arg: $1" >&2; exit 2
+      fi
+      ;;
+  esac
+  shift
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
 . "$SCRIPT_DIR/_lib.sh"
 REPO_ROOT="$(resolve_worklog_repo)" || exit 1
 cd "$REPO_ROOT"
-
-REASON=""
-TAG=""
-
-for arg in "$@"; do
-  case "$arg" in
-    --reason=*) REASON="${arg#--reason=}" ;;
-    --reason) shift; REASON="$1" ;;
-    -h|--help) sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \?//'; exit 0 ;;
-    *)
-      if [[ -z "$TAG" ]]; then
-        TAG="$arg"
-      else
-        echo "post-rewrite-prompt: unexpected arg: $arg" >&2; exit 2
-      fi
-      ;;
-  esac
-done
 
 # Default tag: most recent pre-* on origin (covers pre-squash-*, pre-cache-purge-*, pre-compact-*).
 if [[ -z "$TAG" ]]; then

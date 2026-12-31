@@ -24,6 +24,13 @@
 
 set -euo pipefail
 
+case "${1:-}" in
+  -h|--help)
+    sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \?//'
+    exit 0
+    ;;
+esac
+
 [[ -n "${WORKLOG_NO_SCAN:-}" ]] && exit 0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,6 +58,9 @@ HITS="$(printf '%s\n' "$ADDED" | perl -ne '
     [SECRET_GITLAB_PAT   => qr/glpat-[A-Za-z0-9_-]{20,}/],
     [SECRET_ATLASSIAN    => qr/AT[AC]TT3[A-Za-z0-9_-]{10,}/],
     [SECRET_DATADOG_PAT  => qr/ddpat_[A-Za-z0-9]{20,}/],
+    [SECRET_NPM          => qr/npm_[A-Za-z0-9]{30,}/],
+    [SECRET_JWT          => qr/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/],
+    [SECRET_PRIVATE_KEY  => qr/-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   );
   for my $p (@pats) {
     if (/$p->[1]/) {
