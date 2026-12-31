@@ -37,6 +37,11 @@ const (
 	// DefaultFlushInterval is how often the station retries queued mail deliveries.
 	DefaultFlushInterval = 2 * time.Second
 
+	// DefaultMaxCoalesceHold caps how long continuous mail bursts may extend
+	// the coalescing window from the first pending notification so delivery
+	// never starves (ADR-0029 Pillar A).
+	DefaultMaxCoalesceHold = 3000 * time.Millisecond
+
 	// DefaultBudgetInterval is how often the station checks peer context budgets.
 	DefaultBudgetInterval = 15 * time.Second
 
@@ -869,8 +874,15 @@ type Server struct {
 	// cycle goroutines spawned by async HTTP handlers.
 	serverCtx context.Context
 	// notifyCh is a 1-slot non-blocking wake signal triggered by POST /mail/notify
-	// so newly appended mail flushes immediately without waiting for flushInterval.
+	// and internal station mail appends so pending mail enters the coalesce window
+	// without waiting for flushInterval.
 	notifyCh chan struct{}
+	// maxCoalesceHold caps burst coalescing from first pending arrival; non-positive
+	// defaults to DefaultMaxCoalesceHold.
+	maxCoalesceHold time.Duration
+	// newTimer creates a one-shot coalesce timer (channel + stop func). Nil uses
+	// defaultNewTimer (time.NewTimer); tests inject a deterministic timer.
+	newTimer func(d time.Duration) (<-chan time.Time, func())
 }
 
 // tickSnapshot holds one tick's fetched hc terminal details so respawn,
@@ -1619,18 +1631,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ticker := time.NewTicker(s.flushInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-s.notifyCh:
-				_ = s.FlushPending(ctx)
-			case <-ticker.C:
-				_ = s.FlushPending(ctx)
-			}
-		}
+		s.runFlushLoop(ctx)
 	}()
 
 	if s.autoRespawn {
@@ -2174,6 +2175,7 @@ func (s *Server) sendIdleCloseAdvisory(key string) error {
 	}); err != nil {
 		return fmt.Errorf("idle-close: append advisory: %w", err)
 	}
+	s.triggerMailNotify()
 	return nil
 }
 
@@ -2392,11 +2394,13 @@ func (s *Server) warnOverBudget(snap BudgetSnapshot, key string, now time.Time) 
 		lim,
 		metric,
 	)
-	_, _ = mail.Append(s.stateDir, key, mail.Message{
+	if _, err := mail.Append(s.stateDir, key, mail.Message{
 		From: "station",
 		To:   key,
 		Body: body,
-	})
+	}); err == nil {
+		s.triggerMailNotify()
+	}
 }
 
 // DefaultBudgetMailCooldown bounds duplicate "context budget exceeded"
@@ -2727,7 +2731,9 @@ func (s *Server) notifyStormTripped(key, parentLineage string) {
 		Body: body,
 	}); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "station: storm notice to %s failed: %v\n", target, err)
+		return
 	}
+	s.triggerMailNotify()
 }
 
 // canDeliverStatus reports whether delivery may ring a peer in status.
@@ -2849,7 +2855,9 @@ func (s *Server) maybeNotifyPeerState(snap BudgetSnapshot, key string, now time.
 		PeerRef: key,
 	}); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "station: wake notice for %s to %s failed: %v\n", key, target, err)
+		return
 	}
+	s.triggerMailNotify()
 }
 
 // FlushPending attempts to deliver undelivered, unacked queued messages to
@@ -3407,6 +3415,162 @@ func (s *Server) triggerMailNotify() {
 	select {
 	case s.notifyCh <- struct{}{}:
 	default:
+	}
+}
+
+type coalesceState struct {
+	firstPending time.Time
+	deadline     time.Time
+	urgent       bool
+}
+
+// schedule computes the remaining coalesce delay for a notification arriving at
+// now with message-kind window and bounded maxHold from the first pending arrival.
+// An already-scheduled urgent deadline (ask/blocked) is never pushed out by
+// subsequent arrivals; a later urgent arrival pulls in an active burst deadline.
+func (c *coalesceState) schedule(now time.Time, window, maxHold time.Duration) time.Duration {
+	if window <= 0 {
+		c.reset()
+		return 0
+	}
+	if c.firstPending.IsZero() {
+		c.firstPending = now
+	}
+	target := now.Add(window)
+	if maxHold > 0 {
+		maxDeadline := c.firstPending.Add(maxHold)
+		if target.After(maxDeadline) {
+			target = maxDeadline
+		}
+	}
+	isUrgent := window <= mail.DefaultAskCoalesce
+	if c.urgent && !c.deadline.IsZero() && target.After(c.deadline) {
+		target = c.deadline
+	}
+	if isUrgent {
+		c.urgent = true
+	}
+	c.deadline = target
+	delay := target.Sub(now)
+	if delay < 0 {
+		return 0
+	}
+	return delay
+}
+
+func (c *coalesceState) active() bool {
+	return !c.firstPending.IsZero()
+}
+
+func (c *coalesceState) reset() {
+	c.firstPending = time.Time{}
+	c.deadline = time.Time{}
+	c.urgent = false
+}
+
+func defaultNewTimer(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTimer(d)
+	return t.C, func() {
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+	}
+}
+
+// pendingCoalesceWindow inspects unacked, undelivered, due messages across
+// mailboxes under stateDir and returns the shortest mail.CoalesceWindow among
+// them, or 0 when none are pending.
+func (s *Server) pendingCoalesceWindow(now time.Time) time.Duration {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(filepath.Join(s.stateDir, "mail"))
+	if err != nil {
+		return 0
+	}
+	var minWindow time.Duration
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		lineageID := strings.TrimSuffix(entry.Name(), ".jsonl")
+		msgs, err := mail.Inbox(s.stateDir, lineageID, true)
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if m.Acked || m.Delivered || !mail.IsDue(m, now) {
+				continue
+			}
+			w := mail.CoalesceWindow(m.Kind)
+			if minWindow == 0 || w < minWindow {
+				minWindow = w
+				if minWindow <= mail.DefaultAskCoalesce {
+					return minWindow
+				}
+			}
+		}
+	}
+	return minWindow
+}
+
+// runFlushLoop drives coalesced mail delivery on notifyCh wakes and periodic
+// flushInterval retries when no coalesce timer is active.
+func (s *Server) runFlushLoop(ctx context.Context) {
+	ticker := time.NewTicker(s.flushInterval)
+	defer ticker.Stop()
+
+	newTimer := s.newTimer
+	if newTimer == nil {
+		newTimer = defaultNewTimer
+	}
+	maxHold := s.maxCoalesceHold
+	if maxHold <= 0 {
+		maxHold = DefaultMaxCoalesceHold
+	}
+
+	var (
+		cs         coalesceState
+		coalesceCh <-chan time.Time
+		stopTimer  func()
+	)
+	clearTimer := func() {
+		if stopTimer != nil {
+			stopTimer()
+			stopTimer = nil
+		}
+		coalesceCh = nil
+	}
+	defer clearTimer()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.notifyCh:
+			now := s.nowFunc().UTC()
+			window := s.pendingCoalesceWindow(now)
+			delay := cs.schedule(now, window, maxHold)
+			clearTimer()
+			if delay <= 0 {
+				cs.reset()
+				_ = s.FlushPending(ctx)
+			} else {
+				coalesceCh, stopTimer = newTimer(delay)
+			}
+		case <-coalesceCh:
+			clearTimer()
+			cs.reset()
+			_ = s.FlushPending(ctx)
+		case <-ticker.C:
+			if cs.active() {
+				continue
+			}
+			_ = s.FlushPending(ctx)
+		}
 	}
 }
 
