@@ -29,6 +29,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/mail"
 	"github.com/cheshirecode/fleet/internal/quota"
 	"github.com/cheshirecode/fleet/internal/router"
+	"github.com/cheshirecode/fleet/internal/servicehb"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 )
 
@@ -1752,6 +1753,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.budgetMu.Lock()
 	s.serverCtx = ctx
 	s.budgetMu.Unlock()
+	s.recordHeartbeat(s.nowFunc().UTC())
 	defer func() {
 		s.budgetMu.Lock()
 		s.serverCtx = nil
@@ -1806,6 +1808,8 @@ func (s *Server) Serve(ctx context.Context) error {
 					s.budgetMu.Unlock()
 					if enabled {
 						_ = s.CheckBudgets(ctx)
+					} else {
+						s.recordHeartbeat(s.nowFunc().UTC())
 					}
 				}
 			}
@@ -2064,13 +2068,14 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	if s.hc == nil {
 		return nil
 	}
+	now := s.nowFunc().UTC()
+	s.recordHeartbeat(now)
 	ts, err := s.captureTickSnapshot(ctx)
 	if err != nil {
 		return err
 	}
 	snaps := s.collectBudgetsFromSnapshot(ctx, ts)
 	s.reapClosedBoundMailboxes(ctx, snaps, ts)
-	now := s.nowFunc().UTC()
 	retiredCache := map[string]map[string]bool{}
 	// ADR-0024: evaluate the fail-closed idle-close gate before the respawn
 	// loop, so a finished leaf worker is closed rather than respawned.
@@ -4246,6 +4251,15 @@ func (s *Server) pendingCoalesceWindow(now time.Time) time.Duration {
 	return minWindow
 }
 
+// recordHeartbeat writes the station service heartbeat atomically under
+// <stateDir>/heartbeats/station.json when stateDir is configured (ADR-0018 §5).
+func (s *Server) recordHeartbeat(now time.Time) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	_ = servicehb.RecordHeartbeat(s.stateDir, "station", now)
+}
+
 // runFlushLoop drives coalesced mail delivery on notifyCh wakes and periodic
 // flushInterval retries when no coalesce timer is active.
 func (s *Server) runFlushLoop(ctx context.Context) {
@@ -4300,6 +4314,7 @@ func (s *Server) runFlushLoop(ctx context.Context) {
 			if cs.active() {
 				continue
 			}
+			s.recordHeartbeat(s.nowFunc().UTC())
 			_ = s.FlushPending(ctx)
 		}
 	}

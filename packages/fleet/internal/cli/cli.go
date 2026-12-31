@@ -678,6 +678,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if stationBroken {
 		rc = 1
 	}
+	hbSummary, hbBroken := doctorServiceHeartbeat(stateDir, time.Now().UTC(), deps.Stdout)
+	if hbBroken {
+		rc = 1
+	}
 	spacesSummary, spacesBroken := doctorPinnedSpaces(ctx, deps, deps.Stdout)
 	if spacesBroken {
 		rc = 1
@@ -692,7 +696,7 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, mergeQueueSummary, routerSummary, routerLocalSummary, stationSummary, spacesSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, mergeQueueSummary, routerSummary, routerLocalSummary, stationSummary, hbSummary, spacesSummary)
 	}
 	return rc
 }
