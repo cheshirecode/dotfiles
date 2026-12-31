@@ -52,7 +52,7 @@ brief, lineage, worktree, gen-cap, max-tabs, no-queue, ...).`
 
 	usageCycle = "usage: fleet cycle [NAME | --self] [--keep-old] [--force] [--cascade] [--dry-run] [--clear TARGET] [--brief FILE | --worklog-context FILE] [--json]"
 	usageStop  = "usage: fleet stop NAME"
-	usageClose = "usage: fleet close [--cascade] [--force] NAME"
+	usageClose = "usage: fleet close [--cascade] [--force] (NAME | --state STATE [--dry-run] [--json])"
 	usageGen   = "usage: fleet gen"
 
 	usageStation = "usage: fleet station serve|start|stop|reload|restart|status [--json]"
