@@ -52,7 +52,7 @@ chmod +x "$fixture/stubs/"*
 cp "$fixture/stubs/curl" "$FIXTURE_PAYLOAD/curl"
 # Keep the process PATH free of any preexisting gitleaks. Use a private
 # symlink farm for the real tools the fixture needs.
-for tool in bash env cat cp chmod cut dirname grep head install mkdir mktemp rm sort tar uname unlink python3; do
+for tool in bash env cat cp chmod cut dirname grep gzip head install mkdir mktemp rm sort tar uname unlink python3; do
   [[ -e "$fixture/stubs/$tool" ]] || ln -s "$(command -v "$tool")" "$fixture/stubs/$tool"
 done
 export PATH="$fixture/stubs"

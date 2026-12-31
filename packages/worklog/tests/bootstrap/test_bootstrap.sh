@@ -50,6 +50,13 @@ pre="$(cd "$A/_worklog" && bare "$A" bash "$BIN/preamble.sh" --minimal 2>/dev/nu
 grep -q '^!! identity: placeholder' <<<"$pre"; check "preamble warns on placeholder identity" $?
 [[ "$(field LDAP "$pre")" == alice ]]; check "preamble LDAP from clone config" $?
 
+# Applying the same setup again must preserve the existing vault.
+first_head="$(git -C "$A/_worklog" rev-parse HEAD)"
+out="$(bare "$A" bash "$BIN/bootstrap.sh" apply --repo "$A/_worklog" --ns alice --instance host-a/alice)"; rc=$?
+check "repeated apply exits 0" "$rc"
+[[ "$(git -C "$A/_worklog" rev-parse HEAD)" == "$first_head" && -z "$(git -C "$A/_worklog" status --porcelain)" ]]
+check "repeated apply preserves the clean vault and its commit" $?
+
 # ------------------------------------ 2. namespace differs from email local part
 # The oss-vault shape: namespace `oss`, author `someone@users.noreply...`.
 V="$TMP/login-b"
