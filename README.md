@@ -4,11 +4,11 @@ Use the same skills across Claude Code, Codex, Cursor and OpenCode. For
 non-trivial code changes start with [karpathy-guidelines](skills/karpathy-guidelines/SKILL.md).
 For a specific workflow choose from [the manifest](manifest/skills.yaml).
 
-[Quick start](#try-one-skill) · [Install](#install-the-environment) · [Contribute](#contribute) · [Repository layout](#ecosystem) · [Guides](#documentation)
+[Try one skill](#try-one-skill) · [Install the environment](#install-the-environment) · [Contribute](#contribute) · [Ecosystem](#ecosystem) · [Documentation](#documentation)
 
 ## Try one skill
 
-From a stable checkout with Bash and Python 3.10+ with PyYAML, run
+Use a stable checkout and install the skill with Bash, Python 3.10+ and PyYAML.
 
 ```bash
 bin/install-skills.sh --dry-run karpathy-guidelines
@@ -25,12 +25,16 @@ karpathy-guidelines. State the constraints and the check the change must pass.
 | OpenCode | Shared `~/.agents/skills` or Claude compatibility directory |
 | Cursor | `~/.cursor/skills` |
 
-If the preview asks for Python or PyYAML, run `bin/install-runtime-deps.sh` and retry. For noninteractive provisioning, set `INSTALL_RUNTIME_DEPS_YES=1`.
-Keep the checkout in place. For discovery checks see [cross-host skill setup](SETUP-CLAUDE.md).
+If the preview asks for Python or PyYAML, run `bin/install-runtime-deps.sh`
+and retry. For noninteractive provisioning, set `INSTALL_RUNTIME_DEPS_YES=1`.
+
+Keep the checkout in place. See [cross-host skill setup](SETUP-CLAUDE.md) for
+discovery checks.
 
 ## Install the environment
 
-Choose a route from the checkout root.
+For host setup, choose a `bin/` command from the checkout root. Root
+`./install.sh` is the Coder entry point.
 
 | Goal | Command |
 | --- | --- |
@@ -55,7 +59,7 @@ with matching name and description in the manifest. Keep the trigger and
 success criteria in the skill. Move task-specific detail to references.
 Run `tests/run.sh static`, then the affected lane (`fixtures`, `worklog-skill`
 or `packages`). Check `bin/leak-guard.sh --tree`. Install test tools from the
-[CI lane setup](.github/workflows/ci.yml), and rerun any required checks that
+[CI lane setup](.github/workflows/ci.yml), and rerun any required checks that were
 skipped for missing tools.
 
 ## Ecosystem
@@ -73,7 +77,7 @@ live in `docs/`. Package and skill references live with their components.
   persistent agent sessions through `herdr-core` (`hc`). See
   [packages/fleet/README.md](packages/fleet/README.md) and its
   [ADR index](packages/fleet/docs/adr/README.md).
-- `packages/loop-run` — the loop-engineering FSM as a pip package. The skill
+- `packages/loop-run` — the loop-engineering finite state machine as a pip package. The skill
   is canonical; the package is a generated render
   (`packages/loop-run/tools/sync-from-skill.py --check` fails CI on drift).
 - `packages/worklog` — the Go CLI, vault helpers, schema, and templates.
@@ -113,7 +117,7 @@ Guides and lessons:
 
 ## License
 
-MIT License - See [LICENSE](LICENSE) file for details
+MIT License. See [LICENSE](LICENSE).
 
 ## Author
 

@@ -8,10 +8,10 @@ Clone to a stable path. Run `bin/install.sh --core` to prepare the baseline
 tools and default skills. For package, venv, or release installation in a
 noninteractive shell, set `INSTALL_RUNTIME_DEPS_YES=1` when invoking that
 command. Use `--skip-deps` with existing prerequisites. A preview requires
-working Python 3.10+ with PyYAML and performs no provisioning.
+a working Python 3.10+ with PyYAML and performs no provisioning.
 
-Setup reuses working caller Python when possible. When an isolated Python is
-needed, setup uses `$HOME/.local/share/dotfiles/python/bin/python3`. Skill
+Setup reuses the Python on your `PATH` when it meets the requirements. When an isolated
+Python is needed, setup uses `$HOME/.local/share/dotfiles/python/bin/python3`. Skill
 installation, doctor and Worklog use this path when the managed runtime exists.
 To fix a Python or PyYAML error, run `bin/install-runtime-deps.sh`. On macOS,
 if setup cannot find usable Homebrew Python, run `brew install python` first.
@@ -46,6 +46,8 @@ for root in ~/.claude/skills ~/.agents/skills ~/.cursor/skills; do
 done
 ```
 
+No output means all three copies match.
+
 In Claude Code select karpathy-guidelines from the skill menu. In Codex request
 `$karpathy-guidelines`. In OpenCode ask the agent to load karpathy-guidelines with the skill
 tool. Ask for a scoped code-change plan and verify that it names a check.
@@ -60,16 +62,7 @@ Use `bin/doctor.sh` to inspect the full environment.
 Use `bin/install-opencode.sh` for those agents. Keep provider settings local.
 For additional tools see [MCP setup](docs/mcp-servers.md).
 
-
 ## Upgrade
-
-After a Homebrew Python upgrade, rerun `bin/install-runtime-deps.sh` to repair
-the managed runtime if its interpreter moved. Setup preserves any directory
-at the runtime path that it cannot verify it created. Inspect it and move it
-aside before rerunning setup if the installer reports an ownership conflict.
-
-Worklog’s Claude guard launcher uses Python 3.10+ without a PyYAML requirement.
-If the interpreter or dispatcher fails, the hook reports a blocking error.
 
 Pull in the same checkout. For a host upgrade, preview with
 `bin/install-skills.sh --dry-run` and run `bin/install-skills.sh` without a
@@ -83,14 +76,25 @@ bundled skill in an occupied location, move the existing entry out of the
 host’s skill roots and rerun setup. Use `CLAUDE_SKILLS_DIR` for a custom default
 Claude skill directory.
 
+If setup, doctor or Worklog reports a Python error after a Homebrew upgrade,
+rerun `bin/install-runtime-deps.sh`. Setup preserves any directory at the
+runtime path that it cannot verify it created. Inspect that directory and move
+it aside if setup reports an ownership conflict.
+
+When a vault has a `people/<namespace>/guards/` directory, Worklog can wire a
+guard to run before every Claude Code tool call. The guard uses Python 3.10+
+without requiring PyYAML. If its interpreter fails, every Claude Code tool
+call is blocked until the interpreter is repaired. Run
+`bin/install-runtime-deps.sh` from a terminal outside Claude Code.
+
 ## Platforms
 
-| Environment | Verification for this setup |
+| Environment | Verification for the developer setup refactor |
 | --- | --- |
-| macOS arm64 | Native Bash 3.2 fixtures and isolated Python setup and repair using an existing Homebrew Python. Fresh Homebrew package provisioning was outside this run. |
+| macOS arm64 | Native Bash 3.2 fixtures and isolated Python setup and repair using an existing Homebrew Python. Fresh Homebrew package provisioning remains unverified. |
 | Ubuntu 24.04 arm64 | Native-architecture Linux guests covered apt and the pinned gitleaks release, plus network-isolated fresh, upgrade and rerun checks. |
-| Ubuntu amd64 | The CI matrix has an Ubuntu route. This run used arm64 guests. |
-| Intel macOS, WSL, dnf, pacman and apk | Package provisioning was outside this run. |
+| Ubuntu amd64 | Unverified for this change. The PR CI workflow uses an Ubuntu amd64 runner. |
+| Intel macOS, WSL, dnf, pacman and apk | Package provisioning remains unverified. |
 
-Proprietary client sign-in and production Coder mounts were outside these
-checks. Native Windows uses the WSL setup path.
+Proprietary client sign-in and production Coder mounts remain unverified.
+For Windows, run setup inside WSL2.
