@@ -58,7 +58,7 @@ SOURCE_CACHE_DIR="${CLAUDE_AGENT_CACHE:-$HOME/.cache/dotfiles-agent-skills}"
 
 # Parse manifest via Python (yaml is stdlib-adjacent; safer than awk on YAML).
 "$DOTFILES_PYTHON" - "$MANIFEST" "$SINGLE" "$DRY_RUN" "$SKILLS_DIR" "$SHARED_SKILLS_DIR" "$CURSOR_SKILLS_DIR" "$SOURCE_CACHE_DIR" "$REPO_ROOT" "$INCLUDE_OPTIONAL" <<'PY'
-import os, sys, shutil, subprocess, pathlib, tempfile
+import fcntl, os, sys, shutil, subprocess, pathlib, tempfile
 import yaml
 
 manifest_path, single, dry_run, skills_dir, shared_skills_dir, cursor_skills_dir, source_cache_dir, repo_root, include_optional = sys.argv[1:10]
@@ -247,7 +247,7 @@ def install_subpath(entry):
 
 def git(directory, *args, capture=False):
     return subprocess.run(
-        ["git", "-C", str(directory), *args], check=True, text=True,
+        ["git", "--no-optional-locks", "-C", str(directory), *args], check=True, text=True,
         stdout=subprocess.PIPE if capture else None,
     ).stdout
 
@@ -298,25 +298,40 @@ def install_git(entry):
     if not current:
         print(f"  {'upgrade' if cache.exists() else 'clone'} {name}: {repo} at {ref[:12]} → {cache}")
         if not dry:
-            source_cache_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=f".{name}-staging-", dir=source_cache_dir) as temp:
                 staging = pathlib.Path(temp) / "checkout"
                 git(temp, "clone", "--quiet", url, str(staging))
                 git(staging, "checkout", "--quiet", "--detach", ref)
                 validate_git_skill(staging, subdir, name)
-                previous = pathlib.Path(temp) / "previous"
+                previous = None
                 if cache.exists():
+                    backup = pathlib.Path(tempfile.mkdtemp(prefix=f".{name}-previous-", dir=source_cache_dir))
+                    previous = backup / name
                     cache.rename(previous)
                 try:
                     staging.rename(cache)
                 except BaseException:
-                    if previous.exists():
-                        previous.rename(cache)
+                    if previous is not None:
+                        try:
+                            previous.rename(cache)
+                        except OSError:
+                            print(f"install-skills: prior cache preserved at {previous}", file=sys.stderr)
+                        else:
+                            backup.rmdir()
                     raise
+                if previous is not None:
+                    shutil.rmtree(backup)
 
     for dst in destinations:
         link_or_copy(skill_dir, dst, name, source_info)
     return True
+
+if not dry:
+    # Hold the same cache-root lock from skill ownership reads through all
+    # mutations. The descriptor closes with the installer, including on error.
+    source_cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_lock = os.open(source_cache_dir, os.O_RDONLY)
+    fcntl.flock(cache_lock, fcntl.LOCK_EX)
 
 # Migrate the retired bundled entry without touching local copies or links
 # owned by another checkout. The old manifest wrote an absolute source link.

@@ -94,6 +94,48 @@ install_gitleaks_release() (
   echo "install-runtime-deps: gitleaks $version installed at $local_bin/gitleaks"
 )
 
+runtime_marker="$DOTFILES_PYTHON_HOME/.dotfiles-managed"
+runtime_marker_value="dotfiles-python-runtime-v1"
+
+check_runtime_ownership() {
+  local link rel
+  dotfiles_has_python_runtime || return 0
+  if [[ ! -d "$DOTFILES_PYTHON_HOME" || -L "$DOTFILES_PYTHON_HOME" ||
+        ! -f "$runtime_marker" || -L "$runtime_marker" ||
+        "$(cat "$runtime_marker")" != "$runtime_marker_value" ]]; then
+    echo "install-runtime-deps: preserving unowned $DOTFILES_PYTHON_HOME. Inspect and move it aside before retrying." >&2
+    return 1
+  fi
+  while IFS= read -r -d '' link; do
+    rel="${link#"$DOTFILES_PYTHON_HOME/"}"
+    case "$rel" in
+      bin/python|bin/python3|bin/$'\317\200'thon) continue ;;
+      bin/python3.*) [[ "$rel" =~ ^bin/python3\.[0-9]+$ ]] && continue ;;
+      lib64) [[ "$(readlink "$link")" == lib ]] && continue ;;
+    esac
+    echo "install-runtime-deps: preserving unexpected symlink $link. Inspect and move it aside before retrying." >&2
+    return 1
+  done < <(find "$DOTFILES_PYTHON_HOME" -type l -print0)
+}
+
+claim_python_runtime() {
+  local parent lock
+  parent="$(dirname "$DOTFILES_PYTHON_HOME")"
+  mkdir -p "$parent"
+  lock="$parent/.python-setup-lock"
+  if ! mkdir "$lock"; then
+    echo "install-runtime-deps: Python setup is locked at $lock. If no setup is running, remove the empty lock directory and retry." >&2
+    return 1
+  fi
+  # shellcheck disable=SC2064  # ref to this function's local lock path
+  trap "rmdir $(printf '%q' "$lock")" EXIT
+  check_runtime_ownership
+  if ! dotfiles_has_python_runtime; then
+    mkdir "$DOTFILES_PYTHON_HOME"
+    printf '%s\n' "$runtime_marker_value" > "$runtime_marker"
+  fi
+}
+
 local_bin="$HOME/.local/bin"
 local_bin_on_path=1
 case ":$PATH:" in
@@ -122,6 +164,10 @@ if (( python_needed || ${#missing[@]} )); then
     exit 4
   fi
 
+  if (( python_needed )); then
+    check_runtime_ownership
+  fi
+
   pm=""
   if (( ${#missing[@]} )) || [[ "$(uname -s)" == Darwin ]] ||
       ! dotfiles_python_version_ok "$caller_python" ||
@@ -140,6 +186,18 @@ if (( python_needed || ${#missing[@]} )); then
       release=1
     fi
   done
+
+  if (( release )); then
+    for tool in tar sha256sum install mktemp; do
+      if ! type -P "$tool" >/dev/null; then
+        echo "install-runtime-deps: gitleaks release installation requires $tool. Install it and retry." >&2
+        exit 1
+      fi
+    done
+    if ! type -P curl >/dev/null; then
+      packages+=("$(pkg_for curl "$pm")")
+    fi
+  fi
 
   if (( python_needed )) && [[ "$pm" != brew && -n "$pm" ]]; then
     if ! dotfiles_python_version_ok "$caller_python"; then
@@ -189,12 +247,15 @@ if (( python_needed || ${#missing[@]} )); then
     if [[ "$pm" == apt && "$base_python" == /usr/bin/python3 ]]; then
       install_with apt python3-venv
     fi
+    claim_python_runtime
     managed_python="$DOTFILES_PYTHON_HOME/bin/python3"
-    if [[ -L "$managed_python" && ! "$managed_python" -ef "$base_python" ]]; then
-      # venv preserves existing interpreter aliases on a rerun. Drop only
-      # the stale managed alias so it can be recreated with this base Python.
-      unlink "$managed_python"
-    fi
+    # venv preserves existing interpreter aliases on a rerun. Remove stale
+    # aliases it owns so it can recreate them with this base Python.
+    for alias_path in "$DOTFILES_PYTHON_HOME/bin"/python{,3,3.*} "$DOTFILES_PYTHON_HOME/bin/"$'\317\200'thon; do
+      if [[ -L "$alias_path" && ! "$alias_path" -ef "$base_python" ]]; then
+        unlink "$alias_path"
+      fi
+    done
     "$base_python" -I -m venv "$DOTFILES_PYTHON_HOME"
     if ! "$managed_python" -I -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 10))'; then
       echo "install-runtime-deps: could not repair the venv at $DOTFILES_PYTHON_HOME." >&2
@@ -203,6 +264,10 @@ if (( python_needed || ${#missing[@]} )); then
     "$managed_python" -I -m pip install PyYAML
   fi
   if (( release )); then
+    if ! type -P curl >/dev/null; then
+      echo 'install-runtime-deps: gitleaks release installation requires curl on PATH.' >&2
+      exit 1
+    fi
     install_gitleaks_release
   fi
 fi

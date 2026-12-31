@@ -120,4 +120,31 @@ cp "$fixture/untouched" "$copy/SKILL.md"
 [[ "$(git -C "$cache" rev-parse HEAD)" == "$next" ]]
 grep -Fxq "# New pinned skill" "$copy/SKILL.md"
 grep -Fxq "# New pinned skill" "$cache_pin/SKILL.md"
+# Hold the cache lock as another installer would. The second invocation
+# must wait before refreshing an owned install in another root.
+python3 - "$CLAUDE_AGENT_CACHE" "$installer" "$cache_pin" <<'PYTEST'
+import fcntl
+import os
+import pathlib
+import subprocess
+import sys
+
+cache, installer, target = sys.argv[1:]
+target = pathlib.Path(target)
+target.unlink()
+fd = os.open(cache, os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+child = subprocess.Popen([installer, "pin"], stdout=subprocess.DEVNULL)
+try:
+    try:
+        child.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        assert not target.is_symlink(), "installer wrote a skill target before acquiring the lock"
+    else:
+        raise AssertionError("a competing install bypassed the cache lock")
+finally:
+    os.close(fd)
+assert child.wait(timeout=10) == 0
+assert target.is_symlink() and "# New pinned skill" in (target / "SKILL.md").read_text()
+PYTEST
 echo 'ok: refused targets preserved, other skills installed, and validated pin updates recover'

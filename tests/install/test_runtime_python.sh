@@ -61,4 +61,43 @@ grep -Fq "install karpathy-guidelines: $HOME/.agents/skills/karpathy-guidelines"
 test ! -e "$HOME/.agents"
 [[ "$(command -v python3)" == "$caller" ]]
 ! python3 -c 'import yaml' >/dev/null 2>&1
+mv "$managed" "$fixture/preview-runtime"
+foreign="$fixture/foreign"
+mkdir -p "$foreign/bin" "$fixture/stubs"
+printf 'keep foreign bytes\n' > "$foreign/keep"
+ln -s "$fixture/missing-python" "$foreign/bin/python3"
+export SETUP_TRACE="$fixture/setup-trace"
+for tool in gh git rg jq direnv gitleaks; do
+  printf '#!/bin/sh\necho "fixture version 9.99"\n' > "$fixture/stubs/$tool"
+done
+cat > "$fixture/stubs/uname" <<'STUB'
+#!/bin/sh
+echo Darwin
+STUB
+cat > "$fixture/stubs/brew" <<'STUB'
+#!/bin/sh
+echo "unexpected package manager call" >> "$SETUP_TRACE"
+exit 93
+STUB
+chmod +x "$fixture/stubs/"*
+export PATH="$fixture/stubs:$PATH"
+export INSTALL_RUNTIME_DEPS_YES=1
+ln -s "$foreign" "$managed"
+for kind in symlink directory; do
+  rc=0
+  "$repo/bin/install-runtime-deps.sh" > "$fixture/foreign-$kind" 2>&1 || rc=$?
+  if [[ "$rc" != 1 ]] || ! grep -Fq "preserving unowned $managed" "$fixture/foreign-$kind"; then
+    echo "FAIL: did not refuse a foreign runtime $kind before provisioning"
+    cat "$fixture/foreign-$kind"
+    exit 1
+  fi
+  test ! -e "$SETUP_TRACE"
+  [[ "$(cat "$managed/keep")" == 'keep foreign bytes' ]]
+  [[ "$(readlink "$managed/bin/python3")" == "$fixture/missing-python" ]]
+  if [[ "$kind" == symlink ]]; then
+    [[ "$(readlink "$managed")" == "$foreign" ]]
+    unlink "$managed"
+    mv "$foreign" "$managed"
+  fi
+done
 echo 'ok: missing, broken and usable managed Python are distinguished without preview writes'

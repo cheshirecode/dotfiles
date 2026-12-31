@@ -13,7 +13,7 @@ mkdir -p "$HOME" "$fixture/stubs" "$FIXTURE_PAYLOAD"
 printf '#!/bin/sh\nprintf "fixture gitleaks version\\n"\n' > "$FIXTURE_PAYLOAD/gitleaks"
 chmod +x "$FIXTURE_PAYLOAD/gitleaks"
 tar -czf "$FIXTURE_PAYLOAD/release" -C "$FIXTURE_PAYLOAD" gitleaks
-for tool in gh git rg jq direnv apt-get; do
+for tool in gh git rg jq direnv; do
   printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "fixture 9.99"; else exit 91; fi\n' > "$fixture/stubs/$tool"
 done
 cat > "$fixture/stubs/uname" <<'STUB'
@@ -33,10 +33,26 @@ cat > "$fixture/stubs/sha256sum" <<'STUB'
 #!/bin/sh
 printf '%s  %s\n' "${FIXTURE_CHECKSUM:-wrong}" "$1"
 STUB
+cat > "$fixture/stubs/sudo" <<'STUB'
+#!/bin/sh
+exec "$@"
+STUB
+cat > "$fixture/stubs/apt-get" <<'STUB'
+#!/bin/sh
+case "$*" in
+  'update -qq') ;;
+  'install -y curl')
+    printf '%s\n' 'installed curl' >> "$RELEASE_TRACE"
+    cp "$FIXTURE_PAYLOAD/curl" "${0%/*}/curl"
+    ;;
+  *) exit 91 ;;
+esac
+STUB
 chmod +x "$fixture/stubs/"*
+cp "$fixture/stubs/curl" "$FIXTURE_PAYLOAD/curl"
 # Keep the process PATH free of any preexisting gitleaks. Use a private
 # symlink farm for the real tools the fixture needs.
-for tool in bash env cat cp chmod cut dirname grep head install mkdir mktemp rm sort tar uname python3; do
+for tool in bash env cat cp chmod cut dirname grep head install mkdir mktemp rm sort tar uname unlink python3; do
   [[ -e "$fixture/stubs/$tool" ]] || ln -s "$(command -v "$tool")" "$fixture/stubs/$tool"
 done
 export PATH="$fixture/stubs"
@@ -74,4 +90,10 @@ trace_before="$(cat "$RELEASE_TRACE")"
 "$repo/bin/install-runtime-deps.sh" > "$fixture/retry"
 [[ "$(cat "$RELEASE_TRACE")" == "$trace_before" ]]
 grep -Fxq 'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz' "$RELEASE_TRACE"
+export HOME="$fixture/lean-home"
+mkdir -p "$HOME"
+unlink "$fixture/stubs/curl"
+"$repo/bin/install-runtime-deps.sh" > "$fixture/lean"
+grep -Fxq 'installed curl' "$RELEASE_TRACE"
+[[ "$(PATH="$HOME/.local/bin:$PATH" gitleaks --version)" == 'fixture gitleaks version' ]]
 echo 'ok: consent and checksum gates preserve destinations; a verified fallback resolves and reruns offline'
