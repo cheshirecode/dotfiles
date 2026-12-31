@@ -304,6 +304,61 @@ printf '%s\n' "$out" | grep -q '^absent: no orchestrator bridge note' \
   || note "non-orch absent: expected absent line: $out"
 rm -f "$TMP/state/bridge/orchestrator.md"
 
+# --- 14. non-LLM command tabs (labels['fleet.kind'] == 'cmd') ---------------
+# (a) active fleet.kind=cmd tab omitted from bridge -> exit 0 (ok)
+write_sessions '[
+  {"address":"t78","name":"fl0-orchestrator-1","state":"live"},
+  {"address":"t80","name":"fl1-coder-1","state":"live"},
+  {"address":"t81","name":"fl1-coder-2","state":"live"},
+  {"address":"t88","name":"push-ci","state":"live","labels":{"fleet.kind":"cmd"}}
+]'
+mkbridge_full
+printf '%s' '[{"name":"watch","target":"t78"}]' > "$AUTOMATIONS"
+printf 'hand back to t78\n' > "$PROC"
+out=$(run_guard); rc=$?
+[ "$rc" = 0 ] || note "cmd-tab (a): expected exit 0 when fleet.kind=cmd tab omitted, got $rc: $out"
+printf '%s\n' "$out" | grep -q '^ok: board-vs-bridge: ignoring live command tab t88 (push-ci) \[fleet\.kind=cmd\]' \
+  || note "cmd-tab (a): missing ok line for fleet.kind=cmd tab t88: $out"
+printf '%s\n' "$out" | grep -q '^broken:' && note "cmd-tab (a): unexpected broken line: $out"
+
+# (b) active LLM session omitted from bridge -> exit 1 (broken: surprise)
+write_sessions '[
+  {"address":"t78","name":"fl0-orchestrator-1","state":"live"},
+  {"address":"t80","name":"fl1-coder-1","state":"live"},
+  {"address":"t81","name":"fl1-coder-2","state":"live"},
+  {"address":"t88","name":"push-ci","state":"live","labels":{"fleet.kind":"cmd"}},
+  {"address":"t89","name":"fl1-rogue-1","state":"live","labels":{"fleet.kind":"worker"}}
+]'
+mkbridge_full
+out=$(run_guard); rc=$?
+[ "$rc" -ne 0 ] || note "cmd-tab (b): expected exit 1 when LLM session t89 omitted"
+printf '%s\n' "$out" | grep -q '^broken: surprise: live fleet session t89 (fl1-rogue-1) not named in the bridge note' \
+  || note "cmd-tab (b): missing broken surprise line for t89: $out"
+printf '%s\n' "$out" | grep -q '^broken: surprise:.*t88' \
+  && note "cmd-tab (b): falsely flagged fleet.kind=cmd tab t88 as surprise: $out"
+
+# (c) active LLM session named in bridge -> exit 0 (ok)
+mkbridge '## COMMITS
+- t78: handback guard landed
+
+## OWNER DIRECTIVE
+- hand back at the quota boundary
+
+## HANDBACK
+- expected-live: t78, t80, t81, t89, fl0-orchestrator-1
+
+## PERSONAL-TASKS
+- none open
+
+## WINDOWS
+- win worker idle
+'
+out=$(run_guard); rc=$?
+[ "$rc" = 0 ] || note "cmd-tab (c): expected exit 0 when LLM session t89 named in bridge, got $rc: $out"
+printf '%s\n' "$out" | grep -q '^ok: board-vs-bridge: every bridge-named session is live' \
+  || note "cmd-tab (c): missing ok line for board-vs-bridge: $out"
+printf '%s\n' "$out" | grep -q '^broken:' && note "cmd-tab (c): unexpected broken line: $out"
+
 if [ "$fails" -ne 0 ]; then
   echo "FAIL: $fails assertion(s) failed in handback-preflight fixtures"
   exit 1

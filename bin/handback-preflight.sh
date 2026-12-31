@@ -96,10 +96,11 @@ emit_unknown() { printf 'unknown: %s\n' "$1"; }
 emit_ok()      { printf 'ok: %s\n'      "$1"; }
 
 # --- live + existing sessions -----------------------------------------------
-# Read `fleet ls --json --all` once; emit TSV `address<TAB>name<TAB>state` for
-# every fleet session. Sentinels: NOFLEET (no fleet on PATH), UNKNOWN (fleet
-# present but output unreadable). Cached in $SESSIONS for the membership
-# helpers.
+# Read `fleet ls --json --all` once; emit TSV
+# `address<TAB>name<TAB>state<TAB>kind` for every fleet session, where `kind`
+# is `labels['fleet.kind']` when present (e.g. `cmd` for non-LLM command tabs).
+# Sentinels: NOFLEET (no fleet on PATH), UNKNOWN (fleet present but output
+# unreadable). Cached in $SESSIONS for the membership helpers.
 read_sessions() {
   local raw
   if [ -n "$FLEET_LS_JSON" ] && [ -f "$FLEET_LS_JSON" ]; then
@@ -125,7 +126,11 @@ if not isinstance(doc, list):
 for t in doc:
     if not isinstance(t, dict):
         continue
-    print(f"{t.get('address', '')}\t{t.get('name', '')}\t{t.get('state', '')}")
+    labels = t.get('labels')
+    kind = labels.get('fleet.kind', '') if isinstance(labels, dict) else ''
+    if not isinstance(kind, str):
+        kind = ''
+    print(f"{t.get('address', '')}\t{t.get('name', '')}\t{t.get('state', '')}\t{kind}")
 PY
 }
 
@@ -138,7 +143,7 @@ fleet_ok() { case "$SESSIONS" in NOFLEET|UNKNOWN) return 1;; esac; return 0; }
 # is_live <tok>  -> 0 if tok matches a live session (addr or name), 1 otherwise.
 is_live() {
   local tok="$1" addr name state
-  while IFS=$'\t' read -r addr name state; do
+  while IFS=$'\t' read -r addr name state _; do
     [ "$state" = "live" ] || continue
     [ "$addr" = "$tok" ] && return 0
     [ "$name" = "$tok" ] && return 0
@@ -300,7 +305,8 @@ PY
 # --- check 3: board-vs-bridge -----------------------------------------------
 # Every session the bridge names as expected-live is live; any live fleet
 # session NOT named in the bridge is a surprise (exit non-zero on surprises —
-# the handback must not proceed blind).
+# the handback must not proceed blind), except transient non-LLM command tabs
+# labeled `fleet.kind=cmd`.
 check_board_bridge() {
   if [ ! -e "$BRIDGE_PATH" ]; then
     emit_absent "board-vs-bridge: no bridge note at $BRIDGE_PATH to cross-check"
@@ -310,7 +316,7 @@ check_board_bridge() {
     NOFLEET) emit_absent "board-vs-bridge: fleet not installed; cannot enumerate live sessions"; return 0 ;;
     UNKNOWN) emit_unknown "board-vs-bridge: could not read \`fleet ls --json --all\`"; return 0 ;;
   esac
-  local bridge_addrs named_not_live=0 surprises=0 tok addr name state
+  local bridge_addrs named_not_live=0 surprises=0 tok addr name state kind
   bridge_addrs="$(extract_addrs "$BRIDGE_PATH")"
   # (a) every session the bridge names as expected-live is live.
   while IFS= read -r tok; do
@@ -320,14 +326,19 @@ check_board_bridge() {
       named_not_live=1
     fi
   done <<<"$bridge_addrs"
-  # (b) any live session not named in the bridge is a surprise.
-  while IFS=$'\t' read -r addr name state; do
+  # (b) any live session not named in the bridge is a surprise, except
+  # transient non-LLM command tabs (labels['fleet.kind'] == 'cmd').
+  while IFS=$'\t' read -r addr name state kind; do
     [ "$state" = "live" ] || continue
     [ -n "$addr" ] || continue
     if ! printf '%s\n' "$bridge_addrs" | grep -qxF "$addr" \
        && ! printf '%s\n' "$bridge_addrs" | grep -qxF "$name"; then
-      emit_broken "surprise: live fleet session $addr ($name) not named in the bridge note"
-      surprises=1
+      if [ "$kind" = "cmd" ]; then
+        emit_ok "board-vs-bridge: ignoring live command tab $addr ($name) [fleet.kind=cmd]"
+      else
+        emit_broken "surprise: live fleet session $addr ($name) not named in the bridge note"
+        surprises=1
+      fi
     fi
   done <<<"$SESSIONS"
   if [ "$named_not_live" -eq 0 ] && [ "$surprises" -eq 0 ]; then
