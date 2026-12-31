@@ -486,7 +486,7 @@ import re
 # skipped so the fixtures can keep explaining why the pattern is banned.
 bad = re.compile(r'^\s*(?:export\s+)?WORKLOG_BIN=.*\$\{WORKLOG_BIN:?-')
 offenders = []
-for tests_dir in sorted(pathlib.Path("skills").glob("*/tests")):
+for tests_dir in sorted([*pathlib.Path("skills").glob("*/tests"), pathlib.Path("packages/worklog/tests")]):
     for path in sorted(tests_dir.rglob("*.sh")):
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
             if line.lstrip().startswith("#"):
@@ -517,9 +517,14 @@ import unicodedata
 # first two bytes rather than by listing them, so a new one is covered by
 # existing.
 def targets():
-    for pattern in ("skills/**/*.md", "skills/**/*.py", "skills/**/*.sh", "*.md"):
-        yield from pathlib.Path(".").glob(pattern)
-    for path in pathlib.Path("skills").rglob("*"):
+    yield from pathlib.Path(".").glob("*.md")
+    for root in (pathlib.Path("skills"), pathlib.Path("packages/worklog")):
+        for suffix in ("md", "py", "sh"):
+            yield from root.rglob(f"*.{suffix}")
+        yield from extensionless_scripts(root)
+
+def extensionless_scripts(root):
+    for path in root.rglob("*"):
         if path.suffix or not path.is_file():
             continue
         try:
@@ -2269,7 +2274,7 @@ test_packages() {
     fail "loop-run package unittest failed"
   fi
 
-  # Static checks for the packaged python, matching what skills/worklog/bin gets.
+  # Static checks for the packaged python, matching what packages/worklog/bin gets.
   # compileall's OUTPUT is captured rather than piped into a test: under
   # `set -o pipefail` an `if compileall ... | grep -q .` reads the pipeline
   # status, which compileall sets non-zero on a syntax error, so that form takes
