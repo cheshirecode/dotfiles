@@ -150,3 +150,53 @@ func TestAttach(t *testing.T) {
 		t.Fatalf("untracked file lost: content=%q err=%v", string(gotUntracked), err)
 	}
 }
+
+func TestOccupiedNames(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	trees := filepath.Join(base, "trees")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+	runGit("branch", "fleet/fl2-coder-1")
+	runGit("branch", "other/fl2-coder-9")
+
+	staleDir := filepath.Join(trees, filepath.Base(repo), "fl2-coder-2")
+	if err := os.MkdirAll(staleDir, 0o755); err != nil {
+		t.Fatalf("mkdir stale dir: %v", err)
+	}
+
+	got := OccupiedNames(context.Background(), repo, trees)
+	if !got["fl2-coder-1"] {
+		t.Fatalf("expected fleet branch fl2-coder-1 to be occupied: %v", got)
+	}
+	if !got["fl2-coder-2"] {
+		t.Fatalf("expected stale worktree dir fl2-coder-2 to be occupied: %v", got)
+	}
+	if got["fl2-coder-9"] {
+		t.Fatalf("did not expect non-fleet branch fl2-coder-9 to be occupied: %v", got)
+	}
+	if got := OccupiedNames(context.Background(), t.TempDir(), trees); len(got) != 0 {
+		t.Fatalf("expected empty map outside git repo, got %v", got)
+	}
+}

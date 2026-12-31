@@ -61,6 +61,39 @@ func Attach(ctx context.Context, path string) (string, error) {
 	return cleaned, nil
 }
 
+// OccupiedNames returns fleet names already occupied by existing fleet/<name>
+// git branches in the repo containing cwd, or by entries under treeRoot/<repo>.
+// Best-effort: returns an empty map when cwd is not inside a git repo so Create
+// can surface the real error.
+func OccupiedNames(ctx context.Context, cwd, treeRoot string) map[string]bool {
+	occupied := map[string]bool{}
+	repo, err := gitOutput(ctx, cwd, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return occupied
+	}
+	repo = strings.TrimSpace(repo)
+
+	if out, err := gitOutput(ctx, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/fleet/"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if name, ok := strings.CutPrefix(line, "fleet/"); ok && name != "" {
+				occupied[name] = true
+			}
+		}
+	}
+
+	if treeRoot != "" {
+		repoTrees := filepath.Join(treeRoot, filepath.Base(repo))
+		if entries, err := os.ReadDir(repoTrees); err == nil {
+			for _, e := range entries {
+				occupied[e.Name()] = true
+			}
+		}
+	}
+
+	return occupied
+}
+
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
