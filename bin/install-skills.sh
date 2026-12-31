@@ -186,10 +186,10 @@ def refuse_if_unowned(dst, name, src, source_info):
         )
         sys.exit(3)
 
-def write_sentinel(dst, source_info, src):
-    """Write a sentinel so future install-skills runs recognize this dir."""
+def write_sentinel(dst, source_info):
+    """Record the installed tree because copytree materializes symlinks."""
     (dst / SENTINEL).write_text(
-        f"{source_info}\ncontent-sha256:{tree_digest(src)}\n"
+        f"{source_info}\ncontent-sha256:{tree_digest(dst)}\n"
     )
 
 def install_destinations(entry):
@@ -216,7 +216,7 @@ def link_or_copy(src, dst, name, source_info):
             os.symlink(src.resolve(), dst)
         except OSError:
             shutil.copytree(src, dst)
-            write_sentinel(dst, source_info, src)
+            write_sentinel(dst, source_info)
 
 def install_subpath(entry):
     src = repo_root / entry["source"]["path"]
