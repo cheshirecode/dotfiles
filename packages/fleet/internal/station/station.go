@@ -2947,7 +2947,15 @@ func (s *Server) FlushPending(ctx context.Context) error {
 	peers := s.peersFromSnapshot(ts)
 	now := s.nowFunc().UTC()
 	for _, p := range peers {
-		if p.Address == "" || !canDeliverStatus(p.Status) {
+		if p.Address == "" {
+			continue
+		}
+		ready := canDeliverStatus(p.Status)
+		term := ts.byAddr[p.Address]
+		status := strings.ToLower(strings.TrimSpace(p.Status))
+		silent := (status == "" || status == "unknown") && ts.getErr[p.Address] == nil &&
+			p.State == "live" && term.Labels["fleet"] == "1" && hc.KnownHarness(p.Harness)
+		if !ready && !silent {
 			continue
 		}
 		lineageKey := PeerLineageKey(p)
@@ -2968,7 +2976,9 @@ func (s *Server) FlushPending(ctx context.Context) error {
 			if m.Acked || m.Delivered {
 				continue
 			}
-			if !mail.IsDue(m, now) {
+			// Scheduled mail opts into the same guarded input path used by
+			// a direct send to managed terminals that do not report status.
+			if (!ready && m.DeliverAt == nil) || !mail.IsDue(m, now) {
 				continue
 			}
 			if !ShouldRingKind(m.Kind, subtreeQuiet, digestDue) {
