@@ -1,6 +1,8 @@
 package quota
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -399,4 +401,117 @@ func BudgetExhaustedReason(decision BudgetDecision, snaps map[string]ProviderBud
 		return "", false
 	}
 	return ExhaustedReasonPrefix + provider, true
+}
+
+// DefaultBudgetMaxAge is the default snapshot freshness window (ADR-0028 §1).
+const DefaultBudgetMaxAge = 2 * time.Minute
+
+// ProviderBudgetConfig holds per-provider budget threshold and freshness
+// settings resolved from environment variables (ADR-0028 §4).
+// Failover and Handback are nil when unset (required for opt-in balance
+// providers so absent thresholds are never fabricated into a dollar floor).
+type ProviderBudgetConfig struct {
+	Provider string        `json:"provider"`
+	Failover *float64      `json:"failover,omitempty"`
+	Handback *float64      `json:"handback,omitempty"`
+	MaxAge   time.Duration `json:"max_age,omitempty"`
+}
+
+// ProviderBudgetConfigFromEnv parses optional per-provider ADR-0028 §4 env
+// keys:
+//   - BUDGET_<PROVIDER>_FAILOVER
+//   - BUDGET_<PROVIDER>_HANDBACK
+//   - BUDGET_<PROVIDER>_MAX_AGE
+//
+// The provider token is normalized case-insensitively (non-alphanumeric
+// separators collapse to single underscores). Defaults match ADR-0028 §§1-2:
+// MaxAge defaults to DefaultBudgetMaxAge; "gemini" (percent) defaults to
+// FailoverThreshold / HandbackThreshold; other providers leave Failover and
+// Handback nil until explicitly configured. Invalid, non-finite, negative,
+// out-of-range (percent > 1), non-positive duration, or inverted
+// (failover > handback) overrides are ignored cleanly.
+func ProviderBudgetConfigFromEnv(provider string, getenv func(string) string) ProviderBudgetConfig {
+	rawProvider := strings.ToLower(strings.TrimSpace(provider))
+	token := normalizeProviderToken(provider)
+	isPercent := rawProvider == "gemini"
+
+	var defaultFailover, defaultHandback *float64
+	if isPercent {
+		f := FailoverThreshold
+		h := HandbackThreshold
+		defaultFailover = &f
+		defaultHandback = &h
+	}
+
+	cfg := ProviderBudgetConfig{
+		Provider: rawProvider,
+		Failover: defaultFailover,
+		Handback: defaultHandback,
+		MaxAge:   DefaultBudgetMaxAge,
+	}
+	if getenv == nil || token == "" {
+		return cfg
+	}
+
+	prefix := "BUDGET_" + token + "_"
+
+	failoverSet := false
+	handbackSet := false
+	if v, ok := parseBudgetThreshold(getenv(prefix+"FAILOVER"), isPercent); ok {
+		cfg.Failover = &v
+		failoverSet = true
+	}
+	if v, ok := parseBudgetThreshold(getenv(prefix+"HANDBACK"), isPercent); ok {
+		cfg.Handback = &v
+		handbackSet = true
+	}
+	if cfg.Failover != nil && cfg.Handback != nil && *cfg.Failover > *cfg.Handback {
+		// Reject inverted hysteresis edges cleanly, restoring defaults so
+		// callers never observe Failover > Handback.
+		if failoverSet || handbackSet {
+			cfg.Failover = defaultFailover
+			cfg.Handback = defaultHandback
+		}
+	}
+
+	if raw := strings.TrimSpace(getenv(prefix + "MAX_AGE")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.MaxAge = d
+		}
+	}
+	return cfg
+}
+
+func normalizeProviderToken(provider string) string {
+	s := strings.ToUpper(strings.TrimSpace(provider))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range s {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+		} else if !lastUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	return strings.TrimRight(b.String(), "_")
+}
+
+func parseBudgetThreshold(raw string, isPercent bool) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	if isPercent && v > 1 {
+		return 0, false
+	}
+	return v, true
 }
