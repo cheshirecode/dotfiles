@@ -6,10 +6,8 @@
 # finished work. Observed 2026-08-28: a pack served three items citing merged
 # MRs under a header commanding hydration.
 #
-# DELIBERATELY NOT IN THE RESUME PATH. `context.sh --for=resume` stays local and
-# offline: it must work with a dead token and no network, because that is
-# exactly when a session is trying to recover. This is the separate opt-in pass,
-# run where a network call is already expected and a failure is survivable.
+# This stale-reference check is opt-in. Resume context can enrich linked
+# GitHub PRs separately, and still emits local context if that lookup fails.
 #
 # `last_updated` does NOT substitute for this. It tracks the file and every
 # checkpoint bumps it, while `## Next` rots per-section — so the more actively a
