@@ -64,7 +64,7 @@ The initial proposal identified three architectural gaps:
 **Boundaries:**
 - [ADR-0025](0025-deterministic-harness-and-model-routing.md) (Accepted): zero-LLM routing, lane tiers, 6-level precedence. The target contract adds an opt-in budget input and preserves explicit flags and labels.
 - [ADR-0010](0010-non-disruptive-respawn-backoff-and-ready-protocol.md) (Accepted): idle-only auto-respawn backoff and `ready-to-cycle`/`busy` leases.
-- [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) (Proposed): cutover safety, process guards, and storm limits.
+- [ADR-0016](0016-hardened-respawn-cutover-process-guard-and-storm-limit.md) (Accepted): cutover safety, process guards, and storm limits.
 
 ## Decision
 
@@ -84,7 +84,12 @@ Introduce a **generic, opt-in** provider-budget heuristic backed by a single sna
 
 Generalize `internal/quota` with a provider-agnostic envelope (`ProviderBudgetSnapshot`, distinct from `station.BudgetSnapshot`) while keeping `ProbeGeminiQuota` as the Gemini adapter:
 
-- **Provider identity:** key budgets by logical provider/pool (`gemini` for `agy`, `openrouter` for `opencode`, `anthropic` for `claude`, `openai` for `codex`) with a `(harness, model) -> provider` mapping.
+- **Provider identity.** Key budgets by logical provider and pool. Example
+  associations include `gemini` for `agy`, `openrouter` for `opencode`,
+  `anthropic` for `claude`, and `openai` for `codex`. A harness and model
+  pair alone cannot identify the active account, budget pool, or payment plan.
+  The generic design needs a way to identify that billing context for each
+  session.
 - **Two budget units under `ProviderBudgetSnapshot`:**
   - `kind: "percent"` — `remaining_fraction` (`[0.0, 1.0]`), optional `window`, `reset_time`, `buckets[]` (wrapping `quota.Bucket` / `GeminiMinFraction`).
   - `kind: "balance"` — `remaining_amount`, optional `spend_cap`, `currency` (e.g., `"USD"`), optional `period_reset`.
