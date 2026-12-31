@@ -236,6 +236,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdTrack(args[1:], deps)
 	case "board":
 		return cmdBoard(ctx, args[1:], deps)
+	case "pending":
+		return cmdPending(args[1:], deps)
 	case "work":
 		return cmdWork(ctx, args[1:], deps)
 	case "serve":
@@ -329,6 +331,7 @@ func printUsage(w io.Writer) {
                                  Create a new Herdr space in the herdr-app layout doc
   board add|move|update|ls|next|seed-hint [opts] [--json]
                                  Fast internal kanban board (ADR-0026)
+  pending [--json]               Read-only summary of pending board, start queue, and merge queue work
   work move <addr|name> --to <parent-lineage> [--dry-run] [--json]
                                  Transfer a live childless fleet worker to another parent lineage (ADR-0018)
   serve [--addr 127.0.0.1:8787] [--port N] [--quota-interval 60s] [--json-startup]
@@ -695,6 +698,10 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 	if spacesBroken {
 		rc = 1
 	}
+	pendingSummary, pendingBroken := doctorPending(stateDir, deps.Stdout)
+	if pendingBroken {
+		rc = 1
+	}
 
 	if rc == 0 {
 		ver := status.Version
@@ -705,7 +712,7 @@ func cmdDoctor(ctx context.Context, args []string, deps Deps) int {
 		if buildID == "" {
 			buildID = "dev"
 		}
-		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, mergeQueueSummary, routerSummary, routerLocalSummary, stationSummary, hbSummary, spacesSummary)
+		_, _ = fmt.Fprintf(deps.Stdout, "fleet: ok (core %s; build_id: %s; harnesses: %s; bridge: %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s)\n", ver, buildID, strings.Join(found, " "), bridgeStatus, memSummary, mcpSummary, skillSummary, hookSummary, stormSummary, holdsSummary, gwsSummary, mcpCfgSummary, agyAuthSummary, ghAuthSummary, quotaSummary, mergeQueueSummary, routerSummary, routerLocalSummary, stationSummary, hbSummary, spacesSummary, pendingSummary)
 	}
 	return rc
 }
