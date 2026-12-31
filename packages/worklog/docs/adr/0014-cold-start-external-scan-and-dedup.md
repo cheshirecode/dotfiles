@@ -3,6 +3,13 @@
 Status: Accepted
 Date: 2026-12-30
 
+## Current init routing
+
+Default init and explicit `--light` use `worklog preamble --light`, which
+skips kernel rebuilds. Explicit `--full` uses `worklog preamble --full`.
+See the [current init routing](../../../../skills/worklog/modes/init.md)
+and [preamble contract](../../../../skills/worklog/references/preamble.md).
+
 ## Context
 
 When onboarding a new machine or running `/worklog init --full`, an agent must reconcile local active tasks with external trackers (Linear, Notion, GitHub) without duplicating already-merged work or burning tool calls on broad fuzzy searches before exact IDs are checked. At the same time, a cold start on a brand-new clone legitimately has zero local tasks, and an occasional task file with slightly malformed YAML frontmatter must not crash the scan seed generator.

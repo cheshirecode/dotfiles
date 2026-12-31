@@ -3,6 +3,12 @@
 Status: Accepted
 Date: 2026-12-30
 
+## Current startup modes
+
+`worklog preamble --light` skips cache rebuilds, autosave, and pull.
+`--minimal` refreshes missing, stale, or mismatched kernels, and `--full`
+adds the autosave and pull path. See the [current preamble contract](../../../../skills/worklog/references/preamble.md).
+
 ## Context
 
 Long-running LLM sessions hit context compaction (`PreCompact`) and abrupt exits (`SessionEnd`), while normal engineering work produces structured per-task milestones. A single save mechanism cannot serve both: slugless hook snapshots must never block session shutdown, whereas per-slug checkpoints must enforce lint, OKF sync, integrity checks, and structured trailers. Meanwhile, resuming after compaction previously cost 6–7 tool turns of prose preamble and ~2.86 s of per-task shell-outs.

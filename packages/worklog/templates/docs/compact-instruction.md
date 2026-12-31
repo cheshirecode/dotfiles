@@ -5,7 +5,7 @@ Agent-neutral preservation prompt. Use whenever an LLM session is about to summa
 Invocations:
 
 - **Claude Code:** `/compact $(cat docs/compact-instruction.md)`
-- **Codex CLI / Cursor / manual summarization:** paste the block below verbatim as the summarizer's instruction, or run `bin/compact-kernels.sh` first so `.cache/compact-kernels.md` is fresh for the next session to consume.
+- **Codex CLI / Cursor / manual summarization:** paste the block below verbatim as the summarizer's instruction, or run `worklog compact-kernels` first so `.cache/compact-kernels.md` is fresh for the next session to consume.
 
 ---
 
@@ -25,4 +25,4 @@ Drop aggressively:
 
 After compacting, state the current slug + `next_action:` back to the user as a verification check, then re-read `people/<ldap>/active/<slug>.md` before your first action. If the summary and the file disagree, the file wins.
 
-If `_worklog/.cache/compact-kernels.md` exists (auto-dumped by the `PreCompact` hook), read it once on resume — one 7-line kernel per active task. That gives you all-active-tasks orientation for the price of one file, before you open any specific task file. The task file remains authoritative; the kernel is a signpost.
+If you need an overview of all active tasks on resume, read `_worklog/.cache/compact-kernels.md` if it is fresh. The `--minimal` and `--full` preambles rebuild missing, stale, or mismatched snapshots. You can also refresh the snapshot by running `worklog compact-kernels`. Use the active task file for authoritative details.
