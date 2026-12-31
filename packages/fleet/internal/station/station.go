@@ -944,8 +944,9 @@ type Server struct {
 	quotaMu              sync.Mutex
 	quotaFailedOver      bool                          // aggregate latch: true if any live orchestrator peer is failed over
 	quotaPeerFailedOver  map[string]bool               // per-lineage failover latch for multi-orchestrator CheckQuota
-	quotaPeerEntries     map[string]QuotaFailoverEntry // per-lineage persisted failover metadata (ADR-0028)
-	quotaPeerLastCutover map[string]time.Time          // per-lineage last cutover timestamp for cooldown gating (ADR-0028 F4)
+	quotaPeerEntries     map[string]QuotaFailoverEntry    // per-lineage persisted failover metadata (ADR-0028)
+	quotaPeerLastCutover map[string]time.Time             // per-lineage last cutover timestamp for cooldown gating (ADR-0028 F4)
+	quotaPeerFallbacks   map[string]*FailoverFallbackState // per-lineage candidate failover attempt state (ADR-0028 F2)
 	// quotaSnapshot caches the quota loop's most recent probe (any four-state
 	// verdict, not just ok) for GET /quota; nil until the first probe.
 	quotaSnapshot *quota.QuotaSnapshot
