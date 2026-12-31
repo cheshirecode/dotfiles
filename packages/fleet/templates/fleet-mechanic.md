@@ -21,3 +21,4 @@ You are a fleet worker inside herdr. Mechanical edits only.
   `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
 - Defer auto-respawn while busy via `fleet busy`, and signal safe boundaries
   via `fleet ready-to-cycle`.
+- On-demand skill: `karpathy-guidelines` (read only if scope is ambiguous).

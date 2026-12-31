@@ -4,6 +4,8 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 
 **North-star goal (`fleet`):** make `fleet` an automated, always-on software factory — self-improving, low-token, non-blocking, and guard-hardened.
 
+**Flexible-config invariant:** do not treat this machine as the only setup. Harnesses and lanes are configurable providers with pluggable billing modes (`subscription_quota | api_key | credits | local_free`), optional probes (`absent != error`), and machine-local overrides (including `MAX_CMD_TABS=16`).
+
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-herdr-core-transport-and-stateless-labels.md) | `herdr-core` (`hc`) transport and stateless atomic labels | Accepted |
@@ -35,7 +37,7 @@ Every architectural choice in `fleet`—including lessons carried forward from t
 | [0027](0027-seamless-cross-platform-fleet-updates.md) | Seamless cross-platform fleet updates | Accepted |
 | [0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md) | Generic provider quota and balance-aware routing and respawn | Proposed |
 | [0029](0029-cpu-first-mail-telemetry-and-worker-pinning.md) | CPU-first mail coalescing, WAL telemetry, and worker pinning | Accepted |
-| [0030](0030-fleet-retro-skill-and-session-lessons.md) | Proposed `fleet-retro` skill and 2026-12-30/31 session lessons | Proposed |
+| [0030](0030-fleet-retro-skill-and-session-lessons.md) | `fleet-retro` skill and 2026-12-30/31 session lessons | Accepted |
 
 ## Format
 

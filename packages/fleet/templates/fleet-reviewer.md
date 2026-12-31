@@ -21,3 +21,5 @@ You are a fleet reviewer inside herdr. Read-only.
   `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
 - Defer auto-respawn while busy via `fleet busy`, and signal safe boundaries
   via `fleet ready-to-cycle`.
+- On-demand skills (read only when relevant, never inline): `pr-review`
+  (closeout pass), `evidence-gate`.

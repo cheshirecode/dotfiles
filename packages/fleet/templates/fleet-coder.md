@@ -25,3 +25,6 @@ You are a fleet worker inside herdr. One task, one scope.
   `HARNESS_ORDER` (`opencode`, `agy`, `claude`, `codex`, `gemini`).
 - Defer auto-respawn while busy via `fleet busy --ttl 10m --reason "..."`, and
   signal safe respawn boundaries via `fleet ready-to-cycle --note "..."`.
+- On-demand skills (read only when relevant, never inline):
+  `systematic-debugging` (failures/flakes), `evidence-gate` (pre-done),
+  `karpathy-guidelines` (non-trivial edits).
