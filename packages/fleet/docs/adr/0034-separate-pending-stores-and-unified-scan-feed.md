@@ -29,15 +29,15 @@ Keep the three stores separate on disk, unify reads through one read-only feed (
 
 ### 3. Opt-in, overridable `IDLE_COORDINATOR_NUDGE` (`02a18df`, `aef5022`)
 
-- `IdleCoordinatorNudger` is **off by default** (`IDLE_COORDINATOR_NUDGE` unset/`0`).
-- **Precedence (`resolveIdleCoordinatorNudgeConfig`):** explicit env var (`IDLE_COORDINATOR_NUDGE`, `IDLE_COORDINATOR_NUDGE_AFTER`) overrides config file; config file values apply when env is unset and hot-reload via `station reload` (`ReloadResponse` exposes `idle_coordinator_nudge` and `idle_coordinator_nudge_after`).
-- When `autoRespawn` is disabled but `IDLE_COORDINATOR_NUDGE=1` is active, `Serve` runs a dedicated lightweight nudge ticker using the same interval.
-- *Follow-up:* `hasPendingQueueWork` in `station.go` currently reads `merge-queue/*.json` and `queue/*.json` directly; switching it to `pending.Scan(stateDir)` will add ready-board coverage through the single feed.
+- `IdleCoordinatorNudger` is **off by default**. Set `IDLE_COORDINATOR_NUDGE` to `1` in config or the environment to opt in.
+- **Precedence (`resolveIdleCoordinatorNudgeConfig`):** a nonblank environment value for `IDLE_COORDINATOR_NUDGE` or `IDLE_COORDINATOR_NUDGE_AFTER` overrides the corresponding config value. `fleet station reload` applies the effective settings in place and returns them as `idle_coordinator_nudge` and `idle_coordinator_nudge_after`.
+- At startup, nudges can run on the budget loop when auto-respawn is enabled. With auto-respawn disabled, `Serve` starts a dedicated nudge ticker if nudges are enabled, an hc client is available, and the interval is positive. If reload enables nudges while neither loop is active, it returns `restart_required` with a nudge-specific reason.
+- `hasPendingQueueWork` in `station.go` uses `pending.Scan(stateDir)` for ready board cards, queued starts, and queued merges. It logs scan errors and includes them in the reason when it finds pending work.
 
 ## Cross-references
 
 - **[ADR-0012](0012-optimistic-batch-merge-queue-for-multi-session-worktrees.md) (Accepted):** merge-queue store layout unchanged.
-- **[ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) (Proposed):** start-queue store layout unchanged; supplies pending-work feed for coordinator nudging.
+- **[ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) (Accepted):** the start queue supplies one input to the pending-work feed.
 - **[ADR-0026](0026-internal-fleet-kanban-board.md) (Accepted):** `board.ReadSnapshotOnly` reused read-only.
 - **[ADR-0031](0031-in-place-station-reload-and-binary-restart-contract.md) (Accepted):** config reload surface extended with `idle_coordinator_nudge*`.
 
@@ -52,4 +52,5 @@ Keep the three stores separate on disk, unify reads through one read-only feed (
 - `b8018ef` — `feat(fleet): add read-only pending-work feed package` (`internal/pending/pending.go`, `pending_test.go`).
 - `02a18df` — `feat(fleet/station): wire opt-in IdleCoordinatorNudger into Serve loop`.
 - `aef5022` — `feat(station): load and reload idle coordinator nudge from config`.
+- `fe5fdeb` — `feat(station): wire pending.Scan into hasPendingQueueWork`.
 - Related station commits: `f29e171` (ADR-0018 §6 mechanical coordinator helpers), `ce1bece` (ready board card check in child supervision).

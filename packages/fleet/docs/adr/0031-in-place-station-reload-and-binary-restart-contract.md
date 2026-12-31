@@ -23,6 +23,7 @@ Split station lifecycle control into two explicit commands and align `packages/f
   - Validates `config.Load(cfgPath)` before mutating state; invalid config returns HTTP `400` and leaves running state untouched.
   - Updates `auto_respawn`, `respawn_tokens`, `respawn_turns`, `respawn_steps`, `respawn_check_interval`, `respawn_idle_grace`, and `idle_close_grace` under `budgetMu` without closing the Unix socket, waking `budgetReloadCh` when `budgetInterval` changes on an active loop.
   - If `auto_respawn` transitions from `false` to `true` while `budgetLoopActive` is `false`, returns `restart_required: true` with `restart_reason` naming `fleet station restart`.
+  - Also reloads idle coordinator nudge settings. Enabling nudges when neither supporting loop is active requires a restart. See [ADR-0034](0034-separate-pending-stores-and-unified-scan-feed.md).
 - **CLI (`packages/fleet/internal/cli/cli.go`, `Client.Reload`):**
   - Pre-validates `config.Load(cfgPath)` before contacting the daemon.
   - Serializes under `withStationReloadLock` and checks `GET /health` first; fails cleanly if the station is stopped.
@@ -30,25 +31,27 @@ Split station lifecycle control into two explicit commands and align `packages/f
 
 ### 2. Binary cutover: `fleet station restart` (`b2ea8dd`)
 
-- Pre-validates `config.Load(cfgPath)` before stopping the running daemon so a broken config never leaves the station down.
+- If `config.Load(cfgPath)` fails, returns an error before stopping the running daemon.
 - Resolves the installed executable via `resolveStationExecutable` ([ADR-0027](0027-seamless-cross-platform-fleet-updates.md) §2), acquires `withStationReloadLock`, and runs `stationStopDaemon` followed by `stationStartDaemon`.
 
 ### 3. `install.sh` and `fleet doctor` `build_id` contract (`d364b04`)
 
-- **`packages/fleet/scripts/install.sh`:** After the atomic binary swap, if a station is running, invoke `fleet station restart` (falling back to `fleet station stop` + `fleet station start` if restart fails) so the live daemon picks up the new binary immediately.
-- **`fleet doctor` (`doctorStationBuildID` in `packages/fleet/internal/cli/cli.go`):** Preserves the four-state check (`ok`, `mismatch`, `absent`, `unknown`), and amends [ADR-0027](0027-seamless-cross-platform-fleet-updates.md) §3 so both `mismatch` and omitted-`build_id` `unknown` diagnostics direct the operator to `fleet station restart` rather than `fleet station reload`.
+- **`packages/fleet/scripts/install.sh`:** After the atomic binary swap, if a station is running, invoke `fleet station restart` to pick up the new binary. Any nonzero exit from restart triggers a fallback to `fleet station stop` followed by `fleet station start`.
+- **`fleet doctor` (`doctorStationBuildID` in `packages/fleet/internal/cli/cli.go`):** Preserves the four-state check (`ok`, `mismatch`, `absent`, `unknown`). Both `mismatch` and omitted-`build_id` `unknown` diagnostics direct the operator to `fleet station restart`.
+
+**Open installer issue.** Invalid config makes `restart` return before touching the healthy daemon. The installer fallback then stops it, and the replacement `station serve` process rejects the same invalid config at startup. The installer should preserve the running station and report the validation error when preflight rejects the config.
 
 ## Cross-references
 
-- **[ADR-0027](0027-seamless-cross-platform-fleet-updates.md) (Accepted — amended):** §§3–4 updated so `fleet station reload` is in-place config reload (`POST /reload`), `fleet station restart` is binary cutover, and `fleet doctor`/`install.sh` target `fleet station restart`; §§1, 2, 5, 6 remain unchanged.
+- **[ADR-0027](0027-seamless-cross-platform-fleet-updates.md) (Accepted — amended):** §§3–4 specify `fleet station reload` for in-place config reload (`POST /reload`) and `fleet station restart` for binary cutover and BuildID drift.
 - **[ADR-0009](0009-dumb-station-mail-and-scoped-hierarchy.md) (Accepted):** Unix-socket station daemon and offline JSONL mail fallback during restart windows.
-- **[ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) (Proposed):** supervision restart contract for exited loops.
+- **[ADR-0018](0018-governor-scopes-start-queue-and-supervision.md) (Accepted):** supervision design for exited loops.
 
 ## Alternatives and consequences
 
 - **Keep `fleet station reload` as stop/start:** forces socket bounces for config-only changes and breaks operator intuition from standard Unix daemons (`reload` = config, `restart` = process).
-- **Auto-start the budget goroutine inside `POST /reload`:** avoided to keep `Serve()` goroutine lifecycle and `WaitGroup` ownership simple; surfacing `restart_required` makes the one edge case explicit.
-- **Consequence:** config updates apply with zero socket interruption, binary upgrades always cut over cleanly via `install.sh` / `fleet station restart`, and `fleet doctor` never misdirects operators to a config-only reload when `build_id` drifts.
+- **Auto-start the budget goroutine inside `POST /reload`:** avoided to keep `Serve()` goroutine lifecycle and `WaitGroup` ownership simple. The response reports `restart_required` when a newly enabled feature needs a loop that is absent.
+- **Consequence:** supported config updates apply in place. Binary upgrades replace the process, so station IPC can be unavailable during cutover.
 
 ## Evidence / History
 
