@@ -132,13 +132,14 @@ if [[ -d skills/worklog && "${WORKLOG_E2E_ALLOW_SOURCE:-0}" != "1" ]]; then
 fi
 
 step=""
-out_file=$(mktemp)
+run_dir="$(mktemp -d)" || exit 1
+out_file="$run_dir/output.log"
 # ONE trap owns EXIT. bash replaces EXIT traps rather than chaining them, so
 # the scratch-cleanup trap set during setup was silently discarded when this
 # line ran and every run leaked a /tmp/worklog-e2e-* tree. Both cleanups live
 # in one function instead.
 e2e_cleanup() {
-  rm -f "$out_file"
+  rm -rf "$run_dir"
   if [[ -n "${E2E_SCRATCH:-}" ]]; then
     if [[ -n "${E2E_KEEP:-}" ]]; then
       echo "e2e scratch kept: $E2E_SCRATCH" >&2
@@ -279,26 +280,23 @@ run "verify seed-design now in archive/" \
   test -f "people/$LDAP/archive/seed-design.md"
 
 # --- 6. export/import round-trip ----------------------------------------
-run "export-setup writes artifact" bin/export-setup.sh
+run "export-setup writes artifact" env WORKLOG_EXPORT_DIR="$run_dir" bin/export-setup.sh
 
-# Find the freshest export artifact
-artifact="$(ls -t /tmp/worklog-setup-*.txt 2>/dev/null | head -1)"
-[[ -n "$artifact" ]] || { step="export-setup output"; fail; }
-
-run "artifact has sentinel files" grep -c '^=====WORKLOG-EXPORT-FILE=====' "$artifact"
-assert_contains ""  # any count > 0 — grep -c returns 0 only on empty
+artifacts=("$run_dir"/worklog-setup-*.txt)
+if [[ "${#artifacts[@]}" != 1 || ! -f "${artifacts[0]}" ]]; then
+  step="export-setup output in the scratch directory"
+  fail
+fi
+run "artifact has sentinel files" grep -q '^=====WORKLOG-EXPORT-FILE=====' "${artifacts[0]}"
 
 # --- 7. regression tests ------------------------------------------------
 run "tests/export/test_scrubber.sh" tests/export/test_scrubber.sh
 run "tests/frontmatter/test_round_trip.sh" tests/frontmatter/test_round_trip.sh
 
 # --- 8. hooks: install-hooks (skips Claude side; sets git core.hooksPath)
-# Claude settings.json doesn't exist in container; install-hooks will fail
-# the Claude-side write but should still set core.hooksPath. Run with --write
-# and tolerate the Claude path failure (set CLAUDE_SETTINGS to a tmp file).
-run "install-hooks --write (fake claude settings)" bash -c '
-  echo "{}" > /tmp/claude-settings.json
-  CLAUDE_SETTINGS=/tmp/claude-settings.json bin/install-hooks.sh --write'
+printf '{}\n' > "$run_dir/claude-settings.json"
+run "install-hooks --write (scratch Claude settings)" \
+  env CLAUDE_SETTINGS="$run_dir/claude-settings.json" bin/install-hooks.sh --write
 # install-hooks has two correct outcomes and which one you get depends on the
 # machine, not the code: with no outer core.hooksPath it sets one, and with a
 # platform-owned outer path already in force it chains symlinks into
