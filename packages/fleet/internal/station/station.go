@@ -914,6 +914,9 @@ type Server struct {
 	wakeStates            map[string]wakeTrack
 	cmdDeadlineWarned     map[string]int64
 	childSupervisor       *ChildSupervisor
+	loopSupervisor        *LoopSupervisor
+	loopCappedWarned      map[string]bool
+	loopAdvisoryLog       func(format string, args ...any)
 	idleCoordinatorNudger *IdleCoordinatorNudger
 	startQueueDrainer     *StartQueueDrainer
 	// lastLifecycles caches the last verified lifecycle per terminal address
@@ -1089,6 +1092,8 @@ func NewServer(cfg ServerConfig) *Server {
 			StuckWorkingAfter: cfg.Options.ChildStuckWorkingAfter,
 			BlockedAfter:      cfg.Options.ChildBlockedAfter,
 		}),
+		loopSupervisor:        NewLoopSupervisor(),
+		loopCappedWarned:      map[string]bool{},
 		idleCoordinatorNudger: newIdleCoordinatorNudgerFromConfig(initialCfg, getenv, stateDir),
 		lastLifecycles:        map[string]string{},
 		quotaInterval:         quotaInterval,
@@ -1765,7 +1770,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.budgetMu.Lock()
 	s.serverCtx = ctx
 	s.budgetMu.Unlock()
-	s.recordHeartbeat(s.nowFunc().UTC())
+	startTime := s.nowFunc().UTC()
+	s.recordHeartbeat(startTime)
 	defer func() {
 		s.budgetMu.Lock()
 		s.serverCtx = nil
@@ -1778,6 +1784,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 
 	var wg sync.WaitGroup
+	s.registerLoop(loopNameFlush, s.flushInterval, startTime)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -1792,6 +1799,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	s.budgetMu.Unlock()
 	if startBudgetLoop {
+		s.registerLoop(loopNameBudget, interval, startTime)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1821,7 +1829,10 @@ func (s *Server) Serve(ctx context.Context) error {
 					if enabled {
 						_ = s.CheckBudgets(ctx)
 					} else {
-						s.recordHeartbeat(s.nowFunc().UTC())
+						now := s.nowFunc().UTC()
+						s.recordHeartbeat(now)
+						s.recordLoopTick(loopNameBudget, now)
+						s.checkLoopSupervision(now)
 					}
 				}
 			}
@@ -1832,6 +1843,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	// is wired so tests that don't care about quota never run the loop and
 	// never trigger a live failover.
 	if s.quotaFunc != nil && s.quotaInterval > 0 {
+		s.registerLoop(loopNameQuota, s.quotaInterval, startTime)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1842,7 +1854,9 @@ func (s *Server) Serve(ctx context.Context) error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					_ = s.CheckQuota(ctx)
+					if err := s.CheckQuota(ctx); err == nil {
+						s.recordLoopTick(loopNameQuota, s.nowFunc().UTC())
+					}
 				}
 			}
 		}()
@@ -2084,6 +2098,8 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	}
 	now := s.nowFunc().UTC()
 	s.recordHeartbeat(now)
+	s.recordLoopTick(loopNameBudget, now)
+	s.checkLoopSupervision(now)
 	ts, err := s.captureTickSnapshot(ctx)
 	if err != nil {
 		return err
@@ -4444,6 +4460,102 @@ func (s *Server) pendingCoalesceWindow(now time.Time) time.Duration {
 	return minWindow
 }
 
+const (
+	loopNameFlush  = "flush"
+	loopNameBudget = "budget"
+	loopNameQuota  = "quota"
+)
+
+func loopMaxStall(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return DefaultLoopMaxStall
+	}
+	if d := interval * 3; d > DefaultLoopMaxStall {
+		return d
+	}
+	return DefaultLoopMaxStall
+}
+
+func (s *Server) registerLoop(name string, interval time.Duration, now time.Time) {
+	s.budgetMu.Lock()
+	if s.loopSupervisor == nil {
+		s.loopSupervisor = NewLoopSupervisor()
+	}
+	if s.loopCappedWarned == nil {
+		s.loopCappedWarned = map[string]bool{}
+	}
+	delete(s.loopCappedWarned, name)
+	sup := s.loopSupervisor
+	s.budgetMu.Unlock()
+	_ = sup.Register(LoopSpec{
+		Name:     name,
+		MaxStall: loopMaxStall(interval),
+	}, now)
+}
+
+func (s *Server) recordLoopTick(name string, now time.Time) {
+	s.budgetMu.Lock()
+	sup := s.loopSupervisor
+	s.budgetMu.Unlock()
+	if sup == nil {
+		return
+	}
+	if sup.RecordTick(name, now) {
+		if snap, ok := sup.Snapshot(name); ok && !snap.Capped {
+			s.budgetMu.Lock()
+			delete(s.loopCappedWarned, name)
+			s.budgetMu.Unlock()
+		}
+	}
+}
+
+// checkLoopSupervision evaluates registered background loops with LoopSupervisor
+// (ADR-0018 §5), logging structured reasons and emitting bounded advisories
+// without busy-looping on backoff or repeated storm-cap ticks.
+func (s *Server) checkLoopSupervision(now time.Time) []RecoveryEvent {
+	s.budgetMu.Lock()
+	sup := s.loopSupervisor
+	logf := s.loopAdvisoryLog
+	s.budgetMu.Unlock()
+	if sup == nil {
+		return nil
+	}
+	if logf == nil {
+		logf = func(format string, args ...any) {
+			_, _ = fmt.Fprintf(os.Stderr, format, args...)
+		}
+	}
+
+	events := sup.Check(now)
+	var emitted []RecoveryEvent
+	for _, ev := range events {
+		switch ev.Action {
+		case ActionRestarted:
+			logf("station: loop recovery loop=%s reason=%s action=%s restart_count=%d max_restarts=%d backoff=%s detail=%q\n",
+				ev.Loop, ev.Reason, ev.Action, ev.RestartCount, ev.MaxRestarts, ev.Backoff, ev.Detail)
+			emitted = append(emitted, ev)
+		case ActionCapped:
+			s.budgetMu.Lock()
+			if s.loopCappedWarned == nil {
+				s.loopCappedWarned = map[string]bool{}
+			}
+			alreadyWarned := s.loopCappedWarned[ev.Loop]
+			if !alreadyWarned {
+				s.loopCappedWarned[ev.Loop] = true
+			}
+			s.budgetMu.Unlock()
+			if !alreadyWarned {
+				logf("station: loop recovery loop=%s reason=%s action=%s restart_count=%d max_restarts=%d backoff=%s detail=%q\n",
+					ev.Loop, ev.Reason, ev.Action, ev.RestartCount, ev.MaxRestarts, ev.Backoff, ev.Detail)
+				emitted = append(emitted, ev)
+			}
+		case ActionBackoff:
+			// Suppress repeated logs during exponential backoff deferral.
+		}
+	}
+	return emitted
+}
+
 // recordHeartbeat writes the station service heartbeat atomically under
 // <stateDir>/heartbeats/station.json when stateDir is configured (ADR-0018 §5).
 func (s *Server) recordHeartbeat(now time.Time) {
@@ -4495,19 +4607,25 @@ func (s *Server) runFlushLoop(ctx context.Context) {
 			clearTimer()
 			if delay <= 0 {
 				cs.reset()
-				_ = s.FlushPending(ctx)
+				if err := s.FlushPending(ctx); err == nil {
+					s.recordLoopTick(loopNameFlush, s.nowFunc().UTC())
+				}
 			} else {
 				coalesceCh, stopTimer = newTimer(delay)
 			}
 		case <-coalesceCh:
 			clearTimer()
 			cs.reset()
-			_ = s.FlushPending(ctx)
+			if err := s.FlushPending(ctx); err == nil {
+				s.recordLoopTick(loopNameFlush, s.nowFunc().UTC())
+			}
 		case <-ticker.C:
+			tickNow := s.nowFunc().UTC()
+			s.recordLoopTick(loopNameFlush, tickNow)
 			if cs.active() {
 				continue
 			}
-			s.recordHeartbeat(s.nowFunc().UTC())
+			s.recordHeartbeat(tickNow)
 			_ = s.FlushPending(ctx)
 		}
 	}
