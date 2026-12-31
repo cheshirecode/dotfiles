@@ -822,6 +822,11 @@ type ServerOptions struct {
 	// wake-up notifications for the same terminal staying in blocked/error.
 	// Non-positive selects DefaultWakeDebounceWindow.
 	WakeDebounceWindow time.Duration
+	// ChildStuckWorkingAfter and ChildBlockedAfter configure the ADR-0018 §4
+	// child supervision advisory thresholds. Non-positive values select
+	// DefaultChildStuckWorkingAfter (20m) and DefaultChildBlockedAfter (15m).
+	ChildStuckWorkingAfter time.Duration
+	ChildBlockedAfter      time.Duration
 	// QuotaInterval is how often the station probes account-level Gemini
 	// quota and evaluates a coordinator failover/handback edge. Non-positive
 	// selects DefaultQuotaInterval. The quota loop only spawns when QuotaFunc
@@ -895,6 +900,7 @@ type Server struct {
 	wakeDebounceWindow time.Duration
 	wakeStates         map[string]wakeTrack
 	cmdDeadlineWarned  map[string]int64
+	childSupervisor    *ChildSupervisor
 	// lastLifecycles caches the last verified lifecycle per terminal address
 	// so transient hc get failures preserve known bound/legacy-bound state
 	// instead of silently misclassifying a terminal as independent.
@@ -1055,6 +1061,10 @@ func NewServer(cfg ServerConfig) *Server {
 		wakeDebounceWindow: wakeDebounceWindow,
 		wakeStates:         map[string]wakeTrack{},
 		cmdDeadlineWarned:  map[string]int64{},
+		childSupervisor: NewChildSupervisor(ChildSupervisionConfig{
+			StuckWorkingAfter: cfg.Options.ChildStuckWorkingAfter,
+			BlockedAfter:      cfg.Options.ChildBlockedAfter,
+		}),
 		lastLifecycles:     map[string]string{},
 		quotaInterval:      quotaInterval,
 		quotaFunc:          quotaFunc,
@@ -2024,6 +2034,9 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	// Evaluate non-LLM command-tab deadlines separately so fleet.kind=cmd tabs
 	// remain excluded from isFleetPeer, LLM budgets, idle-close, and auto-respawn.
 	s.checkCmdDeadlines(ts, now)
+	// ADR-0018 §4: emit one debounced advisory per edge when a live child stays
+	// continuously working (20m) or blocked (15m) past threshold.
+	s.checkChildSupervision(snaps, now)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
@@ -3056,6 +3069,55 @@ func (s *Server) checkCmdDeadlines(ts *tickSnapshot, now time.Time) {
 		s.budgetMu.Lock()
 		s.cmdDeadlineWarned[n.addr] = n.deadline
 		s.budgetMu.Unlock()
+		notified = true
+	}
+	if notified {
+		s.triggerMailNotify()
+	}
+}
+
+// checkChildSupervision runs the ADR-0018 §4 child stuck/blocked tracker over
+// live fleet peer snapshots and emits one debounced system advisory mail per
+// threshold edge to fleet.parent_lineage. It never closes or respawns children.
+func (s *Server) checkChildSupervision(snaps []BudgetSnapshot, now time.Time) {
+	obs := make([]ChildObservation, 0, len(snaps))
+	for _, snap := range snaps {
+		if s.peerAbsentForWake(snap) {
+			continue
+		}
+		obs = append(obs, ChildObservation{
+			Addr:          snap.Address,
+			Name:          snap.Name,
+			ParentLineage: snap.ParentLineage,
+			State:         snap.State,
+			Status:        snap.Status,
+		})
+	}
+	s.budgetMu.Lock()
+	if s.childSupervisor == nil {
+		s.childSupervisor = NewChildSupervisor(ChildSupervisionConfig{})
+	}
+	advisories := s.childSupervisor.Observe(obs, now)
+	s.budgetMu.Unlock()
+
+	if len(advisories) == 0 || strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	notified := false
+	for _, a := range advisories {
+		if _, err := mail.Append(s.stateDir, a.ParentLineage, mail.Message{
+			From:    "station",
+			To:      a.ParentLineage,
+			Kind:    systemNoticeKind,
+			Body:    a.Body(),
+			PeerRef: a.Addr,
+		}); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "station: child supervision advisory for %s to %s failed: %v\n", a.Addr, a.ParentLineage, err)
+			s.budgetMu.Lock()
+			s.childSupervisor.ClearWarned(a.Addr, a.Status)
+			s.budgetMu.Unlock()
+			continue
+		}
 		notified = true
 	}
 	if notified {
