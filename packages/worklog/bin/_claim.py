@@ -55,7 +55,8 @@ import sys
 
 import yaml
 
-FRONTMATTER_RE = re.compile(r"^(---\n)(.*?)(\n---\n)", re.DOTALL)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _frontmatter import FRONTMATTER_RE, split_frontmatter  # noqa: E402
 
 
 class FrontmatterDumper(yaml.SafeDumper):
@@ -91,10 +92,10 @@ def _read_frontmatter(path: pathlib.Path) -> tuple[str, dict, str]:
   m = FRONTMATTER_RE.match(text)
   if not m:
     raise ValueError(f"{path}: no frontmatter")
-  fm = yaml.safe_load(m.group(2)) or {}
+  fm = yaml.safe_load(m.group(1)) or {}
   if not isinstance(fm, dict):
     raise ValueError(f"{path}: frontmatter not a mapping")
-  return m.group(1), fm, m.group(3) + text[m.end():]
+  return text[:m.start(1)], fm, text[m.end(1):]
 
 
 def _write_frontmatter(path: pathlib.Path, fm: dict, suffix: str) -> None:
@@ -204,10 +205,10 @@ def cmd_is_stale(args: argparse.Namespace) -> int:
 
 
 def _claim_from_text(text: str) -> dict:
-  m = FRONTMATTER_RE.match(text)
-  if not m:
+  raw, _body = split_frontmatter(text)
+  if raw is None:
     return {}
-  fm = yaml.safe_load(m.group(2)) or {}
+  fm = yaml.safe_load(raw) or {}
   if not isinstance(fm, dict):
     return {}
   return fm.get("claim") or {}

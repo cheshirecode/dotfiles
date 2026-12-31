@@ -31,9 +31,9 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _frontmatter import split_frontmatter  # noqa: E402
 from _integrity import problems as integrity_problems  # noqa: E402
 
-FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?", re.DOTALL)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ISO_TS_RE = re.compile(
   r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?$"
@@ -67,9 +67,9 @@ def _repo_namespace(root: pathlib.Path) -> str:
 
 
 def _split_frontmatter(text: str) -> tuple[str, str, bool]:
-  match = FRONTMATTER_RE.match(text)
-  if match:
-    return match.group(1), text[match.end():], True
+  raw, body = split_frontmatter(text)
+  if raw is not None:
+    return raw, body, True
   return "", text, False
 
 
