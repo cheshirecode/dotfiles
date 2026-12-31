@@ -30,6 +30,7 @@ import (
 	"github.com/cheshirecode/fleet/internal/quota"
 	"github.com/cheshirecode/fleet/internal/router"
 	"github.com/cheshirecode/fleet/internal/servicehb"
+	"github.com/cheshirecode/fleet/internal/startqueue"
 	"github.com/cheshirecode/fleet/internal/telemetry"
 )
 
@@ -914,6 +915,7 @@ type Server struct {
 	cmdDeadlineWarned     map[string]int64
 	childSupervisor       *ChildSupervisor
 	idleCoordinatorNudger *IdleCoordinatorNudger
+	startQueueDrainer     *StartQueueDrainer
 	// lastLifecycles caches the last verified lifecycle per terminal address
 	// so transient hc get failures preserve known bound/legacy-bound state
 	// instead of silently misclassifying a terminal as independent.
@@ -2103,6 +2105,10 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	// Opt-in (IDLE_COORDINATOR_NUDGE=1): emit debounced advisory nudges to live
 	// coordinators that stay idle/done with zero live children and pending work.
 	s.checkIdleCoordinators(snaps, now)
+	// ADR-0018 §3: pop and send debounced advisory mail for the oldest FIFO
+	// startqueue entry when its local_tabs/children slot buckets free up.
+	// Never auto-spawns inside station.
+	s.checkStartQueueDrain(snaps, now)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
@@ -3336,6 +3342,72 @@ func (s *Server) checkChildSupervision(snaps []BudgetSnapshot, now time.Time) {
 			continue
 		}
 		notified = true
+	}
+	if notified {
+		s.triggerMailNotify()
+	}
+}
+
+// checkStartQueueDrain pops and sends debounced advisory mail for the oldest
+// FIFO entry in internal/startqueue whose required local_tabs/children buckets
+// have room. It never auto-spawns inside station (ADR-0018 §3).
+func (s *Server) checkStartQueueDrain(snaps []BudgetSnapshot, now time.Time) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	store := startqueue.NewStore(s.stateDir)
+	res, err := store.List("")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "station: startqueue scan failed: %v\n", err)
+		return
+	}
+	if len(res.Corrupt) > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "station: startqueue quarantined %d corrupt entry file(s)\n", len(res.Corrupt))
+	}
+	if len(res.Entries) == 0 {
+		return
+	}
+
+	limits, _, _ := config.LoadLimits(config.LimitsFile(s.getenv))
+	budgets, _, _ := config.LoadBudgets(config.BudgetsFile(s.getenv))
+	slots := CountSlots(snaps)
+
+	s.budgetMu.Lock()
+	if s.startQueueDrainer == nil {
+		s.startQueueDrainer = NewStartQueueDrainer(StartQueueDrainConfig{})
+	}
+	decisions := s.startQueueDrainer.Plan(res.Entries, slots, limits, budgets, now)
+	s.budgetMu.Unlock()
+
+	if len(decisions) == 0 {
+		return
+	}
+
+	notified := false
+	for _, dec := range decisions {
+		if dec.Recipient != "" {
+			if _, err := mail.Append(s.stateDir, dec.Recipient, mail.Message{
+				From:    "station",
+				To:      dec.Recipient,
+				Kind:    systemNoticeKind,
+				Body:    dec.Body(),
+				PeerRef: dec.Entry.ID,
+			}); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "station: startqueue drain advisory for %s to %s failed: %v\n", dec.Entry.ID, dec.Recipient, err)
+				s.budgetMu.Lock()
+				s.startQueueDrainer.ClearNotified(dec.Buckets)
+				s.budgetMu.Unlock()
+				continue
+			}
+			notified = true
+		}
+		if err := store.Remove(dec.Entry.ID); err != nil && !errors.Is(err, startqueue.ErrNotFound) {
+			_, _ = fmt.Fprintf(os.Stderr, "station: startqueue remove %s failed: %v\n", dec.Entry.ID, err)
+			s.budgetMu.Lock()
+			s.startQueueDrainer.ClearNotified(dec.Buckets)
+			s.budgetMu.Unlock()
+			continue
+		}
 	}
 	if notified {
 		s.triggerMailNotify()
