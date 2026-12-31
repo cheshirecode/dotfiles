@@ -44,7 +44,7 @@ brief, lineage, worktree, gen-cap, max-tabs, no-queue, ...).`
 	usageGet   = "usage: fleet get NAME"
 	usageRead  = "usage: fleet read NAME [--lines N]"
 	usageSend  = "usage: fleet send [--wait-turn] [--wait-timeout DURATION] NAME MSG..."
-	usageAwait = "usage: fleet await [hc-wait args | --pr N | --run ID [--repo OWNER/REPO]]"
+	usageAwait = "usage: fleet await [idle:ADDR | report:ADDR [--timeout DURATION] [--then-send MSG] | hc-wait args | --pr N | --run ID [--repo OWNER/REPO]]"
 
 	usageTree = "usage: fleet tree [--all] [--json]"
 

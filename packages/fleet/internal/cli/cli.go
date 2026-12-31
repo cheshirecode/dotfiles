@@ -2489,38 +2489,81 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		return printSubHelp(deps.Stdout, usageAwait)
 	}
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: usage: fleet await [hc-wait args | --pr N | --run ID [--repo OWNER/REPO]]")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: "+usageAwait)
 		return 2
 	}
-	var prNum, runID, repo string
-	isGH := false
+	var (
+		prNum, runID, repo string
+		thenSend           string
+		hasThenSend        bool
+		timeoutRaw         string
+		hasTimeout         bool
+		isGH               bool
+		cond               string
+		rest               []string
+	)
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--pr":
+		arg := args[i]
+		if arg == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "--pr":
 			v, next, err := needValue(args, i, "--pr")
 			if err != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
 				return 2
 			}
 			prNum, i, isGH = v, next, true
-		case "--run":
+		case arg == "--run":
 			v, next, err := needValue(args, i, "--run")
 			if err != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
 				return 2
 			}
 			runID, i, isGH = v, next, true
-		case "--repo":
+		case arg == "--repo":
 			v, next, err := needValue(args, i, "--repo")
 			if err != nil {
 				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
 				return 2
 			}
 			repo, i = v, next
+		case arg == "--then-send":
+			v, next, err := needValue(args, i, "--then-send")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+				return 2
+			}
+			thenSend, hasThenSend, i = v, true, next
+		case strings.HasPrefix(arg, "--then-send="):
+			thenSend = strings.TrimPrefix(arg, "--then-send=")
+			hasThenSend = true
+		case arg == "--timeout":
+			v, next, err := needValue(args, i, "--timeout")
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
+				return 2
+			}
+			timeoutRaw, hasTimeout, i = v, true, next
+		case strings.HasPrefix(arg, "--timeout="):
+			timeoutRaw = strings.TrimPrefix(arg, "--timeout=")
+			hasTimeout = true
+		default:
+			if cond == "" && isAwaitCondition(arg) {
+				cond = arg
+			} else {
+				rest = append(rest, arg)
+			}
 		}
 	}
 
 	if isGH {
+		if cond != "" || hasThenSend {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: --pr/--run cannot be combined with conditions or --then-send")
+			return 2
+		}
 		if prNum != "" && runID != "" {
 			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: pass either --pr or --run, not both")
 			return 2
@@ -2556,6 +2599,69 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 		return code
 	}
 
+	if cond != "" || hasThenSend {
+		if cond == "" {
+			_, _ = fmt.Fprintln(deps.Stderr, "fleet: await: --then-send requires an idle:<addr> or report:<addr> condition")
+			return 2
+		}
+		if len(rest) > 0 {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: unexpected arguments: %s\n", strings.Join(rest, " "))
+			return 2
+		}
+		kind, addr, ok := parseAwaitCondition(cond)
+		if !ok {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: invalid condition %q\n", cond)
+			return 2
+		}
+		if hasThenSend {
+			if findings := hooks.CheckSecrets(thenSend); len(findings) > 0 {
+				printSecretRefusal(deps.Stderr, "await", findings)
+				return 3
+			}
+			if err := checkCallerScopeReach(ctx, "await", addr, deps); err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "%v\n", err)
+				return 3
+			}
+		}
+		timeout := 30 * time.Second
+		if hasTimeout {
+			d, err := time.ParseDuration(timeoutRaw)
+			if err != nil || d <= 0 {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: invalid --timeout %q\n", timeoutRaw)
+				return 2
+			}
+			timeout = d
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		var summary string
+		var err error
+		switch kind {
+		case "idle":
+			summary, err = awaitIdleCondition(waitCtx, deps.Client, addr, hc.DefaultWaitInterval)
+		case "report":
+			summary, err = awaitReportCondition(waitCtx, deps, addr, hc.DefaultWaitInterval)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %s: %v\n", cond, err)
+			return 1
+		}
+		if hasThenSend {
+			if _, err := deps.Client.Deliver(waitCtx, addr, thenSend, hc.DeliverOptions{}); err != nil {
+				if errors.Is(err, hc.ErrTargetBlocked) || errors.Is(err, hc.ErrNotAnAgent) {
+					_, _ = fmt.Fprintf(deps.Stderr, "await: then-send: refused: %v\n", err)
+					return 3
+				}
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: then-send: %v\n", err)
+				return 1
+			}
+		}
+		if summary != "" {
+			_, _ = fmt.Fprintln(deps.Stdout, summary)
+		}
+		return 0
+	}
+
 	out, err := deps.Client.Wait(ctx, args...)
 	if err != nil {
 		_, _ = fmt.Fprintf(deps.Stderr, "fleet: await: %v\n", err)
@@ -2563,6 +2669,141 @@ func cmdAwait(ctx context.Context, args []string, deps Deps) int {
 	}
 	_, _ = io.WriteString(deps.Stdout, out)
 	return 0
+}
+
+func isAwaitCondition(arg string) bool {
+	return strings.HasPrefix(arg, "idle:") || strings.HasPrefix(arg, "report:")
+}
+
+func parseAwaitCondition(arg string) (kind, addr string, ok bool) {
+	for _, prefix := range []string{"idle", "report"} {
+		if strings.HasPrefix(arg, prefix+":") {
+			target := strings.TrimSpace(strings.TrimPrefix(arg, prefix+":"))
+			if target == "" {
+				return "", "", false
+			}
+			return prefix, target, true
+		}
+	}
+	return "", "", false
+}
+
+func isSettledAwaitState(state string) bool {
+	switch state {
+	case "idle", "done", "blocked", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+func isReportAwaitState(state string) bool {
+	switch state {
+	case "done", "blocked", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+// awaitIdleCondition snapshots the target's ADR-0015 baseline turn and waits
+// until the turn advances past baseline and the target settles. Stale idle
+// reports at or below the baseline turn are skipped.
+func awaitIdleCondition(ctx context.Context, getter hc.TerminalGetter, addr string, interval time.Duration) (string, error) {
+	if interval <= 0 {
+		interval = hc.DefaultWaitInterval
+	}
+	snap, _, err := getter.Get(ctx, addr)
+	if err != nil {
+		return "", err
+	}
+	baseline := hc.BaselineTurn(snap)
+	for {
+		turn, err := hc.WaitForTurn(ctx, getter, addr, baseline, interval)
+		if err != nil {
+			return "", err
+		}
+		cur, _, err := getter.Get(ctx, addr)
+		if err != nil {
+			return "", err
+		}
+		state := hc.EffectiveAgentState(cur)
+		if isSettledAwaitState(state) {
+			return fmt.Sprintf("idle %s state=%s turn=%d baseline=%d", addr, state, turn, baseline), nil
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// awaitReportCondition waits mechanically for either a new report message from
+// addr's lineage in its parent lineage mailbox or a turn-gated transition of
+// addr past its snapshot baseline into done/blocked/error.
+func awaitReportCondition(ctx context.Context, deps Deps, addr string, interval time.Duration) (string, error) {
+	if interval <= 0 {
+		interval = hc.DefaultWaitInterval
+	}
+	snap, _, err := deps.Client.Get(ctx, addr)
+	if err != nil {
+		return "", err
+	}
+	baseline := hc.BaselineTurn(snap)
+	parentLin := snap.Labels["fleet.parent_lineage"]
+	fromLin := snap.Labels["fleet.lineage"]
+	if fromLin == "" {
+		fromLin = snap.Name
+	}
+	if fromLin == "" {
+		fromLin = addr
+	}
+	stateDir := ""
+	seenIDs := map[string]bool{}
+	if parentLin != "" {
+		stateDir = config.StateDir(deps.Getenv)
+		if existing, err := mail.Inbox(stateDir, parentLin, false); err == nil {
+			for _, m := range existing {
+				seenIDs[m.ID] = true
+			}
+		}
+	}
+
+	for {
+		if parentLin != "" && stateDir != "" {
+			if msgs, err := mail.Inbox(stateDir, parentLin, false); err == nil {
+				for _, m := range msgs {
+					if seenIDs[m.ID] {
+						continue
+					}
+					if (m.From == fromLin || m.From == addr) && (m.Kind == "done" || m.Kind == "ask" || m.Kind == "status") {
+						return fmt.Sprintf("report %s mail=%s kind=%s", addr, m.ID, m.Kind), nil
+					}
+				}
+			}
+		}
+		cur, _, err := deps.Client.Get(ctx, addr)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", err
+		}
+		state := hc.EffectiveAgentState(cur)
+		if cur.Turn > baseline && isReportAwaitState(state) {
+			return fmt.Sprintf("report %s state=%s turn=%d baseline=%d", addr, state, cur.Turn, baseline), nil
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 type treeNode struct {
