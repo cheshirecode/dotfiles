@@ -44,6 +44,9 @@ machine-specific overrides such as `MAX_CMD_TABS` locally.
 | [0028](0028-generic-provider-quota-and-balance-aware-routing-and-respawn.md) | Generic provider quota and balance-aware routing and respawn | Proposed |
 | [0029](0029-cpu-first-mail-telemetry-and-worker-pinning.md) | CPU-first mail coalescing, WAL telemetry, and worker pinning | Accepted |
 | [0030](0030-fleet-retro-skill-and-session-lessons.md) | `fleet-retro` skill and 2026-12-30/31 session lessons | Accepted |
+| [0031](0031-in-place-station-reload-and-binary-restart-contract.md) | In-place station reload vs binary restart and `build_id` contract | Accepted |
+| [0032](0032-orchestrator-guard-read-only-inspection-boundary.md) | Orchestrator pre-tool guard read-only inspection boundary | Accepted |
+| [0033](0033-cmd-tab-deadline-watchdogs-and-push-ci-streaming.md) | Cmd-tab deadline watchdogs, report sender prefix, monotonic coalesce clock, and push-CI streaming | Accepted |
 
 ## Format
 

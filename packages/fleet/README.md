@@ -35,7 +35,7 @@ All design decisions—including the earlier bash `herdr-fleet`/`herdr-agent` wo
 
 ```text
 packages/fleet/
-├── docs/adr/          # Architecture Decision Records (0001-0030)
+├── docs/adr/          # Architecture Decision Records (0001-0033)
 ├── templates/         # Canonical herdr-core lane templates (fleet-*.md)
 ├── cmd/fleet/         # CLI entrypoint
 ├── internal/
