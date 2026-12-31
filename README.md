@@ -66,8 +66,8 @@ launchers, and hooks.
 runs the repository suites locally and in CI. Repo-wide guides and decisions
 live in `docs/`. Package and skill references live with their components.
 
-- `skills/` — agent skills (loop-engineering, worklog, evidence-gate, council,
-  ship-hygiene, …), each with tests wired into `tests/run.sh all`.
+- `skills/` — agent entry points and their references. `tests/run.sh` checks
+  the manifest and discovers available skill fixtures.
 - `packages/fleet` — model- and harness-agnostic Go CLI (`fleet`) for managing
   persistent agent sessions through `herdr-core` (`hc`). See
   [packages/fleet/README.md](packages/fleet/README.md) and its
