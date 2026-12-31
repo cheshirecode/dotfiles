@@ -13,27 +13,20 @@ import re
 import sys
 from typing import Any
 
-import yaml
+from _frontmatter import (
+  ENG_RE,
+  ensure_list,
+  parse_pr_numbers,
+  parse_task_file as _parse_task_file,
+)
 
-ENG_RE = re.compile(r"\bENG-\d+\b")
 SLUG_ENG_RE = re.compile(r"^eng-(\d+)-")
 NOTION_URL_RE = re.compile(r"https://www\.notion\.so/[^\s)>]+")
 LINEAR_URL_RE = re.compile(r"https://linear\.app/[^\s)>]+")
 
 
 def parse_task_file(path: pathlib.Path) -> tuple[dict[str, Any], str]:
-  text = path.read_text()
-  match = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.DOTALL)
-  if not match:
-    return {}, text
-  raw_frontmatter = match.group(1)
-  try:
-    frontmatter = yaml.safe_load(raw_frontmatter) or {}
-    if not isinstance(frontmatter, dict):
-      frontmatter = {}
-  except yaml.YAMLError:
-    frontmatter = parse_frontmatter_fallback(raw_frontmatter)
-  return frontmatter, match.group(2)
+  return _parse_task_file(path, on_error=parse_frontmatter_fallback)
 
 
 def parse_frontmatter_fallback(raw_frontmatter: str) -> dict[str, Any]:
@@ -51,25 +44,6 @@ def parse_frontmatter_fallback(raw_frontmatter: str) -> dict[str, Any]:
     current_key = key.strip()
     frontmatter[current_key] = value.strip()
   return frontmatter
-
-
-def ensure_list(value: Any) -> list[Any]:
-  if value is None:
-    return []
-  if isinstance(value, list):
-    return value
-  return [value]
-
-
-def parse_pr_numbers(value: Any) -> list[int]:
-  numbers: set[int] = set()
-  for item in ensure_list(value):
-    if isinstance(item, int):
-      numbers.add(item)
-      continue
-    for match in re.findall(r"\d+", str(item)):
-      numbers.add(int(match))
-  return sorted(numbers)
 
 
 def parse_primary_linear(slug: str, frontmatter_linear: Any) -> str | None:

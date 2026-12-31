@@ -23,48 +23,16 @@ import pathlib
 import re
 from typing import Any
 
-import yaml
+from _frontmatter import (
+  ENG_RE,
+  FRONTMATTER_RE,
+  ensure_list as _ensure_list,
+  parse_pr_numbers as _parse_pr_numbers,
+  parse_task_file,
+)
 
-ENG_RE = re.compile(r"\bENG-\d+\b")
 PR_RE = re.compile(r"(?:^|[^A-Za-z0-9_])#(\d{2,6})\b")
 SLUG_MENTION_RE = re.compile(r"\b(?:eng-\d+-)?[a-z][a-z0-9]*(?:-[a-z0-9]+){1,5}\b")
-
-FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n(.*)$", re.DOTALL)
-
-
-def parse_task_file(path: pathlib.Path) -> tuple[dict[str, Any], str]:
-  text = path.read_text()
-  m = FRONTMATTER_RE.match(text)
-  if not m:
-    return {}, text
-  try:
-    fm = yaml.safe_load(m.group(1)) or {}
-    if not isinstance(fm, dict):
-      fm = {}
-  except yaml.YAMLError:
-    # Malformed frontmatter — bin/lint.sh flags this separately; degrade
-    # gracefully here so a single broken file doesn't corrupt the index.
-    fm = {}
-  return fm, m.group(2)
-
-
-def _ensure_list(value: Any) -> list[Any]:
-  if value is None:
-    return []
-  if isinstance(value, list):
-    return value
-  return [value]
-
-
-def _parse_pr_numbers(value: Any) -> list[int]:
-  nums: set[int] = set()
-  for item in _ensure_list(value):
-    if isinstance(item, int):
-      nums.add(item)
-      continue
-    for m in re.findall(r"\d+", str(item)):
-      nums.add(int(m))
-  return sorted(nums)
 
 
 def _normalize_related(value: Any) -> list[dict[str, str]]:
