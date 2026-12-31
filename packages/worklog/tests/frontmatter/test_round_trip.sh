@@ -88,5 +88,8 @@ EOF
 sed 's/^Plain linked-task\./Plain [[linked-task]]./' "$active/source-task.md" > "$TEMP/expected"
 for pass in 1 2; do
   WORKLOG_REPO="$TEMP" "$WORKLOG_BIN/auto-slug-link.py" --apply --file="$active/source-task.md"
-  cmp "$TEMP/expected" "$active/source-task.md"
+  cmp "$TEMP/expected" "$active/source-task.md" || {
+    printf 'FAIL: auto-slug-link output differs on pass %s\n' "$pass" >&2
+    exit 1
+  }
 done
