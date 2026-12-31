@@ -896,11 +896,12 @@ type Server struct {
 	closeLastGen   map[string]string
 	// mailRings records, per lineage key, the last time the station delivered
 	// (rang) a mail notice to that lineage (ADR-0016 mail_in_flight hold).
-	mailRings          map[string]time.Time
-	wakeDebounceWindow time.Duration
-	wakeStates         map[string]wakeTrack
-	cmdDeadlineWarned  map[string]int64
-	childSupervisor    *ChildSupervisor
+	mailRings             map[string]time.Time
+	wakeDebounceWindow    time.Duration
+	wakeStates            map[string]wakeTrack
+	cmdDeadlineWarned     map[string]int64
+	childSupervisor       *ChildSupervisor
+	idleCoordinatorNudger *IdleCoordinatorNudger
 	// lastLifecycles caches the last verified lifecycle per terminal address
 	// so transient hc get failures preserve known bound/legacy-bound state
 	// instead of silently misclassifying a terminal as independent.
@@ -1065,14 +1066,15 @@ func NewServer(cfg ServerConfig) *Server {
 			StuckWorkingAfter: cfg.Options.ChildStuckWorkingAfter,
 			BlockedAfter:      cfg.Options.ChildBlockedAfter,
 		}),
-		lastLifecycles:     map[string]string{},
-		quotaInterval:      quotaInterval,
-		quotaFunc:          quotaFunc,
-		budgetSnapsFunc:    cfg.Options.BudgetSnapsFunc,
-		quotaCycleFunc:     quotaCycleFunc,
-		handbackPreflight:  handbackPreflight,
-		notifyCh:           make(chan struct{}, 1),
-		budgetReloadCh:     make(chan struct{}, 1),
+		idleCoordinatorNudger: newIdleCoordinatorNudgerFromEnv(getenv, stateDir),
+		lastLifecycles:        map[string]string{},
+		quotaInterval:         quotaInterval,
+		quotaFunc:             quotaFunc,
+		budgetSnapsFunc:       cfg.Options.BudgetSnapsFunc,
+		quotaCycleFunc:        quotaCycleFunc,
+		handbackPreflight:     handbackPreflight,
+		notifyCh:              make(chan struct{}, 1),
+		budgetReloadCh:        make(chan struct{}, 1),
 	}
 	s.loadRespawnStatesLocked()
 	s.quotaMu.Lock()
@@ -1820,6 +1822,27 @@ func (s *Server) Serve(ctx context.Context) error {
 		}()
 	}
 
+	// Opt-in idle-coordinator nudge fallback loop: when autoRespawn is enabled,
+	// CheckBudgets runs checkIdleCoordinators directly using the shared tick
+	// snapshot. When autoRespawn is disabled but IDLE_COORDINATOR_NUDGE=1 is
+	// explicitly set, run a dedicated ticker so live Serve still nudges.
+	if !startBudgetLoop && s.idleCoordinatorNudger != nil && s.idleCoordinatorNudger.enabled && s.hc != nil && interval > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					s.checkIdleCoordinatorsTick(ctx)
+				}
+			}
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -2037,6 +2060,9 @@ func (s *Server) CheckBudgets(ctx context.Context) error {
 	// ADR-0018 §4: emit one debounced advisory per edge when a live child stays
 	// continuously working (20m) or blocked (15m) past threshold.
 	s.checkChildSupervision(snaps, now)
+	// Opt-in (IDLE_COORDINATOR_NUDGE=1): emit debounced advisory nudges to live
+	// coordinators that stay idle/done with zero live children and pending work.
+	s.checkIdleCoordinators(snaps, now)
 	for _, snap := range snaps {
 		if snap.Address == "" {
 			continue
@@ -3123,6 +3149,176 @@ func (s *Server) checkChildSupervision(snaps []BudgetSnapshot, now time.Time) {
 			s.budgetMu.Lock()
 			s.childSupervisor.ClearWarned(a.Addr, a.Status)
 			s.budgetMu.Unlock()
+			continue
+		}
+		notified = true
+	}
+	if notified {
+		s.triggerMailNotify()
+	}
+}
+
+// IdleCoordinatorNudgeAfterEnv configures the continuous idle/done threshold
+// before an opted-in IdleCoordinatorNudger emits a nudge.
+const IdleCoordinatorNudgeAfterEnv = "IDLE_COORDINATOR_NUDGE_AFTER"
+
+func newIdleCoordinatorNudgerFromEnv(getenv func(string) string, stateDir string) *IdleCoordinatorNudger {
+	idleAfter := DefaultIdleCoordinatorNudgeAfter
+	if getenv != nil {
+		if raw := strings.TrimSpace(getenv(IdleCoordinatorNudgeAfterEnv)); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+				idleAfter = d
+			}
+		}
+	}
+	return NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+		Enabled:   IdleCoordinatorNudgeEnabledFromEnv(getenv),
+		IdleAfter: idleAfter,
+		HasPendingWork: func() (bool, string) {
+			return hasPendingQueueWork(stateDir)
+		},
+	})
+}
+
+// hasPendingQueueWork reports whether a non-empty merge queue or start queue
+// exists under stateDir. Strictly read-only with zero external exec.
+func hasPendingQueueWork(stateDir string) (bool, string) {
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return false, ""
+	}
+	var reasons []string
+
+	// Check merge queue files: <stateDir>/merge-queue/*.json
+	mergeDir := filepath.Join(stateDir, "merge-queue")
+	if entries, err := os.ReadDir(mergeDir); err == nil {
+		queued := 0
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(mergeDir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			var items []struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(data, &items); err != nil {
+				continue
+			}
+			for _, it := range items {
+				switch strings.ToLower(strings.TrimSpace(it.Status)) {
+				case "queued", "merging":
+					queued++
+				}
+			}
+		}
+		if queued > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d queued merge(s)", queued))
+		}
+	}
+
+	// Check start queue files: <stateDir>/queue/*.json
+	startDir := filepath.Join(stateDir, "queue")
+	if entries, err := os.ReadDir(startDir); err == nil {
+		queued := 0
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			queued++
+		}
+		if queued > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d queued start(s)", queued))
+		}
+	}
+
+	if len(reasons) == 0 {
+		return false, ""
+	}
+	return true, strings.Join(reasons, ", ")
+}
+
+func (s *Server) checkIdleCoordinatorsTick(ctx context.Context) {
+	if s.hc == nil {
+		return
+	}
+	ts, err := s.captureTickSnapshot(ctx)
+	if err != nil {
+		return
+	}
+	snaps := s.collectBudgetsFromSnapshot(ctx, ts)
+	s.checkIdleCoordinators(snaps, s.nowFunc().UTC())
+}
+
+// checkIdleCoordinators runs the opt-in IdleCoordinatorNudger over live peer
+// snapshots and emits debounced system advisory mail when a coordinator stays
+// idle/done with zero live children, no active busy hold, and pending work.
+func (s *Server) checkIdleCoordinators(snaps []BudgetSnapshot, now time.Time) {
+	if s.idleCoordinatorNudger == nil || !s.idleCoordinatorNudger.enabled {
+		return
+	}
+
+	liveChildrenByLineage := make(map[string]int, len(snaps))
+	for _, snap := range snaps {
+		if s.peerAbsentForWake(snap) {
+			continue
+		}
+		if pl := strings.TrimSpace(snap.ParentLineage); pl != "" {
+			if pl != strings.TrimSpace(snap.Lineage) {
+				liveChildrenByLineage[pl]++
+			}
+		}
+	}
+
+	s.budgetMu.Lock()
+	obs := make([]IdleCoordinatorObservation, 0, len(snaps))
+	for _, snap := range snaps {
+		if s.peerAbsentForWake(snap) {
+			continue
+		}
+		key := respawnKey(snap.Lineage, snap.Address, snap.Name)
+		var busyUntil *time.Time
+		if bu := s.respawnStates[key].BusyUntil; bu != nil {
+			cp := *bu
+			busyUntil = &cp
+		}
+		linKey := strings.TrimSpace(snap.Lineage)
+		if linKey == "" {
+			linKey = key
+		}
+		obs = append(obs, IdleCoordinatorObservation{
+			Addr:         snap.Address,
+			Name:         snap.Name,
+			Lineage:      snap.Lineage,
+			Lane:         snap.Lane,
+			State:        snap.State,
+			Status:       snap.Status,
+			LiveChildren: liveChildrenByLineage[linKey],
+			BusyUntil:    busyUntil,
+		})
+	}
+	nudges := s.idleCoordinatorNudger.Observe(obs, now)
+	s.budgetMu.Unlock()
+
+	if len(nudges) == 0 || strings.TrimSpace(s.stateDir) == "" {
+		return
+	}
+	notified := false
+	for _, n := range nudges {
+		target := respawnKey(n.Lineage, n.Addr, n.Name)
+		if target == "" {
+			continue
+		}
+		if _, err := mail.Append(s.stateDir, target, mail.Message{
+			From:    "station",
+			To:      target,
+			Kind:    systemNoticeKind,
+			Body:    n.Body(),
+			PeerRef: n.Addr,
+		}); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "station: idle coordinator nudge for %s to %s failed: %v\n", n.Addr, target, err)
 			continue
 		}
 		notified = true
