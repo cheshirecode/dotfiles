@@ -135,30 +135,39 @@ emit_file() {
 
 You are helping a user set up the `_worklog` system on a fresh machine.
 The worklog is a git-synced journal of in-flight engineering work, plus
-local Claude Code / Codex skills that drive it. This prompt contains
-everything needed to reproduce the durable setup.
+local Claude Code / Codex skills that drive it. Use a persistent dotfiles
+checkout for the compiled CLI and its package helpers.
 
 Placeholders to resolve with the user before writing files:
   - `<your-org>`      — GitHub org that will host the worklog repo
   - `<your-domain>`   — email domain used for LDAP resolution
   - `<your-repo>`     — primary code repo(s) the user works in
-  - `<ldap>`          — shorthand user id (auto-resolved from gcloud/git)
+  - `<ldap>`          — Worklog namespace for the destination clone
 
 Procedure:
-  1. Confirm placeholders with the user.
-  2. Create an empty GitHub repo `<your-org>/_worklog`.
-  3. Choose a local path for the vault and clone it there.
-  4. Set aside advisory settings, configuration, and memory blocks.
+  1. Confirm placeholders and the destination Git author with the user.
+  2. With Go 1.24 or later and Python 3 available, run
+     `bin/install-worklog.sh --cli-only` from the dotfiles checkout.
+     Put `$HOME/.local/bin` on PATH and check `worklog --help`.
+     Keep the checkout in place for its helpers.
+  3. Create an empty GitHub repo `<your-org>/_worklog`. Replace the
+     example path, remote URL, namespace, and author, then run
+     `worklog bootstrap apply --repo "/path/to/_worklog" --remote "<vault-url>" --ns "<ldap>" --name "<git-name>" --email "<git-email>" --no-hooks`.
+     This clones and seeds the vault, including the selected namespace.
+  4. If using Claude Code or Codex, install the packaged skill from the
+     same checkout with `bin/install-skills.sh worklog` (requires PyYAML).
+     The artifact carries the skill's Markdown content.
+  5. Set aside advisory settings, configuration, and memory blocks.
      Apply only vault and skill file blocks that pass the destination
      checks under "On import". Substitute placeholders before writing.
-  5. Install the complete skill bundle under `~/.claude/skills/worklog/`
-     and `~/.agents/skills/worklog/` when those agents are in use.
   6. Review the advisory Claude Code settings with the user for a manual merge.
   7. Review the advisory Codex configuration with the user for a manual merge.
   8. Review the memory-template section and offer to seed
      `~/.claude/projects/<project-dir>/memory/MEMORY.md` from it.
-  9. Run `bin/install-hooks.sh --write` from the worklog repo to wire
-     PreCompact + SessionEnd autosave hooks.
+  9. Use the new vault's absolute path. For Git and Claude Code hooks, run
+     `worklog install-hooks --data-root="/path/to/_worklog" --write`.
+     For Git hooks alone, run
+     `worklog install-hooks --data-root="/path/to/_worklog" --write --git-hooks-only`.
   10. Post-setup checklist (end of this prompt) — run through it.
 
 Values masked as `<REDACTED:SECRET>` were sensitive; do not attempt to
@@ -181,8 +190,9 @@ On import:
     _worklog/README.md, _worklog/AGENTS.md, _worklog/docs/*.md, and
     _worklog/bin/*.{sh,py} under the chosen vault. Allow SKILL.md,
     modes/*.md, and references/*.md only under the approved Worklog
-    skill roots listed above (including the legacy ~/.codex/skills/worklog
-    root for older artifacts). Resolve roots locally. Refuse any write
+    skill roots ~/.claude/skills/worklog and ~/.agents/skills/worklog
+    (including ~/.codex/skills/worklog for older artifacts).
+    Resolve roots locally. Refuse any write
     target with an arbitrary absolute path, a .. component, or a resolved
     destination outside its approved root, including through symlinks.
   - Anything under `bin/` → `chmod +x` after write.
@@ -248,15 +258,15 @@ PREAMBLE
 
 ## Post-setup checklist
 
-- [ ] `gh repo view <your-org>/_worklog` succeeds
-- [ ] `cd "/path/to/_worklog" && ls people/` shows your `<ldap>/` dir with `active/` and `archive/`
-- [ ] `bin/install-hooks.sh --write` exits 0 and `~/.claude/settings.json` contains a PreCompact hook pointing at `bin/autosave.sh`
-- [ ] `~/.claude/skills/worklog/SKILL.md` exists; `/worklog help` in a fresh Claude session prints the menu
-- [ ] `~/.agents/skills/worklog/SKILL.md` exists; `worklog help` in a fresh Codex session prints the menu after restart if needed
-- [ ] `/worklog init` completes without errors and reports 0 active tasks
-- [ ] `rg --version` succeeds (tier-1 retrieval — required for interactive grep over tasks; bin scripts fall back to POSIX grep)
-- [ ] (Optional, only if concept-search repeatedly misses) tier-3 hybrid index: design in `docs/rag-format.md § Retrieval tiers`. Do not build speculatively.
-- [ ] (Optional) `/worklog sync my-first-task` creates a task file end-to-end
+- [ ] `worklog --help` lists the compiled commands
+- [ ] The new clone's `origin` is the selected vault URL
+- [ ] The vault has `people/<ldap>/active/` and `people/<ldap>/archive/`
+- [ ] The hook command in step 9 succeeds for the chosen vault
+- [ ] If Claude Code hooks were selected, `~/.claude/settings.json` has PreCompact and SessionEnd entries that run the package's `autosave.sh` for this vault
+- [ ] In the vault with its environment selected, `worklog preamble --light` reports the chosen namespace and 0 active tasks
+- [ ] If using Claude Code, ask for `/worklog help` in a fresh session to verify discovery
+- [ ] If using Codex, ask for `worklog help` in chat in a fresh session to verify discovery
+- [ ] For interactive task search, verify `rg --version`
 
 If any step fails, stop and ask the user — do not paper over.
 CHECKLIST

@@ -53,6 +53,17 @@ check_bundle() {
 
 run
 check_bundle shared
+procedure=$(sed -n '/^Procedure:$/,/^Values masked /p' "$artifact")
+for command in \
+  'worklog install-hooks --data-root="/path/to/_worklog" --write' \
+  'worklog install-hooks --data-root="/path/to/_worklog" --write --git-hooks-only'
+do
+  if ! grep -Fxq "     \`$command\`." <<<"$procedure"; then
+    printf 'FAIL: generated bootstrap is missing %s\n' "$command" >&2
+    exit 1
+  fi
+done
+printf 'ok: generated bootstrap uses the compiled hook commands\n'
 mv "$shared" "$TMP/unused-shared"
 run
 check_bundle legacy
