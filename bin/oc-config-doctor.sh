@@ -83,7 +83,17 @@ cfg = json.loads(re.sub(r',\s*([}\]])', r'\1', ''.join(out)))
 print(cfg.get("model", ""))
 PY
 )"
-svc_json="$(timeout 20 opencode debug config 2>/dev/null)" || die "opencode debug config unreachable — service state unknown" 3
+svc_json="$(python3 - <<'PY' 2>/dev/null
+import subprocess, sys
+
+result = subprocess.run(
+    ["opencode", "debug", "config"], stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL, timeout=20,
+)
+sys.stdout.buffer.write(result.stdout)
+sys.exit(result.returncode)
+PY
+)" || die "opencode debug config unreachable — service state unknown" 3
 svc_model="$(printf '%s' "$svc_json" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
