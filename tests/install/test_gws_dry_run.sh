@@ -11,7 +11,7 @@ for command in apt-get sudo; do
 done
 chmod +x "$fixture/bin/"*
 
-if ! result="$(HOME="$fixture/home" PATH="$fixture/bin" INSTALL_GWS_YES= \
+if ! result="$(HOME="$fixture/home" PATH="$fixture/bin" INSTALL_GWS_YES='' \
   "$BASH" "$repo/bin/install-gws.sh" --dry-run </dev/null 2>&1)"; then
   printf 'FAIL: clean non-interactive preview failed\n%s\n' "$result" >&2
   exit 1
@@ -19,7 +19,7 @@ fi
 printf '%s\n' "$result" | grep -Fq '[dry-run] would run: apt install nodejs npm'
 printf '%s\n' "$result" | grep -Fq '[dry-run] would run: npm install -g @googleworkspace/cli'
 status=0
-HOME="$fixture/home" PATH="$fixture/bin" INSTALL_GWS_YES= \
+HOME="$fixture/home" PATH="$fixture/bin" INSTALL_GWS_YES='' \
   "$BASH" "$repo/bin/install-gws.sh" </dev/null > "$fixture/actual.log" 2>&1 || status=$?
 test "$status" -eq 4
 test ! -e "$fixture/home/attempted-install"
