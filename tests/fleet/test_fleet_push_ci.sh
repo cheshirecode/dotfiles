@@ -100,6 +100,7 @@ for var in DIRENV_DIFF DIRENV_DIR DIRENV_WATCHES DIRENV_FILE; do
 done
 if [ "${1:-}" = "exec" ] && [ "${2:-}" = "." ]; then
   shift 2
+  [ -n "${STUB_DIRENV_STDERR:-}" ] && printf '%s\n' "$STUB_DIRENV_STDERR" >&2
   exec "$@"
 fi
 exit 1
@@ -326,6 +327,42 @@ if [ "$rc" -eq 0 ] \
   pass "(i) gh run watch succeeds -> reports done with run_id and exit=0"
 else
   fail "(i) gh run watch succeeds" "rc=$rc reports=$reports out=$out"
+fi
+
+# (j) direnv emits loading lines to stderr while gh emits valid JSON to stdout
+d="$(make_case direnv_stderr_json)"
+printf 'export FOO=bar\n' > "$d/repo/.envrc"
+out="$(run_case "$d" HC_TERMINAL_ID=t1 \
+  STUB_DIRENV_STDERR=$'direnv: loading ~/.envrc\ndirenv: export +GH_TOKEN' \
+  STUB_GH_LIST_JSON='[{"databaseId":314159,"status":"in_progress"}]' \
+  STUB_GH_WATCH_RC=0 2>&1)"
+rc=$?
+reports="$(cat "$d/reports.log")"
+if [ "$rc" -eq 0 ] \
+  && printf '%s' "$reports" | grep -q '^done|' \
+  && printf '%s' "$reports" | grep -q 'run_id=314159' \
+  && printf '%s' "$reports" | grep -q 'exit=0'; then
+  pass "(j) direnv stderr noise does not break gh run list JSON parsing"
+else
+  fail "(j) direnv stderr noise breaks JSON parsing" "rc=$rc reports=$reports out=$out"
+fi
+
+# (k) gh run list fails -> stderr error message is still reported
+d="$(make_case list_fail_stderr)"
+printf 'export FOO=bar\n' > "$d/repo/.envrc"
+out="$(run_case "$d" HC_TERMINAL_ID=t1 \
+  STUB_DIRENV_STDERR='direnv: loading ~/.envrc' \
+  STUB_GH_LIST_RC=1 \
+  STUB_GH_LIST_OUT='HTTP 401: Bad credentials' 2>&1)"
+rc=$?
+reports="$(cat "$d/reports.log")"
+if [ "$rc" -eq 1 ] \
+  && printf '%s' "$reports" | grep -q '^failed|' \
+  && printf '%s' "$reports" | grep -q 'HTTP 401: Bad credentials' \
+  && printf '%s' "$reports" | grep -q 'exit=1'; then
+  pass "(k) gh run list failure preserves stderr error message"
+else
+  fail "(k) gh run list failure preserves stderr" "rc=$rc reports=$reports out=$out"
 fi
 
 echo "test_fleet_push_ci: $PASS pass, $FAIL fail"

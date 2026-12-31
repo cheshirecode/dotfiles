@@ -225,12 +225,32 @@ else
 fi
 
 # Step 3: look up CI run for HEAD SHA via direnv-wrapped gh (when .envrc exists).
+# Capture stderr separately so direnv log lines (e.g. "direnv: loading ...")
+# never corrupt JSON written to stdout, while preserving stderr for errors.
 runs_out=""
-if runs_out="$(run_gh run list --commit "$head_sha" --json databaseId,status,conclusion,workflowName --limit 10 2>&1)"; then
-  :
+runs_err=""
+runs_err_file="$(mktemp "${TMPDIR:-/tmp}/fleet-push-ci-gh-err.XXXXXX" 2>/dev/null || true)"
+if [ -z "$runs_err_file" ]; then
+  msg="failed to create temp file for gh run list stderr"
+  emit_diag "fleet-push-ci: ERROR $msg"
+  emit_report failed "$msg" "" 1
+  exit 1
+fi
+trap 'rm -f "${runs_err_file:-}"' EXIT
+if runs_out="$(run_gh run list --commit "$head_sha" --json databaseId,status,conclusion,workflowName --limit 10 2>"$runs_err_file")"; then
+  rm -f "$runs_err_file"
+  trap - EXIT
 else
   list_rc=$?
-  msg="gh run list failed for branch=$BRANCH sha=$short_sha: ${runs_out:-no output}"
+  runs_err="$(cat "$runs_err_file" 2>/dev/null || true)"
+  rm -f "$runs_err_file"
+  trap - EXIT
+  if [ -n "$runs_err" ] && [ -n "$runs_out" ]; then
+    err_detail="$runs_err | $runs_out"
+  else
+    err_detail="${runs_err:-$runs_out}"
+  fi
+  msg="gh run list failed for branch=$BRANCH sha=$short_sha: ${err_detail:-no output}"
   emit_diag "fleet-push-ci: ERROR $msg"
   emit_report failed "$msg" "" "$list_rc"
   exit "$list_rc"
