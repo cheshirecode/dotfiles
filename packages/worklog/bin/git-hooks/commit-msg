@@ -38,7 +38,7 @@ STATUSES="$(git interpret-trailers --parse <"$MSG_FILE" 2>/dev/null \
 
 valid_status() {
   case "$1" in
-    draft|in-progress|in-review|blocked|shipping|archived) return 0 ;;
+    draft|ready|in-progress|in-review|blocked|shipping|archived) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -51,7 +51,7 @@ while IFS= read -r trailer_status; do
   if ! valid_status "$trailer_status"; then
     {
       echo "commit-msg: invalid Worklog-Status: $trailer_status is not in FSM"
-      echo "commit-msg:   valid: draft | in-progress | in-review | blocked | shipping | archived"
+      echo "commit-msg:   valid: draft | ready | in-progress | in-review | blocked | shipping | archived"
       echo "commit-msg:   use archive.sh for archived; map legacy done/planning intentionally."
     } >&2
     INVALID_STATUS=1

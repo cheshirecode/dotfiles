@@ -11,26 +11,27 @@ import pathlib
 import re
 import sys
 
-STATUS_ORDER = ["shipping", "archived", "in-review", "blocked", "in-progress", "draft", "unknown"]
+STATUS_ORDER = ["shipping", "archived", "in-review", "blocked", "in-progress", "ready", "draft", "unknown"]
 STATUS_LABEL = {
   "shipping": "shipping",
   "archived": "shipped / archived",
   "in-review": "in-review",
   "blocked": "blocked",
   "in-progress": "in-progress",
+  "ready": "ready",
   "draft": "new / draft",
   "unknown": "(no status found)",
 }
 
 # Lifecycle buckets for the default standup view. Order here is also render order.
 # Shipped is the "done" terminal; in-flight folds in-progress, shipping, draft,
-# and unknown so a standup reader sees every actionable row without triaging
+# ready, and unknown so a standup reader sees every actionable row without triaging
 # granular status labels. Blocked gets its own bucket — it's the one state that
 # needs someone else to move.
 LIFECYCLE_BUCKETS = [
   ("shipped", "Shipped", {"archived"}),
   ("in_review", "In review", {"in-review"}),
-  ("in_flight", "In flight", {"in-progress", "shipping", "draft", "unknown"}),
+  ("in_flight", "In flight", {"in-progress", "shipping", "ready", "draft", "unknown"}),
   ("blocked", "Blocked", {"blocked"}),
 ]
 

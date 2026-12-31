@@ -52,6 +52,31 @@ grep -q 'sample-child' "$TEMP/dry-run"
 worklog project new sample-project --goal "Fixture goal" --objective "Fixture objective" \
   --tasks-json='[{"slug":"sample-child"}]'
 [[ "$(git log -1 --format=%s)" == 'sample-project: create project' ]]
+task=people/tester/active/sample-child.md
+worklog checkpoint sample-child --status=ready
+grep -qx 'status: ready' "$task"
+git log -1 --format=%b | grep -qx 'Worklog-Status: ready'
+worklog status | grep -Eq '^- sample-child([[:space:]]|$)'
+worklog status --format=grouped | grep -qx '### ready'
+worklog checkpoint sample-child --status=draft
+printf '%s\n' '[{"slug":"sample-child","status":"ready"}]' | worklog checkpoint-batch
+grep -qx 'status: ready' "$task"
+git log -1 --format=%b | grep -qx 'Worklog-Status: ready'
+[[ "$(git rev-parse HEAD)" == "$(git rev-parse '@{upstream}')" ]]
+ready_head="$(git rev-parse HEAD)"
+for refused in archived unknown; do
+  if worklog checkpoint sample-child --status="$refused" > "$TEMP/refusal" 2>&1; then
+    echo "checkpoint accepted $refused" >&2
+    exit 1
+  fi
+  if printf '[{"slug":"sample-child","status":"%s"}]\n' "$refused" |
+      worklog checkpoint-batch > "$TEMP/refusal" 2>&1; then
+    echo "checkpoint-batch accepted $refused" >&2
+    exit 1
+  fi
+done
+[[ "$(git rev-parse HEAD)" == "$ready_head" && -z "$(git status --porcelain)" ]]
+
 worklog context sample-child --for=compact --format=json | python3 -c \
   'import json, sys; data=json.load(sys.stdin); assert data["schema_version"] == "worklog-context/v1"'
 worklog project next sample-project --json > "$TEMP/next"

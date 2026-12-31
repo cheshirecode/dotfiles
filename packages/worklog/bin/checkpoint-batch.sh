@@ -48,7 +48,7 @@ if not isinstance(records, list):
     print("checkpoint-batch: input must be a JSON array", file=sys.stderr)
     sys.exit(2)
 today = datetime.date.today().isoformat()
-STATUSES = {"draft", "in-progress", "in-review", "blocked", "shipping"}
+STATUSES = {"draft", "ready", "in-progress", "in-review", "blocked", "shipping"}
 
 ldap = os.environ["BATCH_LDAP"]
 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", ldap):
