@@ -40,7 +40,7 @@ clone() {
 }
 
 setup() {
-  rm -rf "$TMP/origin.git" "$TMP/seed" "$TMP/A" "$TMP/B"
+  rm -rf "$TMP/origin.git" "$TMP/seed" "$TMP/A" "$TMP/B" "$TMP/C"
   git init -q --bare --initial-branch=main "$TMP/origin.git"
   git init -q --initial-branch=main "$TMP/seed"
   mkdir -p "$TMP/seed/people/tester/active" "$TMP/seed/people/tester/archive"
@@ -144,6 +144,52 @@ ck "push-dupkey: B's file has one pr key" "[ \"\$(grep -c '^pr:' '$TMP/B/$REL')\
 ck "push-dupkey: origin never got two pr keys" \
   "[ \"\$(git -C '$TMP/origin.git' show main:$REL | grep -c '^pr:')\" = 1 ]"
 
+echo "pull-dupkey:"
+setup
+a_push 's/^slug: thing$/slug: thing\npr: [1]/'
+b_commit 's/^next_action: "seed"$/next_action: "seed"\npr: [2]/'
+AHEAD=$(git -C "$TMP/A" rev-parse HEAD)
+# Checkpoint a different task so its per-file integrity check cannot catch the merge.
+OTHER=people/tester/active/other.md
+sed 's/^slug: thing$/slug: other/' "$TMP/seed/$REL" > "$TMP/B/$OTHER"
+git -C "$TMP/B" add "$OTHER"
+git -C "$TMP/B" commit -qm 'other: seed'
+BHEAD=$(git -C "$TMP/B" rev-parse HEAD)
+printf '\nUncommitted hand edit.\n' >> "$TMP/B/$OTHER"
+cp "$TMP/B/$OTHER" "$TMP/saved"
+printf 'Keep this untracked file.\n' > "$TMP/B/unrelated.txt"
+OUT=$(in_b bash "$BIN/checkpoint.sh" other --next='B next' 2>&1); RC=$?
+ck "pull-dupkey: checkpoint refuses with a duplicate-key diagnostic" \
+  "[ $RC != 0 ] && printf '%s' \"\$OUT\" | grep -q \"duplicate frontmatter key 'pr'\"" "$OUT"
+ck "pull-dupkey: both branch tips retained" \
+  "[ \"\$(git -C '$TMP/B' rev-parse HEAD)\" = '$BHEAD' ] && [ \"\$(git -C '$TMP/origin.git' rev-parse main)\" = '$AHEAD' ]"
+ck "pull-dupkey: task bytes and unrelated file retained, no pending merge or stash" \
+  "cmp '$TMP/saved' '$TMP/B/$OTHER' && grep -qx 'Keep this untracked file.' '$TMP/B/unrelated.txt' && no_merge && no_stash"
+OUT=$(printf '[{"slug":"other","next":"batch next"}]' | in_b bash "$BIN/checkpoint-batch.sh" 2>&1); RC=$?
+ck "pull-dupkey: batch also refuses without moving local HEAD" \
+  "[ $RC != 0 ] && [ \"\$(git -C '$TMP/B' rev-parse HEAD)\" = '$BHEAD' ]" "$OUT"
+a_push '/^pr: /d'
+OUT=$(in_b bash "$BIN/checkpoint.sh" other --next='B next' 2>&1); RC=$?
+ck "pull-dupkey: retry after upstream correction preserves the hand edit and pushes" \
+  "[ $RC = 0 ] && git -C '$TMP/origin.git' show main:$OTHER | grep -q 'Uncommitted hand edit'" "$OUT"
+
+echo "no new local merge:"
+setup
+a_push 's/^slug: thing$/slug: thing\npr: [1]/'
+b_commit 's/^next_action: "seed"$/next_action: "seed"\npr: [2]/'
+# Deliberately publish an existing merge from outside the Worklog helpers.
+git clone -q "$TMP/B" "$TMP/C"
+git -C "$TMP/C" remote set-url origin "$TMP/origin.git"
+git -C "$TMP/B" pull --no-rebase --no-edit -q
+git -C "$TMP/B" push -q
+MERGE=$(git -C "$TMP/B" rev-parse HEAD)
+OUT=$(in_b bash -c ". '$BIN/_lib.sh'; pull_before_edit fixture" 2>&1); RC=$?
+ck "no new local merge: already-up-to-date merge is left alone" \
+  "[ $RC = 0 ] && [ \"\$(git -C '$TMP/B' rev-parse HEAD)\" = '$MERGE' ]" "$OUT"
+OUT=$(cd "$TMP/C" && bash -c ". '$BIN/_lib.sh'; pull_before_edit fixture" 2>&1); RC=$?
+ck "no new local merge: fast-forward to an existing merge is left alone" \
+  "[ $RC = 0 ] && [ \"\$(git -C '$TMP/C' rev-parse HEAD)\" = '$MERGE' ]" "$OUT"
+
 echo "static:"
 # Every file under bin/, extensionless scripts included: an extension glob
 # once hid nine shebang scripts from a check like this one.
@@ -153,4 +199,4 @@ SCANNED=$(grep -rlI . "$BIN" | wc -l)
 ck "static: the scan saw bin/ (>20 files)" "[ $SCANNED -gt 20 ]" "scanned=$SCANNED"
 
 printf '\n  %d passed, %d failed\n' "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ] && [ "$PASS" -ge 29 ]  # inert-lane floor: every case above ran
+[ "$FAIL" -eq 0 ] && [ "$PASS" -ge 36 ]  # inert-lane floor: every case above ran

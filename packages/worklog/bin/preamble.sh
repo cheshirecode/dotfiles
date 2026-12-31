@@ -81,7 +81,8 @@ if [[ "$mode" == "--full" ]]; then
     fi
     # No --autostash: a dirty file upstream also changed makes the pull
     # refuse (PULL=failed) instead of stashing it and popping a conflict.
-    if git pull --no-rebase --no-edit --quiet >/dev/null 2>&1; then
+    if git rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 &&
+        pull_before_edit preamble >/dev/null; then
       mkdir -p .cache
       touch "$PULL_STAMP"
       printf 'PULL=fresh\n'

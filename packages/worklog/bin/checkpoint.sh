@@ -179,17 +179,24 @@ fi
 # it; anything else dirty that upstream also changed makes the pull refuse,
 # loudly, rather than be stashed and popped.
 sync_upstream() {
-  [[ $IS_NEW_FILE -eq 0 ]] && git checkout -q HEAD -- "$FILE"
-  local err; err="$(mktemp)"
-  if ! git pull --no-rebase --no-edit -q 2>"$err"; then
-    # HEAD did not move, so the saved copy is still the right working text.
-    cp "$SAVED" "$FILE"
-    echo "checkpoint: pull failed; nothing committed, $FILE left as it was:" >&2
-    sed 's/^/  /' "$err" >&2
-    rm -f "$err"
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "checkpoint: a merge is already in progress; finish or abort it before checkpointing." >&2
     exit 1
   fi
-  rm -f "$err"
+  [[ $IS_NEW_FILE -eq 0 ]] && git checkout -q HEAD -- "$FILE"
+  local before; before="$(git rev-parse HEAD)"
+  if ! _pull_checked checkpoint "$before"; then
+    if [[ "$(git rev-parse HEAD)" == "$before" ]] &&
+        ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      cp "$SAVED" "$FILE"
+    else
+      mkdir -p .cache
+      local keep=".cache/checkpoint-$SLUG.mine.md"
+      cp "$SAVED" "$keep"
+      echo "checkpoint: original task saved at $keep" >&2
+    fi
+    exit 1
+  fi
   [[ $IS_NEW_FILE -eq 1 || $HAND_EDITED -eq 0 ]] && return 0
   local up merged
   up="$(mktemp)"; merged="$(mktemp)"

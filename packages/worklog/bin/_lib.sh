@@ -131,28 +131,51 @@ verify_provenance() {
 # dirty path that upstream also changed makes git refuse the pull; that is
 # reported and returned, never stashed. No upstream branch: nothing to pull.
 pull_before_edit() {
-  local who="${1:-worklog}" err
+  local who="${1:-worklog}" before
   git rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || return 0
-  err="$(mktemp "${TMPDIR:-/tmp}/worklog-pull-err.XXXXXX")"
-  if git pull --no-rebase --no-edit -q 2>"$err"; then
-    rm -f "$err"
-    return 0
+  before="$(git rev-parse HEAD)" || return 1
+  _pull_checked "$who" "$before"
+}
+
+# Shared by pull-before-edit and push retry, where a missing upstream should
+# still surface as an error. Only a merge created by this pull can be undone.
+_pull_checked() {
+  local who="$1" before="$2" err head damage
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "$who: a merge is already in progress; finish or abort it before pulling." >&2
+    return 1
   fi
-  echo "$who: pull failed; nothing edited or committed:" >&2
-  sed 's/^/  /' "$err" >&2
+  err="$(mktemp "${TMPDIR:-/tmp}/worklog-pull-err.XXXXXX")"
+  if ! git pull --no-rebase --no-edit --no-autostash -q 2>"$err"; then
+    echo "$who: pull failed:" >&2
+    sed 's/^/  /' "$err" >&2
+    rm -f "$err"
+    git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && git merge --abort
+    return 1
+  fi
   rm -f "$err"
-  git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && git merge --abort 2>/dev/null
-  return 1
+  head="$(git rev-parse HEAD)" || return 1
+  if [[ "$head" != "$before" && "$head" != "$(git rev-parse -q --verify '@{upstream}')" ]] &&
+      git rev-parse -q --verify "$head^2" >/dev/null &&
+      [[ "$(git rev-parse "$head^1")" == "$before" ]] && damage="$(_merge_damage "$head")"; then
+    printf '%s\n' "$damage" | sed 's/^/  /' >&2
+    if [[ "$(git rev-parse HEAD)" == "$head" ]] && git reset -q --keep "$before"; then
+      echo "$who: merging upstream left damage; merge undone, local commit kept." >&2
+    else
+      echo "$who: merging upstream left damage; inspect HEAD before retrying (pre-pull commit: $before)." >&2
+    fi
+    return 1
+  fi
 }
 
 # Merge damage a clean textual merge can still leave: a duplicate frontmatter
 # key (two sessions each added next_action in different places). Checks the
 # Markdown files both sides of the merge at HEAD changed. Prints findings.
 _merge_damage() {
-  local f out="" both
+  local merge="$1" f out="" both
   local -a files=()
-  both="$(comm -12 <(git diff --name-only HEAD^1 HEAD -- '*.md' | sort) \
-                   <(git diff --name-only HEAD^2 HEAD -- '*.md' | sort))"
+  both="$(comm -12 <(git diff --name-only "$merge^1" "$merge" -- '*.md' | sort) \
+                   <(git diff --name-only "$merge^2" "$merge" -- '*.md' | sort))"
   [[ -z "$both" ]] && return 1
   while IFS= read -r f; do
     [[ -f "$f" ]] && files+=("$f")
@@ -171,7 +194,7 @@ _merge_damage() {
 # left commits stuck locally for hours without surfacing — caller has no
 # idea state has drifted.
 push_with_retry() {
-  local attempts=3 i=1 err damage
+  local attempts=3 i=1 err before
   err="$(mktemp "${TMPDIR:-/tmp}/worklog-push-err.XXXXXX")"
   while (( i <= attempts )); do
     if git push -q 2>"$err"; then
@@ -185,17 +208,9 @@ push_with_retry() {
       return 1
     fi
     echo "push: attempt $i failed; merging upstream and retrying" >&2
-    if ! git pull --no-rebase --no-edit -q 2>"$err"; then
-      git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && git merge --abort 2>/dev/null
-      echo "push: upstream changed the same lines; merge aborted, commit $(git rev-parse --short HEAD) is local only:" >&2
-      sed 's/^/  /' "$err" >&2
-      rm -f "$err"
-      return 1
-    fi
-    if git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && damage="$(_merge_damage)"; then
-      git reset -q --keep ORIG_HEAD
-      echo "push: merging upstream left damage; merge undone, commit $(git rev-parse --short HEAD) is local only:" >&2
-      printf '%s\n' "$damage" | sed 's/^/  /' >&2
+    before="$(git rev-parse HEAD)"
+    if ! _pull_checked push "$before"; then
+      echo "push: commit $before is local only." >&2
       rm -f "$err"
       return 1
     fi
