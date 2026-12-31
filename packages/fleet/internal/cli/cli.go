@@ -232,6 +232,8 @@ func Run(ctx context.Context, args []string, deps Deps) int {
 		return cmdLayout(ctx, args[1:], deps)
 	case "sweep":
 		return cmdSweep(ctx, args[1:], deps)
+	case "track":
+		return cmdTrack(args[1:], deps)
 	case "board":
 		return cmdBoard(ctx, args[1:], deps)
 	case "work":
@@ -295,6 +297,8 @@ func printUsage(w io.Writer) {
                                  Acknowledge a mailbox message
   sweep [--dry-run] [--worklog-dir DIR] [--json]
                                  Audit and safely trim bridge notes, worklog, and state store
+  track [--lineage ID] [--event TYPE] [--limit N] [--json]
+                                 Query the read-only lifecycle log (track.jsonl, newest first)
   who [--all] [--lifecycle MODE] [--json]
                                  List peers scoped to caller's subtree (or --all)
   discover [query] [--role NAME] [--lifecycle MODE] [--json]
