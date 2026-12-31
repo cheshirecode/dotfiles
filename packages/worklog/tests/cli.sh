@@ -43,6 +43,50 @@ grep -q '_nothing to report_' "$TEMP/status"
 worklog lint > "$TEMP/lint"
 grep -q '0 errors' "$TEMP/lint"
 
+# Run both package entry points in a clean login shell where only the
+# dotfiles-managed Python can parse YAML.
+yaml_site="$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).resolve().parents[1])')"
+python3 -m venv --without-pip "$TEMP/caller python"
+managed="$HOME/.local/share/dotfiles/python"
+python3 -m venv --without-pip "$managed"
+site="$("$managed/bin/python3" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+printf '%s\n' "$yaml_site" > "$site/fixture-yaml.pth"
+fixture_task="$vault/people/tester/active/runtime-fixture.md"
+printf '%s\n' --- 'slug: runtime-fixture' 'status: fixture-status' --- '# Runtime fixture' > "$fixture_task"
+env -i HOME="$HOME" USER=tester WORKLOG_REPO="$vault" \
+  PATH="$TEMP/caller python/bin:$HOME/.local/bin:$PATH" \
+  /bin/bash --noprofile --norc -lc '
+    set -euo pipefail
+    shopt -q login_shell
+    [[ "$(command -v python3)" == "$1/caller python/bin/python3" ]]
+    if python3 -c "import yaml" 2>/dev/null; then exit 1; fi
+    rc=0
+    worklog lint --format=json > "$1/selected.json" || rc=$?
+    [[ "$rc" == 1 ]]
+    rc=0
+    "$1/package only/packages/worklog/bin/lint.sh" --format=json > "$1/direct.json" || rc=$?
+    [[ "$rc" == 1 ]]
+    cmp "$1/selected.json" "$1/direct.json"
+    mv "$HOME/.local/share/dotfiles/python" "$1/managed-runtime"
+    rc=0
+    worklog lint --format=json > "$1/unavailable" 2>&1 || rc=$?
+    [[ "$rc" == 1 ]]
+    grep -Fq "bin/install-runtime-deps.sh" "$1/unavailable"
+    [[ "$(command -v python3)" == "$1/caller python/bin/python3" ]]
+  ' fixture "$TEMP"
+python3 - "$TEMP/selected.json" <<'PYTEST'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    data = json.load(stream)
+rows = [row for row in data["issues"] if row["file"] == "people/tester/active/runtime-fixture.md"]
+assert len(rows) == 1, data
+assert any("status 'fixture-status' not in FSM" in error for error in rows[0]["errors"]), rows
+PYTEST
+unlink "$fixture_task"
+
+
 git init -q --bare "$TEMP/origin.git"
 git remote add origin "$TEMP/origin.git"
 git push -qu origin HEAD

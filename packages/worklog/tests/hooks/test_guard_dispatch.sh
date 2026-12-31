@@ -48,6 +48,10 @@ printf '%s' "$out" | grep -q 'no_force.py' || note "every directory on the path 
 
 # Installer: guards dir present -> one PreToolUse entry carrying the path;
 # absent -> none; uninstall removes it; foreign PreToolUse entries survive.
+PYTHONPATH="$(python3 -c 'import pathlib, yaml; print(pathlib.Path(yaml.__file__).resolve().parents[1])')" || exit 1
+export PYTHONPATH
+export HOME="$TMP/home"
+mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
 : > "$GIT_CONFIG_GLOBAL"
 V="$TMP/data vault"; git init -q "$V"; git -C "$V" config worklog.namespace someone
@@ -61,13 +65,20 @@ grep -q guard-dispatch.py "$S" && note "dispatcher installed although people/som
 mkdir -p "$V/people/someone/guards"
 cp "$G/no_force.py" "$V/people/someone/guards/"
 CLAUDE_SETTINGS="$S" bash "$HOOK_BIN/install-hooks.sh" --data-root="$V" --write >/dev/null 2>&1 || note "install with guards failed"
-python3 - "$S" "$BASH_EV" <<'PY_CHECK' \
+managed="$HOME/.local/share/dotfiles/python"
+python3 -m venv --without-pip "$managed"
+if env -u PYTHONPATH "$managed/bin/python3" -c 'import yaml' >/dev/null 2>&1; then
+  note "managed test Python unexpectedly imports YAML"
+fi
+python3 - "$S" "$BASH_EV" "$managed" <<'PY_CHECK' \
   || note "expected one PreToolUse dispatcher that loads the namespace guard"
 import json
+import os
+import pathlib
 import subprocess
 import sys
 
-settings, event = sys.argv[1:]
+settings, event, managed = sys.argv[1:]
 with open(settings) as f:
     entries = json.load(f)["hooks"]["PreToolUse"]
 dispatch_commands = [
@@ -77,14 +88,24 @@ dispatch_commands = [
     if hook["type"] == "command" and "guard-dispatch.py" in hook["command"]
 ]
 assert len(dispatch_commands) == 1, dispatch_commands
-run = subprocess.run(
-    ["/bin/bash", "-c", dispatch_commands[0]], input=event, text=True, capture_output=True,
-)
+env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+command = ["/bin/bash", "-c", dispatch_commands[0]]
+run = subprocess.run(command, input=event, text=True, capture_output=True, env=env)
 assert run.returncode == 0, run.stderr
 decision = json.loads(run.stdout)["hookSpecificOutput"]
 assert decision["permissionDecision"] == "deny", decision
 assert decision["permissionDecisionReason"] == "[no_force.py] force-push denied", decision
+
+python = pathlib.Path(managed) / "bin/python3"
+saved = python.with_name("python3.saved")
+python.rename(saved)
+try:
+    run = subprocess.run(command, input=event, text=True, capture_output=True, env=env)
+    assert run.returncode == 2 and str(python) in run.stderr, (run.returncode, run.stderr)
+finally:
+    saved.rename(python)
 PY_CHECK
+mv "$managed" "$TMP/guard-only-runtime"
 grep -q own_guard.py "$S" || note "install removed a PreToolUse entry it does not own"
 CLAUDE_SETTINGS="$S" bash "$HOOK_BIN/install-hooks.sh" --data-root="$V" --uninstall --write >/dev/null 2>&1 || note "uninstall failed"
 grep -q guard-dispatch.py "$S" && note "uninstall left the dispatcher"
