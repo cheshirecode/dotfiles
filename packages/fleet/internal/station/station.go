@@ -279,9 +279,11 @@ type ReloadResponse struct {
 	RespawnTurns    int    `json:"respawn_turns"`
 	RespawnSteps    int    `json:"respawn_steps"`
 	CheckInterval   string `json:"respawn_check_interval"`
-	IdleGrace       string `json:"respawn_idle_grace"`
-	IdleCloseGrace  string `json:"idle_close_grace"`
-	RestartRequired bool   `json:"restart_required,omitempty"`
+	IdleGrace                 string `json:"respawn_idle_grace"`
+	IdleCloseGrace            string `json:"idle_close_grace"`
+	IdleCoordinatorNudge      bool   `json:"idle_coordinator_nudge"`
+	IdleCoordinatorNudgeAfter string `json:"idle_coordinator_nudge_after"`
+	RestartRequired           bool   `json:"restart_required,omitempty"`
 	RestartReason   string `json:"restart_reason,omitempty"`
 }
 
@@ -932,6 +934,7 @@ type Server struct {
 	// budgetReloadCh wakes the budget loop when ReloadConfig changes budgetInterval.
 	budgetReloadCh   chan struct{}
 	budgetLoopActive bool
+	nudgeLoopActive  bool
 	// maxCoalesceHold caps burst coalescing from first pending arrival; non-positive
 	// defaults to DefaultMaxCoalesceHold.
 	maxCoalesceHold time.Duration
@@ -1034,6 +1037,12 @@ func NewServer(cfg ServerConfig) *Server {
 		Turns:  cfg.Options.RespawnTurns,
 		Steps:  cfg.Options.RespawnSteps,
 	}
+	var initialCfg *config.Config
+	if cfgPath := config.ConfigFile(getenv); cfgPath != "" {
+		if loaded, err := config.Load(cfgPath); err == nil {
+			initialCfg = loaded
+		}
+	}
 	s := &Server{
 		hc:                 cfg.HC,
 		stateDir:           stateDir,
@@ -1066,7 +1075,7 @@ func NewServer(cfg ServerConfig) *Server {
 			StuckWorkingAfter: cfg.Options.ChildStuckWorkingAfter,
 			BlockedAfter:      cfg.Options.ChildBlockedAfter,
 		}),
-		idleCoordinatorNudger: newIdleCoordinatorNudgerFromEnv(getenv, stateDir),
+		idleCoordinatorNudger: newIdleCoordinatorNudgerFromConfig(initialCfg, getenv, stateDir),
 		lastLifecycles:        map[string]string{},
 		quotaInterval:         quotaInterval,
 		quotaFunc:             quotaFunc,
@@ -1826,10 +1835,21 @@ func (s *Server) Serve(ctx context.Context) error {
 	// CheckBudgets runs checkIdleCoordinators directly using the shared tick
 	// snapshot. When autoRespawn is disabled but IDLE_COORDINATOR_NUDGE=1 is
 	// explicitly set, run a dedicated ticker so live Serve still nudges.
-	if !startBudgetLoop && s.idleCoordinatorNudger != nil && s.idleCoordinatorNudger.enabled && s.hc != nil && interval > 0 {
+	s.budgetMu.Lock()
+	startNudgeLoop := !startBudgetLoop && s.idleCoordinatorNudger != nil && s.idleCoordinatorNudger.enabled && s.hc != nil && interval > 0
+	if startNudgeLoop {
+		s.nudgeLoopActive = true
+	}
+	s.budgetMu.Unlock()
+	if startNudgeLoop {
 		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer func() {
+				s.budgetMu.Lock()
+				s.nudgeLoopActive = false
+				s.budgetMu.Unlock()
+				wg.Done()
+			}()
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
@@ -3162,17 +3182,37 @@ func (s *Server) checkChildSupervision(snaps []BudgetSnapshot, now time.Time) {
 // before an opted-in IdleCoordinatorNudger emits a nudge.
 const IdleCoordinatorNudgeAfterEnv = "IDLE_COORDINATOR_NUDGE_AFTER"
 
-func newIdleCoordinatorNudgerFromEnv(getenv func(string) string, stateDir string) *IdleCoordinatorNudger {
-	idleAfter := DefaultIdleCoordinatorNudgeAfter
+func resolveIdleCoordinatorNudgeConfig(cfg *config.Config, getenv func(string) string) (bool, time.Duration) {
+	enabled := false
+	envEnabled := ""
+	envAfter := ""
 	if getenv != nil {
-		if raw := strings.TrimSpace(getenv(IdleCoordinatorNudgeAfterEnv)); raw != "" {
-			if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-				idleAfter = d
-			}
+		envEnabled = strings.TrimSpace(getenv(IdleCoordinatorNudgeEnv))
+		envAfter = strings.TrimSpace(getenv(IdleCoordinatorNudgeAfterEnv))
+	}
+	if envEnabled != "" {
+		enabled = envEnabled == "1"
+	} else if cfg != nil {
+		enabled = strings.TrimSpace(cfg.Get(IdleCoordinatorNudgeEnv)) == "1"
+	}
+
+	idleAfter := DefaultIdleCoordinatorNudgeAfter
+	rawAfter := envAfter
+	if rawAfter == "" && cfg != nil {
+		rawAfter = strings.TrimSpace(cfg.Get(IdleCoordinatorNudgeAfterEnv))
+	}
+	if rawAfter != "" {
+		if d, err := time.ParseDuration(rawAfter); err == nil && d > 0 {
+			idleAfter = d
 		}
 	}
+	return enabled, idleAfter
+}
+
+func newIdleCoordinatorNudgerFromConfig(cfg *config.Config, getenv func(string) string, stateDir string) *IdleCoordinatorNudger {
+	enabled, idleAfter := resolveIdleCoordinatorNudgeConfig(cfg, getenv)
 	return NewIdleCoordinatorNudger(IdleCoordinatorConfig{
-		Enabled:   IdleCoordinatorNudgeEnabledFromEnv(getenv),
+		Enabled:   enabled,
 		IdleAfter: idleAfter,
 		HasPendingWork: func() (bool, string) {
 			return hasPendingQueueWork(stateDir)
@@ -3256,9 +3296,12 @@ func (s *Server) checkIdleCoordinatorsTick(ctx context.Context) {
 // snapshots and emits debounced system advisory mail when a coordinator stays
 // idle/done with zero live children, no active busy hold, and pending work.
 func (s *Server) checkIdleCoordinators(snaps []BudgetSnapshot, now time.Time) {
+	s.budgetMu.Lock()
 	if s.idleCoordinatorNudger == nil || !s.idleCoordinatorNudger.enabled {
+		s.budgetMu.Unlock()
 		return
 	}
+	s.budgetMu.Unlock()
 
 	liveChildrenByLineage := make(map[string]int, len(snaps))
 	for _, snap := range snaps {
@@ -3502,6 +3545,7 @@ func (s *Server) applyConfig(cfg *config.Config, cfgPath string) ReloadResponse 
 	checkInterval := cfg.RespawnCheckInterval()
 	idleGrace := cfg.RespawnIdleGrace()
 	idleCloseGrace := cfg.IdleCloseGrace()
+	nudgeEnabled, nudgeIdleAfter := resolveIdleCoordinatorNudgeConfig(cfg, s.getenv)
 
 	s.budgetMu.Lock()
 	prevAutoRespawn := s.autoRespawn
@@ -3511,7 +3555,25 @@ func (s *Server) applyConfig(cfg *config.Config, cfgPath string) ReloadResponse 
 	s.budgetInterval = checkInterval
 	s.idleGrace = idleGrace
 	s.idleCloseGrace = idleCloseGrace
+	prevNudgeEnabled := s.idleCoordinatorNudger != nil && s.idleCoordinatorNudger.enabled
+	if s.idleCoordinatorNudger == nil {
+		s.idleCoordinatorNudger = NewIdleCoordinatorNudger(IdleCoordinatorConfig{
+			Enabled:   nudgeEnabled,
+			IdleAfter: nudgeIdleAfter,
+			HasPendingWork: func() (bool, string) {
+				return hasPendingQueueWork(s.stateDir)
+			},
+		})
+	} else if s.idleCoordinatorNudger.enabled != nudgeEnabled || s.idleCoordinatorNudger.idleAfter != nudgeIdleAfter {
+		s.idleCoordinatorNudger.enabled = nudgeEnabled
+		s.idleCoordinatorNudger.idleAfter = nudgeIdleAfter
+		s.idleCoordinatorNudger.debounce = nudgeIdleAfter
+		if !nudgeEnabled {
+			clear(s.idleCoordinatorNudger.entries)
+		}
+	}
 	loopActive := s.budgetLoopActive
+	nudgeLoopActive := s.nudgeLoopActive
 	s.budgetMu.Unlock()
 
 	if loopActive && checkInterval != prevInterval {
@@ -3522,22 +3584,31 @@ func (s *Server) applyConfig(cfg *config.Config, cfgPath string) ReloadResponse 
 	}
 
 	resp := ReloadResponse{
-		SchemaVersion:  SchemaVersion,
-		OK:             true,
-		PID:            os.Getpid(),
-		BuildID:        BuildID,
-		ConfigPath:     cfgPath,
-		AutoRespawn:    autoRespawn,
-		RespawnTokens:  caps.Tokens,
-		RespawnTurns:   caps.Turns,
-		RespawnSteps:   caps.Steps,
-		CheckInterval:  checkInterval.String(),
-		IdleGrace:      idleGrace.String(),
-		IdleCloseGrace: idleCloseGrace.String(),
+		SchemaVersion:             SchemaVersion,
+		OK:                        true,
+		PID:                       os.Getpid(),
+		BuildID:                   BuildID,
+		ConfigPath:                cfgPath,
+		AutoRespawn:               autoRespawn,
+		RespawnTokens:             caps.Tokens,
+		RespawnTurns:              caps.Turns,
+		RespawnSteps:              caps.Steps,
+		CheckInterval:             checkInterval.String(),
+		IdleGrace:                 idleGrace.String(),
+		IdleCloseGrace:            idleCloseGrace.String(),
+		IdleCoordinatorNudge:      nudgeEnabled,
+		IdleCoordinatorNudgeAfter: nudgeIdleAfter.String(),
 	}
+	var restartReasons []string
 	if autoRespawn && !prevAutoRespawn && !loopActive {
+		restartReasons = append(restartReasons, "auto_respawn loop was not started; run fleet station restart")
+	}
+	if nudgeEnabled && !prevNudgeEnabled && !loopActive && !nudgeLoopActive {
+		restartReasons = append(restartReasons, "idle_coordinator_nudge loop was not started; run fleet station restart")
+	}
+	if len(restartReasons) > 0 {
 		resp.RestartRequired = true
-		resp.RestartReason = "auto_respawn loop was not started; run fleet station restart"
+		resp.RestartReason = strings.Join(restartReasons, "; ")
 	}
 	return resp
 }

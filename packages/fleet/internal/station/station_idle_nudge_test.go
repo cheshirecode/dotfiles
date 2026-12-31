@@ -278,3 +278,224 @@ func TestStationIdleNudge_ThresholdAndBusyHoldSuppression(t *testing.T) {
 		t.Fatalf("nudge body = %q, want '1 queued start(s)'", msgs[0].Body)
 	}
 }
+
+func TestStationIdleNudge_ConfigOnlyEnablesAndHonorsAfter(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestMergeQueue(t, dir, "repo.json", `[{"status":"queued"}]`)
+	cfgPath := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfgPath, []byte("IDLE_COORDINATOR_NUDGE=1\nIDLE_COORDINATOR_NUDGE_AFTER=30s\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	srv := NewServer(ServerConfig{
+		StateDir: dir,
+		Options: ServerOptions{
+			Getenv: testEnv(map[string]string{
+				"HERDR_FLEET_CONFIG": cfgPath,
+			}),
+			Now: func() time.Time { return base },
+		},
+	})
+
+	snaps := []BudgetSnapshot{{
+		Address: "tOrch",
+		Name:    "fl1-orch",
+		Lineage: "lin-orch",
+		Lane:    "fleet-orchestrator",
+		State:   "live",
+		Status:  "idle",
+	}}
+	srv.checkIdleCoordinators(snaps, base)
+	srv.checkIdleCoordinators(snaps, base.Add(29*time.Second))
+	if msgs, err := mail.Inbox(dir, "lin-orch", false); err != nil {
+		t.Fatalf("mail.Inbox: %v", err)
+	} else if len(msgs) != 0 {
+		t.Fatalf("before config threshold got %d msgs, want 0", len(msgs))
+	}
+
+	srv.checkIdleCoordinators(snaps, base.Add(30*time.Second))
+	msgs, err := mail.Inbox(dir, "lin-orch", false)
+	if err != nil {
+		t.Fatalf("mail.Inbox: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("config-only nudge got %d msgs (%+v), want 1", len(msgs), msgs)
+	}
+}
+
+func TestStationIdleNudge_EnvOverridesConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestMergeQueue(t, dir, "repo.json", `[{"status":"queued"}]`)
+	cfgPath := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfgPath, []byte("IDLE_COORDINATOR_NUDGE=1\nIDLE_COORDINATOR_NUDGE_AFTER=1s\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	srv := NewServer(ServerConfig{
+		StateDir: dir,
+		Options: ServerOptions{
+			Getenv: testEnv(map[string]string{
+				"HERDR_FLEET_CONFIG":    cfgPath,
+				IdleCoordinatorNudgeEnv: "0",
+			}),
+			Now: func() time.Time { return base },
+		},
+	})
+
+	snaps := []BudgetSnapshot{{
+		Address: "tOrch",
+		Name:    "fl1-orch",
+		Lineage: "lin-orch",
+		Lane:    "fleet-orchestrator",
+		State:   "live",
+		Status:  "idle",
+	}}
+	srv.checkIdleCoordinators(snaps, base)
+	srv.checkIdleCoordinators(snaps, base.Add(10*time.Minute))
+
+	msgs, err := mail.Inbox(dir, "lin-orch", false)
+	if err != nil {
+		t.Fatalf("mail.Inbox: %v", err)
+	}
+	if len(msgs) != 0 {
+		t.Fatalf("env=0 override emitted %d msgs (%+v), want 0", len(msgs), msgs)
+	}
+}
+
+func TestStationIdleNudge_ReloadTogglesLiveWithoutDroppingPeers(t *testing.T) {
+	t.Parallel()
+
+	dir, err := os.MkdirTemp("/tmp", "fl-nudge-reload-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	stateDir := filepath.Join(dir, "state")
+	writeTestMergeQueue(t, stateDir, "repo.json", `[{"status":"queued"}]`)
+	cfgPath := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfgPath, []byte("AUTO_RESPAWN=1\nIDLE_COORDINATOR_NUDGE=0\nIDLE_COORDINATOR_NUDGE_AFTER=30s\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	coord := hc.Terminal{
+		Address: "tOrch",
+		Name:    "fl1-orch",
+		State:   "live",
+		Status:  &hc.Status{State: "idle"},
+		Labels: map[string]string{
+			"fleet":         "1",
+			"fleet.lineage": "lin-orch",
+			"fleet.lane":    "fleet-orchestrator",
+		},
+	}
+
+	base := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	sockPath := filepath.Join(dir, "station.sock")
+	srv := NewServer(ServerConfig{
+		HC:         hc.New(&fakeRunner{terms: []hc.Terminal{coord}}),
+		StateDir:   stateDir,
+		SocketPath: sockPath,
+		Options: ServerOptions{
+			AutoRespawn:    true,
+			BudgetInterval: 10 * time.Second,
+			Getenv: testEnv(map[string]string{
+				"HERDR_FLEET_CONFIG": cfgPath,
+			}),
+			Now: func() time.Time { return base },
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx) }()
+
+	client := NewClient(sockPath)
+	var h1 HealthResponse
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, err := client.Health(ctx); err == nil && h.OK {
+			h1 = h
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !h1.OK || h1.Peers != 1 {
+		t.Fatalf("station did not become healthy with 1 peer: %+v", h1)
+	}
+
+	snaps := []BudgetSnapshot{{
+		Address: "tOrch",
+		Name:    "fl1-orch",
+		Lineage: "lin-orch",
+		Lane:    "fleet-orchestrator",
+		State:   "live",
+		Status:  "idle",
+	}}
+	srv.checkIdleCoordinators(snaps, base)
+	srv.checkIdleCoordinators(snaps, base.Add(10*time.Minute))
+	if msgs, _ := mail.Inbox(stateDir, "lin-orch", false); len(msgs) != 0 {
+		t.Fatalf("before reload got %d msgs, want 0", len(msgs))
+	}
+
+	// Enable via POST /reload.
+	if err := os.WriteFile(cfgPath, []byte("AUTO_RESPAWN=1\nIDLE_COORDINATOR_NUDGE=1\nIDLE_COORDINATOR_NUDGE_AFTER=15s\n"), 0o600); err != nil {
+		t.Fatalf("write config enable: %v", err)
+	}
+	resp, err := client.Reload(ctx)
+	if err != nil {
+		t.Fatalf("Reload enable: %v", err)
+	}
+	if !resp.IdleCoordinatorNudge || resp.IdleCoordinatorNudgeAfter != "15s" {
+		t.Fatalf("Reload enable resp = %+v, want enabled=true after=15s", resp)
+	}
+	if resp.RestartRequired {
+		t.Fatalf("unexpected RestartRequired on live auto-respawn station: %+v", resp)
+	}
+	if h2, err := client.Health(ctx); err != nil || h2.PID != h1.PID || h2.Peers != 1 {
+		t.Fatalf("Health after enable reload = %+v (err=%v), want pid=%d peers=1", h2, err, h1.PID)
+	}
+
+	srv.checkIdleCoordinators(snaps, base.Add(11*time.Minute))
+	srv.checkIdleCoordinators(snaps, base.Add(11*time.Minute+15*time.Second))
+	if msgs, err := mail.Inbox(stateDir, "lin-orch", false); err != nil {
+		t.Fatalf("mail.Inbox after enable: %v", err)
+	} else if len(msgs) != 1 {
+		t.Fatalf("after enable reload got %d msgs (%+v), want 1", len(msgs), msgs)
+	}
+
+	// Disable again via POST /reload.
+	if err := os.WriteFile(cfgPath, []byte("AUTO_RESPAWN=1\nIDLE_COORDINATOR_NUDGE=0\nIDLE_COORDINATOR_NUDGE_AFTER=15s\n"), 0o600); err != nil {
+		t.Fatalf("write config disable: %v", err)
+	}
+	resp, err = client.Reload(ctx)
+	if err != nil {
+		t.Fatalf("Reload disable: %v", err)
+	}
+	if resp.IdleCoordinatorNudge {
+		t.Fatalf("Reload disable resp = %+v, want enabled=false", resp)
+	}
+	if h3, err := client.Health(ctx); err != nil || h3.PID != h1.PID || h3.Peers != 1 {
+		t.Fatalf("Health after disable reload = %+v (err=%v), want pid=%d peers=1", h3, err, h1.PID)
+	}
+
+	srv.checkIdleCoordinators(snaps, base.Add(20*time.Minute))
+	srv.checkIdleCoordinators(snaps, base.Add(21*time.Minute))
+	if msgs, err := mail.Inbox(stateDir, "lin-orch", false); err != nil {
+		t.Fatalf("mail.Inbox after disable: %v", err)
+	} else if len(msgs) != 1 {
+		t.Fatalf("after disable reload got %d msgs (%+v), want 1", len(msgs), msgs)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+}
