@@ -35,4 +35,31 @@ recover
 git reset -q --hard origin/main
 git push -q origin "$safety:refs/heads/pre-compact-fixture-snapshot"
 recover
+
+# --help / -h must work outside a vault without WORKLOG_REPO.
+for flag in --help -h; do
+  (
+    cd "$TEMP"
+    unset WORKLOG_REPO
+    "$WORKLOG_BIN/post-rewrite-prompt.sh" "$flag" >/dev/null
+  ) || { echo "FAIL: post-rewrite-prompt.sh $flag required vault" >&2; exit 1; }
+done
+
+# Space-separated --reason <text> must work both alone and with explicit tag.
+out="$(WORKLOG_REPO="$PWD" "$WORKLOG_BIN/post-rewrite-prompt.sh" --reason "space reason")"
+grep -q "(space reason)" <<< "$out"
+
+out="$(WORKLOG_REPO="$PWD" "$WORKLOG_BIN/post-rewrite-prompt.sh" pre-compact-fixture --reason "tag before reason")"
+grep -q "(tag before reason)" <<< "$out"
+grep -q "tag:    pre-compact-fixture" <<< "$out"
+
+out="$(WORKLOG_REPO="$PWD" "$WORKLOG_BIN/post-rewrite-prompt.sh" --reason "reason before tag" pre-compact-fixture)"
+grep -q "(reason before tag)" <<< "$out"
+grep -q "tag:    pre-compact-fixture" <<< "$out"
+
+if WORKLOG_REPO="$PWD" "$WORKLOG_BIN/post-rewrite-prompt.sh" --reason >/dev/null 2>&1; then
+  echo "FAIL: --reason without value should exit non-zero" >&2
+  exit 1
+fi
+
 echo 'recovery prompt restored the original tree via both safety refs'

@@ -102,16 +102,63 @@ fi
 LINT_FAIL=0
 for f in "${CHANGED[@]}"; do
   [[ "$f" =~ ^people/[^/]+/(active|archive)/.+\.md$ ]] || continue
-  out="$("$SKILL_BIN/lint.sh" --file="$f" --format=json 2>/dev/null || true)"
-  errs="$(printf '%s' "$out" | python3 -c 'import json,sys
-try: d=json.load(sys.stdin); print(d.get("total_errors",0))
-except Exception: print(0)
-' 2>/dev/null)"
-  if [[ "${errs:-0}" -gt 0 ]]; then
-    echo "pre-commit: lint error in $f" >&2
-    "$SKILL_BIN/lint.sh" --file="$f" >&2 || true
-    LINT_FAIL=1
-  fi
+  lint_err="$(mktemp)"
+  lint_rc=0
+  out="$("$SKILL_BIN/lint.sh" --file="$f" --format=json 2>"$lint_err")" || lint_rc=$?
+  lint_status="$(printf '%s' "$out" | LINT_ERR="$lint_err" LINT_RC="$lint_rc" python3 -c '
+import json, os, sys
+
+raw = sys.stdin.read()
+rc = int(os.environ["LINT_RC"])
+def stderr_tail():
+  try:
+    with open(os.environ["LINT_ERR"], encoding="utf-8", errors="replace") as fh:
+      lines = fh.read().strip().splitlines()
+      return lines[-1] if lines else ""
+  except OSError:
+    return ""
+
+try:
+  d = json.loads(raw)
+  if not isinstance(d, dict) or "total_files" not in d:
+    raise ValueError("missing total_files")
+except Exception as exc:
+  detail = str(exc) if raw.strip() else "lint.sh produced no output"
+  tail = stderr_tail()
+  if tail:
+    detail = f"{detail} ({tail})"
+  print(f"FATAL:{rc}:{detail}")
+  sys.exit(0)
+
+if rc not in (0, 1):
+  tail = stderr_tail()
+  detail = f"exit {rc}" + (f" ({tail})" if tail else "")
+  print(f"FATAL:{rc}:{detail}")
+  sys.exit(0)
+
+errs = d.get("total_errors", 0)
+if errs > 0 or rc == 1:
+  print(f"ERRORS:{errs}")
+else:
+  print("OK")
+')"
+  rm -f "$lint_err"
+  case "$lint_status" in
+    OK) ;;
+    FATAL:*)
+      echo "pre-commit: lint FAILED to run cleanly on $f — ${lint_status#FATAL:*:}" >&2
+      LINT_FAIL=1
+      ;;
+    ERRORS:*)
+      echo "pre-commit: lint error in $f" >&2
+      "$SKILL_BIN/lint.sh" --file="$f" >&2 || true
+      LINT_FAIL=1
+      ;;
+    *)
+      echo "pre-commit: unexpected lint status for $f: $lint_status" >&2
+      LINT_FAIL=1
+      ;;
+  esac
 done
 (( LINT_FAIL )) && {
   echo "pre-commit: blocking. Bypass with WORKLOG_NO_HOOK=1." >&2

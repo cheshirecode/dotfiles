@@ -69,6 +69,37 @@ if grep -qE 'sk-a|ghp_b|github_pat_c|xoxb-1|AIzaD|AKIAE|glpat-f|ATATT3g|ddpat_h|
 fi
 echo "scrubber: all planted secret shapes redacted ✓"
 
+# Parity check: pre-commit-scan.sh must cover the same secret patterns as
+# export-setup.sh (under-match on planted secrets and clean-corpus survival).
+SCAN_BIN="$WORKLOG_BIN/pre-commit-scan.sh"
+"$SCAN_BIN" --help >/dev/null || { echo "scrubber: pre-commit-scan.sh --help failed" >&2; exit 1; }
+SCAN_PATS="$(sed -n '/my @pats = (/,/);/p' "$SCAN_BIN")"
+[[ -n "$SCAN_PATS" ]] || { echo "could not extract @pats from pre-commit-scan.sh" >&2; exit 2; }
+SCAN_PROG="$SCAN_PATS"$'\nfor my $p (@pats) { s/$p->[1]/<REDACTED:SECRET>/g; }'
+SCAN_PLANTED_OUT="$(mktemp)"
+SCAN_SCRUBBED="$(mktemp)"
+trap 'rm -f "$SCRUBBED" "$PLANTED_OUT" "$SCAN_PLANTED_OUT" "$SCAN_SCRUBBED"' EXIT
+printf '%s\n' "$PLANTED" | perl -pe "$SCAN_PROG" >"$SCAN_PLANTED_OUT"
+if grep -qE 'sk-a|ghp_b|github_pat_c|xoxb-1|AIzaD|AKIAE|glpat-f|ATATT3g|ddpat_h|npm_i|eyJ|BEGIN RSA' "$SCAN_PLANTED_OUT"; then
+  echo "scrubber: PARITY REGRESSION — pre-commit-scan.sh missed a planted secret shape:" >&2
+  grep -E 'sk-a|ghp_b|github_pat_c|xoxb-1|AIzaD|AKIAE|glpat-f|ATATT3g|ddpat_h|npm_i|eyJ|BEGIN RSA' "$SCAN_PLANTED_OUT" >&2
+  exit 1
+fi
+# Count parity: every REDACTED:SECRET regex in export-setup.sh (excluding the
+# range-operator PEM line's pattern count check still equals 12) matches @pats.
+EXP_COUNT="$(printf '%s\n' "$SECRET_PROG" | grep -c 'REDACTED:SECRET')"
+SCAN_COUNT="$(printf '%s\n' "$SCAN_PATS" | grep -c '=> qr/')"
+if [[ "$EXP_COUNT" -ne "$SCAN_COUNT" ]]; then
+  echo "scrubber: PARITY REGRESSION — export-setup.sh has $EXP_COUNT secret patterns, pre-commit-scan.sh has $SCAN_COUNT" >&2
+  exit 1
+fi
+perl -pe "$SCAN_PROG" <"$CORPUS" >"$SCAN_SCRUBBED"
+if ! diff -u "$CORPUS" "$SCAN_SCRUBBED"; then
+  echo "scrubber: PARITY REGRESSION — pre-commit-scan.sh regex fired on clean corpus" >&2
+  exit 1
+fi
+echo "scrubber: pre-commit-scan.sh parity verified ($SCAN_COUNT patterns) ✓"
+
 if diff -u "$CORPUS" "$SCRUBBED"; then
   echo "scrubber: clean corpus survived untouched ✓"
   exit 0

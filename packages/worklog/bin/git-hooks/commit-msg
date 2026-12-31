@@ -27,6 +27,18 @@ MSG_FILE="$1"
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Resolve SKILL_BIN through symlinks so slug.sh is found in data vaults
+# (same pattern as pre-commit/post-commit).
+SELF="$0"
+while [[ -L "$SELF" ]]; do
+  link="$(readlink "$SELF")"
+  case "$link" in
+    /*) SELF="$link" ;;
+    *)  SELF="$(dirname "$SELF")/$link" ;;
+  esac
+done
+SKILL_BIN="$(cd "$(dirname "$SELF")/.." && pwd)"
+
 # Pull all Worklog-Slug + Worklog-Status trailers via git interpret-trailers.
 # Multiple trailers possible (e.g. batch commits — see worklog-checkpoint-batch).
 SLUGS="$(git interpret-trailers --parse <"$MSG_FILE" 2>/dev/null \
@@ -69,8 +81,8 @@ while IFS= read -r slug; do
   if ! compgen -G "people/*/active/$slug.md" >/dev/null 2>&1 \
      && ! compgen -G "people/*/archive/$slug.md" >/dev/null 2>&1; then
     echo "commit-msg: Worklog-Slug: '$slug' does not resolve to people/*/{active,archive}/$slug.md" >&2
-    if [[ -x bin/slug.sh ]]; then
-      suggest="$(bin/slug.sh "$slug" 2>/dev/null || true)"
+    if [[ -x "$SKILL_BIN/slug.sh" ]]; then
+      suggest="$("$SKILL_BIN/slug.sh" "$slug" 2>/dev/null || true)"
       [[ -n "$suggest" && "$suggest" != "$slug" ]] && \
         echo "commit-msg:   Did you mean '$suggest'?" >&2
     fi
@@ -108,7 +120,7 @@ while IFS=$'\t' read -r slug trailer_status; do
   if [[ -n "$fm_status" && "$fm_status" != "$trailer_status" ]]; then
     {
       echo "commit-msg: trailer Worklog-Status: $trailer_status does not match frontmatter status: $fm_status for slug '$slug'"
-      echo "commit-msg:   align with: bin/checkpoint.sh $slug --status=$trailer_status"
+      echo "commit-msg:   align with: worklog checkpoint $slug --status=$trailer_status"
       echo "commit-msg:   or remove the trailer from this commit message."
     } >&2
     exit 1
