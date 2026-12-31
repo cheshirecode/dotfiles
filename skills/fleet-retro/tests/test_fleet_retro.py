@@ -194,6 +194,75 @@ class TestPrioritiseMode(unittest.TestCase):
             self.assertEqual(payload["count"], 2)
             self.assertEqual(payload["items"][0]["tier"], "blocker/bug")
             self.assertEqual(payload["items"][1]["tier"], "doc")
+            for item in payload["items"]:
+                self.assertIn("owner_only", item)
+                self.assertIn("target_paths", item)
+                self.assertIn("auto_eligible", item)
+
+    def test_auto_dispatch_schema_owner_and_paths_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            todo = root / "TODO.md"
+            todo.write_text(
+                "\n".join([
+                    "- [ ] **[owner] Approve rollout** — touches `packages/fleet/internal/cli/cli.go:42` (owner-only decision).",
+                    "- [ ] **[fix] Patch nextName** in `packages/fleet/internal/cli/cli.go:4503` and `./skills/fleet-retro/`.",
+                    "- [ ] **[guard] Check hygiene** — run `lessonscan.py` and avoid `fleet/<name>` collisions.",
+                    "- [ ] **[doc] Clarify `usageGet`** in packages/fleet/internal/cli/cli.go:2246-2260.",
+                ]),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "prioritise", "--root", str(root), "--todo", "TODO.md", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertEqual(payload["count"], 4)
+
+            required_keys = {"owner_only", "target_paths", "auto_eligible"}
+            for item in payload["items"]:
+                self.assertTrue(required_keys.issubset(item.keys()), msg=f"missing keys in {item}")
+
+            by_tag = {item["tag"]: item for item in payload["items"]}
+
+            # Owner-only item: owner_only=True, auto_eligible=False even with an explicit path.
+            owner = by_tag["owner"]
+            self.assertIs(owner["owner_only"], True)
+            self.assertEqual(owner["target_paths"], ["packages/fleet/internal/cli/cli.go"])
+            self.assertIs(owner["auto_eligible"], False)
+
+            # Mechanical item with explicit backticked paths (line suffix and ./ + trailing / normalized).
+            fix = by_tag["fix"]
+            self.assertIs(fix["owner_only"], False)
+            self.assertEqual(fix["target_paths"], ["packages/fleet/internal/cli/cli.go", "skills/fleet-retro"])
+            self.assertIs(fix["auto_eligible"], True)
+
+            # Item with no explicit repo-relative path (bare filename and branch glob ignored): fail-closed.
+            guard = by_tag["guard"]
+            self.assertIs(guard["owner_only"], False)
+            self.assertEqual(guard["target_paths"], [])
+            self.assertIs(guard["auto_eligible"], False)
+
+            # Doc item with unbackticked explicit repo path and line range.
+            doc = by_tag["doc"]
+            self.assertIs(doc["owner_only"], False)
+            self.assertEqual(doc["target_paths"], ["packages/fleet/internal/cli/cli.go"])
+            self.assertIs(doc["auto_eligible"], True)
+
+            # Unknown category fails closed for both owner_only and auto_eligible.
+            self.assertIs(fleet_retro.is_owner_only("unknown", "", "plain text"), True)
+            self.assertIs(
+                fleet_retro.compute_auto_eligible("unknown", False, ["packages/fleet/internal/cli/cli.go"]),
+                False,
+            )
+
+            # Markdown output surfaces owner_only, auto_eligible, and target_paths.
+            md = fleet_retro.format_prioritise_markdown(payload)
+            self.assertIn("| Owner | Auto | Target Paths |", md)
+            self.assertIn("`packages/fleet/internal/cli/cli.go`", md)
 
 
 if __name__ == "__main__":

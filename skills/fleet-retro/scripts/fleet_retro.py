@@ -19,7 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -424,6 +424,9 @@ class ActionItem:
     text: str
     citation: str
     reason: str
+    owner_only: bool = True
+    target_paths: list[str] = field(default_factory=list)
+    auto_eligible: bool = False
 
 
 _CHECKBOX_OPEN_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s+(.+)$")
@@ -433,6 +436,90 @@ _NUMBERED_ITEM_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$")
 _BULLET_ITEM_RE = re.compile(r"^\s*[-*]\s+(?!\[[xX]\])(.+)$")
 _LEADING_TAG_RE = re.compile(r"^\*{0,2}\[([^\]]+)\]\s*")
 _BOLD_CLEAN_RE = re.compile(r"\*\*([^*]+)\*\*")
+_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+_UNQUOTED_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_./:-])(\.?\.?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.:#-]+)+)")
+_LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L\d+)?)$")
+_BAD_PATH_CHARS_RE = re.compile(r"[\s<>*?|=()\[\]{}@\"']")
+_KNOWN_EXT_RE = re.compile(r"\.(?:go|py|sh|md|json|ya?ml|toml|txt|ts|tsx|js|jsx|cfg|ini|rs|c|h)$", re.IGNORECASE)
+_KNOWN_REPO_ROOTS = ("packages/", "skills/", "bin/", "docs/", "tests/", "templates/", "scripts/")
+_OWNER_TAGS = frozenset({"owner", "owner-only", "human"})
+_OWNER_MARKERS = (
+    "owner-only",
+    "owner decision",
+    "owner approval",
+    "human approval",
+    "manual approval",
+    "owner action",
+    "owner required",
+)
+_AUTO_ELIGIBLE_CATEGORIES = frozenset({"mechanical", "skill", "doc"})
+
+
+def _normalize_target_path(raw: str) -> str | None:
+    """Return a normalized repo-relative path or None if not an explicit repo path."""
+    token = raw.strip().rstrip(".,;:()[]")
+    if not token:
+        return None
+    if _BAD_PATH_CHARS_RE.search(token):
+        return None
+    if "://" in token or token.startswith(("/", "~", "-", "mailto:", "file:")):
+        return None
+    if token.startswith("fleet/"):
+        return None
+
+    had_trailing_slash = token.endswith("/")
+    cleaned = _LINE_SUFFIX_RE.sub("", token)
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip("/")
+    if not cleaned or "/" not in cleaned:
+        return None
+
+    parts = cleaned.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+
+    has_known_ext = bool(_KNOWN_EXT_RE.search(parts[-1]))
+    has_known_root = cleaned.startswith(_KNOWN_REPO_ROOTS)
+    if not (has_known_ext or had_trailing_slash or has_known_root):
+        return None
+    return cleaned
+
+
+def extract_target_paths(text: str) -> list[str]:
+    """Extract normalized repo-relative paths explicitly cited on an item line.
+
+    Returns [] when no explicit repo-relative path is present (never guesses).
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        norm = _normalize_target_path(candidate)
+        if norm and norm not in seen:
+            seen.add(norm)
+            found.append(norm)
+
+    for m in _BACKTICK_SPAN_RE.finditer(text):
+        _add(m.group(1))
+    stripped = _BACKTICK_SPAN_RE.sub(" ", text)
+    for m in _UNQUOTED_TOKEN_RE.finditer(stripped):
+        _add(m.group(1))
+    return found
+
+
+def is_owner_only(category: str, tag: str, text: str) -> bool:
+    """Return True when item is owner-only or category is unknown (fail-closed)."""
+    if category == "owner" or category not in _AUTO_ELIGIBLE_CATEGORIES:
+        return True
+    tag_low = tag.strip().lower()
+    low = text.lower()
+    return tag_low in _OWNER_TAGS or any(m in low for m in _OWNER_MARKERS)
+
+
+def compute_auto_eligible(category: str, owner_only: bool, target_paths: list[str]) -> bool:
+    """Fail-closed eligibility: true only for non-owner known categories with explicit target_paths."""
+    return (not owner_only) and bool(target_paths) and (category in _AUTO_ELIGIBLE_CATEGORIES)
 
 
 def _extract_tag(raw: str) -> tuple[str, str]:
@@ -457,8 +544,7 @@ def classify_and_score(tag: str, text: str) -> tuple[str, str, int, str]:
     tag_low = tag.lower()
 
     # Owner-only items always classify as owner and sort last (or excluded).
-    owner_markers = ("owner-only", "owner decision", "owner approval", "human approval", "manual approval")
-    if tag_low in ("owner", "owner-only", "human") or any(m in low for m in owner_markers):
+    if tag_low in _OWNER_TAGS or any(m in low for m in _OWNER_MARKERS):
         reason = f"tag=[{tag_low}]" if tag_low else "owner-only marker"
         return "owner", "owner", 10, reason
 
@@ -554,19 +640,27 @@ def prioritise_items(
     # Sort descending by score, then deterministically by (file, line_no, text).
     raw_items.sort(key=lambda r: (-r[6], r[0], r[1], r[3]))
 
-    return [
-        ActionItem(
-            rank=i,
-            tier=r[5],
-            score=r[6],
-            category=r[4],
-            tag=r[2],
-            text=r[3],
-            citation=f"{r[0]}:{r[1]}",
-            reason=r[7],
+    items: list[ActionItem] = []
+    for i, r in enumerate(raw_items, start=1):
+        owner_only = is_owner_only(r[4], r[2], r[3])
+        target_paths = extract_target_paths(r[3])
+        auto_eligible = compute_auto_eligible(r[4], owner_only, target_paths)
+        items.append(
+            ActionItem(
+                rank=i,
+                tier=r[5],
+                score=r[6],
+                category=r[4],
+                tag=r[2],
+                text=r[3],
+                citation=f"{r[0]}:{r[1]}",
+                reason=r[7],
+                owner_only=owner_only,
+                target_paths=target_paths,
+                auto_eligible=auto_eligible,
+            )
         )
-        for i, r in enumerate(raw_items, start=1)
-    ]
+    return items
 
 
 def run_prioritise(args: argparse.Namespace) -> dict:
@@ -603,15 +697,18 @@ def format_prioritise_markdown(result: dict) -> str:
         "",
         f"Rule: `{result['rule']}` ({result['count']} item(s))",
         "",
-        "| # | Score | Tier | Category | Item | Citation | Reason |",
-        "| --- | ---: | --- | --- | --- | --- | --- |",
+        "| # | Score | Tier | Category | Owner | Auto | Target Paths | Item | Citation | Reason |",
+        "| --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for it in result["items"]:
         summary = it["text"].replace("|", "\\|")
         if len(summary) > 96:
             summary = summary[:93] + "..."
+        targets = ", ".join(f"`{p}`" for p in it["target_paths"]) if it["target_paths"] else "-"
         lines.append(
-            f"| {it['rank']} | {it['score']} | {it['tier']} | {it['category']} | {summary} | `{it['citation']}` | {it['reason']} |"
+            f"| {it['rank']} | {it['score']} | {it['tier']} | {it['category']} "
+            f"| {str(it['owner_only']).lower()} | {str(it['auto_eligible']).lower()} "
+            f"| {targets} | {summary} | `{it['citation']}` | {it['reason']} |"
         )
     if result.get("missing_sources"):
         lines.append("")
