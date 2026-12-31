@@ -276,7 +276,7 @@ func printUsage(w io.Writer) {
                                   backend, and reason with strictly zero LLM
                                   calls (ADR-0025); same path as agent-exec
                                   --lane, printed instead of launched
-  station serve|start|stop|reload|status [--json]
+  station serve|start|stop|reload|restart|status [--json]
                                  Manage the dumb Unix-socket mail & discovery daemon
   mail send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--allow-long] [--json]
                                  Send durable async mail to a lineage/name/address
@@ -4766,7 +4766,7 @@ func quotaLoopEnabled(getenv func(string) string) bool {
 
 func cmdStation(ctx context.Context, args []string, deps Deps) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|reload|status [--json]")
+		_, _ = fmt.Fprintln(deps.Stderr, "fleet: station: usage: fleet station serve|start|stop|reload|restart|status [--json]")
 		return 2
 	}
 	if args[0] == "-h" || args[0] == "--help" {
@@ -4899,30 +4899,94 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		return 0
 
 	case "reload":
-		exe, err := resolveStationExecutable(deps)
-		if err != nil {
-			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: locate executable: %v\n", err)
+		cfgPath := config.ConfigFile(deps.Getenv)
+		if _, err := config.Load(cfgPath); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: invalid config %s: %v\n", cfgPath, err)
 			return 1
 		}
 		rc, err := withStationReloadLock(pidPath, func() int {
-			if _, err := stationStopDaemon(ctx, "reload", sockPath, pidPath, deps); err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+			client := station.NewClient(sockPath)
+			h, err := client.Health(ctx)
+			if err != nil {
+				if errors.Is(err, station.ErrUnavailable) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: station is not running (run fleet station start)\n")
+					return 1
+				}
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: health check: %v\n", err)
 				return 1
 			}
-			h, _, err := stationStartDaemon(ctx, "reload", exe, sockPath, pidPath, deps)
+			cliBuildID := strings.TrimSpace(BuildID)
+			if cliBuildID == "" {
+				cliBuildID = "dev"
+			}
+			stationBuildID := strings.TrimSpace(h.BuildID)
+			buildMismatch := stationBuildID != cliBuildID
+			if buildMismatch {
+				if stationBuildID == "" {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: warning: running station omitted build_id (cli=%s); run fleet station restart to upgrade\n", cliBuildID)
+				} else {
+					_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: warning: build_id mismatch (cli=%s, station=%s); run fleet station restart to upgrade\n", cliBuildID, stationBuildID)
+				}
+			}
+			resp, err := client.Reload(ctx)
 			if err != nil {
-				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v (if running an older station, run fleet station restart)\n", err)
 				return 1
+			}
+			if resp.RestartRequired && resp.RestartReason != "" {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: warning: %s\n", resp.RestartReason)
 			}
 			if jsonOut {
-				_ = json.NewEncoder(deps.Stdout).Encode(h)
+				_ = json.NewEncoder(deps.Stdout).Encode(resp)
 			} else {
-				_, _ = fmt.Fprintf(deps.Stdout, "station reloaded (pid %d, socket %s)\n", h.PID, h.Socket)
+				_, _ = fmt.Fprintf(deps.Stdout, "station reloaded (pid %d, socket %s)\n", resp.PID, h.Socket)
 			}
 			return 0
 		})
 		if err != nil {
 			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station reload: %v\n", err)
+			return 1
+		}
+		return rc
+
+	case "restart":
+		cfgPath := config.ConfigFile(deps.Getenv)
+		if _, err := config.Load(cfgPath); err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: invalid config %s: %v\n", cfgPath, err)
+			return 1
+		}
+		exe, err := resolveStationExecutable(deps)
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: locate executable: %v\n", err)
+			return 1
+		}
+		rc, err := withStationReloadLock(pidPath, func() int {
+			if _, err := stationStopDaemon(ctx, "restart", sockPath, pidPath, deps); err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: %v\n", err)
+				return 1
+			}
+			h, _, err := stationStartDaemon(ctx, "restart", exe, sockPath, pidPath, deps)
+			if err != nil {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: %v\n", err)
+				return 1
+			}
+			cliBuildID := strings.TrimSpace(BuildID)
+			if cliBuildID == "" {
+				cliBuildID = "dev"
+			}
+			stationBuildID := strings.TrimSpace(h.BuildID)
+			if stationBuildID != "" && stationBuildID != cliBuildID {
+				_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: warning: build_id mismatch after restart (cli=%s, station=%s)\n", cliBuildID, stationBuildID)
+			}
+			if jsonOut {
+				_ = json.NewEncoder(deps.Stdout).Encode(h)
+			} else {
+				_, _ = fmt.Fprintf(deps.Stdout, "station restarted (pid %d, build_id %s, socket %s)\n", h.PID, stationBuildID, h.Socket)
+			}
+			return 0
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(deps.Stderr, "fleet: station restart: %v\n", err)
 			return 1
 		}
 		return rc
@@ -4951,7 +5015,7 @@ func cmdStation(ctx context.Context, args []string, deps Deps) int {
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station: unknown subcommand %q (expected serve|start|stop|reload|status)\n", sub)
+		_, _ = fmt.Fprintf(deps.Stderr, "fleet: station: unknown subcommand %q (expected serve|start|stop|reload|restart|status)\n", sub)
 		return 2
 	}
 }

@@ -267,6 +267,24 @@ type HealthResponse struct {
 	BuildID       string `json:"build_id"`
 }
 
+// ReloadResponse is returned by POST /reload.
+type ReloadResponse struct {
+	SchemaVersion   int    `json:"schema_version"`
+	OK              bool   `json:"ok"`
+	PID             int    `json:"pid"`
+	BuildID         string `json:"build_id"`
+	ConfigPath      string `json:"config_path,omitempty"`
+	AutoRespawn     bool   `json:"auto_respawn"`
+	RespawnTokens   int    `json:"respawn_tokens"`
+	RespawnTurns    int    `json:"respawn_turns"`
+	RespawnSteps    int    `json:"respawn_steps"`
+	CheckInterval   string `json:"respawn_check_interval"`
+	IdleGrace       string `json:"respawn_idle_grace"`
+	IdleCloseGrace  string `json:"idle_close_grace"`
+	RestartRequired bool   `json:"restart_required,omitempty"`
+	RestartReason   string `json:"restart_reason,omitempty"`
+}
+
 // PeersResponse is returned by GET /peers.
 type PeersResponse struct {
 	SchemaVersion int    `json:"schema_version"`
@@ -904,6 +922,9 @@ type Server struct {
 	// and internal station mail appends so pending mail enters the coalesce window
 	// without waiting for flushInterval.
 	notifyCh chan struct{}
+	// budgetReloadCh wakes the budget loop when ReloadConfig changes budgetInterval.
+	budgetReloadCh   chan struct{}
+	budgetLoopActive bool
 	// maxCoalesceHold caps burst coalescing from first pending arrival; non-positive
 	// defaults to DefaultMaxCoalesceHold.
 	maxCoalesceHold time.Duration
@@ -1041,6 +1062,7 @@ func NewServer(cfg ServerConfig) *Server {
 		quotaCycleFunc:     quotaCycleFunc,
 		handbackPreflight:  handbackPreflight,
 		notifyCh:           make(chan struct{}, 1),
+		budgetReloadCh:     make(chan struct{}, 1),
 	}
 	s.loadRespawnStatesLocked()
 	s.quotaMu.Lock()
@@ -1501,6 +1523,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("POST /reload", s.handleReload)
 	s.mux.HandleFunc("GET /peers", s.handlePeers)
 	s.mux.HandleFunc("GET /budgets", s.handleBudgets)
 	s.mux.HandleFunc("GET /quota", s.handleQuota)
@@ -1725,18 +1748,43 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.runFlushLoop(ctx)
 	}()
 
-	if s.autoRespawn {
+	s.budgetMu.Lock()
+	startBudgetLoop := s.autoRespawn
+	interval := s.budgetInterval
+	if startBudgetLoop {
+		s.budgetLoopActive = true
+	}
+	s.budgetMu.Unlock()
+	if startBudgetLoop {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ticker := time.NewTicker(s.budgetInterval)
+			defer func() {
+				s.budgetMu.Lock()
+				s.budgetLoopActive = false
+				s.budgetMu.Unlock()
+			}()
+			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
+				case <-s.budgetReloadCh:
+					s.budgetMu.Lock()
+					nextInterval := s.budgetInterval
+					s.budgetMu.Unlock()
+					if nextInterval > 0 && nextInterval != interval {
+						interval = nextInterval
+						ticker.Reset(interval)
+					}
 				case <-ticker.C:
-					_ = s.CheckBudgets(ctx)
+					s.budgetMu.Lock()
+					enabled := s.autoRespawn
+					s.budgetMu.Unlock()
+					if enabled {
+						_ = s.CheckBudgets(ctx)
+					}
 				}
 			}
 		}()
@@ -1912,7 +1960,10 @@ func (s *Server) collectBudgetsFromSnapshot(ctx context.Context, ts *tickSnapsho
 			continue
 		}
 		status := peerStatus(detail)
-		res := telemetry.ProbeTerminal(ctx, s.hc, detail, s.respawnCaps, s.getenv)
+		s.budgetMu.Lock()
+		caps := s.respawnCaps
+		s.budgetMu.Unlock()
+		res := telemetry.ProbeTerminal(ctx, s.hc, detail, caps, s.getenv)
 		key := respawnKey(detail.Labels["fleet.lineage"], detail.Address, detail.Name)
 		s.budgetMu.Lock()
 		st := s.respawnStates[key]
@@ -2161,6 +2212,7 @@ func (s *Server) evaluateIdleCloseWithSnapshot(ctx context.Context, snap BudgetS
 	leased := st.BusyUntil != nil && now.Before(*st.BusyUntil)
 	backedOff := st.CloseBackoffUntil != nil && now.Before(*st.CloseBackoffUntil)
 	ready := st.ReadyToClose
+	idleCloseGrace := s.idleCloseGrace
 	s.budgetMu.Unlock()
 
 	if leased || backedOff || !idle {
@@ -2169,7 +2221,7 @@ func (s *Server) evaluateIdleCloseWithSnapshot(ctx context.Context, snap BudgetS
 
 	// (a) explicit idle status held past grace; ready_to_close bypasses the
 	// grace wait only, never gate (b)-(f).
-	if !ready && now.Sub(idleSince) < s.idleCloseGrace {
+	if !ready && now.Sub(idleSince) < idleCloseGrace {
 		return
 	}
 
@@ -2206,7 +2258,7 @@ func (s *Server) evaluateIdleCloseWithSnapshot(ctx context.Context, snap BudgetS
 
 	// ready_to_close bypasses the post-advisory dwell; otherwise wait one more
 	// grace period so the session has a guaranteed chance to run fleet busy.
-	if !ready && now.Sub(warned) < s.idleCloseGrace {
+	if !ready && now.Sub(warned) < idleCloseGrace {
 		return
 	}
 
@@ -3165,6 +3217,80 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ReloadConfig validates cfgPath before atomically applying runtime config
+// settings without closing the Unix socket or dropping live peers.
+func (s *Server) ReloadConfig(cfgPath string) (ReloadResponse, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return ReloadResponse{}, fmt.Errorf("station: reload config: %w", err)
+	}
+	return s.applyConfig(cfg, cfgPath), nil
+}
+
+func (s *Server) applyConfig(cfg *config.Config, cfgPath string) ReloadResponse {
+	caps := telemetry.Caps{
+		Tokens: cfg.RespawnTokens(),
+		Turns:  cfg.RespawnTurns(),
+		Steps:  cfg.RespawnSteps(),
+	}
+	autoRespawn := cfg.AutoRespawn()
+	checkInterval := cfg.RespawnCheckInterval()
+	idleGrace := cfg.RespawnIdleGrace()
+	idleCloseGrace := cfg.IdleCloseGrace()
+
+	s.budgetMu.Lock()
+	prevAutoRespawn := s.autoRespawn
+	prevInterval := s.budgetInterval
+	s.autoRespawn = autoRespawn
+	s.respawnCaps = caps
+	s.budgetInterval = checkInterval
+	s.idleGrace = idleGrace
+	s.idleCloseGrace = idleCloseGrace
+	loopActive := s.budgetLoopActive
+	s.budgetMu.Unlock()
+
+	if loopActive && checkInterval != prevInterval {
+		select {
+		case s.budgetReloadCh <- struct{}{}:
+		default:
+		}
+	}
+
+	resp := ReloadResponse{
+		SchemaVersion:  SchemaVersion,
+		OK:             true,
+		PID:            os.Getpid(),
+		BuildID:        BuildID,
+		ConfigPath:     cfgPath,
+		AutoRespawn:    autoRespawn,
+		RespawnTokens:  caps.Tokens,
+		RespawnTurns:   caps.Turns,
+		RespawnSteps:   caps.Steps,
+		CheckInterval:  checkInterval.String(),
+		IdleGrace:      idleGrace.String(),
+		IdleCloseGrace: idleCloseGrace.String(),
+	}
+	if autoRespawn && !prevAutoRespawn && !loopActive {
+		resp.RestartRequired = true
+		resp.RestartReason = "auto_respawn loop was not started; run fleet station restart"
+	}
+	return resp
+}
+
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	cfgPath := config.ConfigFile(s.getenv)
+	resp, err := s.ReloadConfig(cfgPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"schema_version": SchemaVersion,
+			"ok":             false,
+			"error":          err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	if s.hc == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hc client not configured"})
@@ -4028,6 +4154,19 @@ func (c *Client) NotifyMail(ctx context.Context) error {
 		return err
 	}
 	return CheckSchemaVersion(resp.SchemaVersion)
+}
+
+// Reload posts to POST /reload to validate and apply station config in place
+// without dropping the Unix socket or live peers.
+func (c *Client) Reload(ctx context.Context) (ReloadResponse, error) {
+	var resp ReloadResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/reload", nil, &resp); err != nil {
+		return ReloadResponse{}, err
+	}
+	if err := CheckSchemaVersion(resp.SchemaVersion); err != nil {
+		return ReloadResponse{}, err
+	}
+	return resp, nil
 }
 
 // connRefusedBackoffs defines bounded retries for transient ECONNREFUSED

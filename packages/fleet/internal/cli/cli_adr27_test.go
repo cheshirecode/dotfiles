@@ -180,7 +180,7 @@ srv.serve_forever()
 
 	done := make(chan int, 1)
 	go func() {
-		done <- Run(context.Background(), []string{"station", "reload", "--json"}, deps)
+		done <- Run(context.Background(), []string{"station", "restart", "--json"}, deps)
 	}()
 
 	// While we hold station-reload.lock, reload must block before spawning daemon.

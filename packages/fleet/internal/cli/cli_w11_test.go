@@ -256,12 +256,12 @@ func TestCmdStationReload(t *testing.T) {
 		if rc := Run(context.Background(), []string{"--help"}, deps); rc != 0 {
 			t.Fatalf("--help rc=%d", rc)
 		}
-		if !strings.Contains(stdout.String(), "station serve|start|stop|reload|status") {
-			t.Fatalf("usage missing reload: %s", stdout.String())
+		if !strings.Contains(stdout.String(), "station serve|start|stop|reload|restart|status") {
+			t.Fatalf("usage missing reload/restart: %s", stdout.String())
 		}
 	})
 
-	t.Run("reload stops existing and starts from LookPath fleet", func(t *testing.T) {
+	t.Run("restart stops existing and starts from LookPath fleet", func(t *testing.T) {
 		dir, err := os.MkdirTemp("", "fl-reload-*")
 		if err != nil {
 			t.Fatalf("MkdirTemp: %v", err)
@@ -330,10 +330,10 @@ srv.serve_forever()
 			return "/usr/bin/" + name, nil
 		}
 
-		// First reload (stopped -> started).
-		rc := Run(context.Background(), []string{"station", "reload", "--json"}, deps)
+		// First restart (stopped -> started).
+		rc := Run(context.Background(), []string{"station", "restart", "--json"}, deps)
 		if rc != 0 {
-			t.Fatalf("first reload rc=%d (stderr=%q)", rc, stderr.String())
+			t.Fatalf("first restart rc=%d (stderr=%q)", rc, stderr.String())
 		}
 		var h1 struct {
 			OK  bool `json:"ok"`
@@ -351,12 +351,12 @@ srv.serve_forever()
 			_ = Run(context.Background(), []string{"station", "stop"}, deps)
 		})
 
-		// Second reload (running -> stopped -> restarted with new PID).
+		// Second restart (running -> stopped -> restarted with new PID).
 		stdout.Reset()
 		stderr.Reset()
-		rc = Run(context.Background(), []string{"station", "reload", "--json"}, deps)
+		rc = Run(context.Background(), []string{"station", "restart", "--json"}, deps)
 		if rc != 0 {
-			t.Fatalf("second reload rc=%d (stderr=%q)", rc, stderr.String())
+			t.Fatalf("second restart rc=%d (stderr=%q)", rc, stderr.String())
 		}
 		var h2 struct {
 			OK  bool `json:"ok"`

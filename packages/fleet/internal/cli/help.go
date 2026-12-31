@@ -55,7 +55,7 @@ brief, lineage, worktree, gen-cap, max-tabs, ...).`
 	usageClose = "usage: fleet close [--cascade] NAME"
 	usageGen   = "usage: fleet gen"
 
-	usageStation = "usage: fleet station serve|start|stop|reload|status [--json]"
+	usageStation = "usage: fleet station serve|start|stop|reload|restart|status [--json]"
 
 	usageMail = `usage: fleet mail send|inbox|ack ...
   send <to> <msg...> [--from ID] [--kind K] [--options A,B] [--re ID] [--by ID] [--allow-long] [--deliver-at RFC3339 | --in DURATION] [--json]
