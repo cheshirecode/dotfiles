@@ -3684,12 +3684,7 @@ func (s *Server) providerBudgetHold(ctx context.Context, addr string, now time.T
 		s.quotaMu.Lock()
 		cached := s.quotaSnapshot
 		s.quotaMu.Unlock()
-		if cached == nil {
-			return ""
-		}
-		pb := quota.SnapshotToProviderBudget(*cached)
-		pb.MaxAge = defaultQuotaSnapshotMaxAge
-		snaps = map[string]quota.ProviderBudgetSnapshot{pb.Harness: pb}
+		snaps = s.defaultBudgetSnapshots(ctx, cached, now)
 	}
 	if len(snaps) == 0 {
 		return ""
@@ -3720,8 +3715,7 @@ func (s *Server) budgetSnapshots(ctx context.Context, snap quota.QuotaSnapshot) 
 	if s.budgetSnapsFunc != nil {
 		return s.budgetSnapsFunc(ctx)
 	}
-	pb := quota.SnapshotToProviderBudget(snap)
-	return map[string]quota.ProviderBudgetSnapshot{pb.Harness: pb}
+	return s.defaultBudgetSnapshots(ctx, &snap, s.nowFunc().UTC())
 }
 
 func (s *Server) quotaResponse() QuotaResponse {
