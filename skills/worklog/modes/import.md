@@ -46,13 +46,14 @@ awk -v p="<target>" '
    not, refuse: "not a worklog export artifact".
 
 2. **Resolve this machine's placeholder values.**
-   - `cheshirecode` → `bin/_lib.sh::resolve_ldap`.
-   - `cheshirecode` → `gh repo view --json owner -q .owner.login` on
-     `_worklog` if cloned, else prompt.
-   - `users.noreply.github.com` → from `git config user.email`, else prompt.
-   - `cheshirecode/<repo>` → prompt (list B's actual primary repo(s)).
-   Substitute in-memory before any write. Leftover `<your-*>` in
-   content → flag for manual review, don't write.
+   - `<ldap>` is the destination vault's Worklog namespace.
+   - `<your-org>` is the destination vault's GitHub owner. Read it with
+     `gh repo view --json owner -q .owner.login` in the clone or ask the user.
+   - `<your-domain>` is the destination email domain. Check
+     `git config user.email` in the clone and ask the user if unclear.
+   - `<your-repo>` is a primary code repository. Confirm the value with the user.
+   Substitute these tokens in memory before any write. Flag files with
+   unresolved tokens for manual review and skip writing them.
 
 3. **Check destinations.** Treat artifact `PATH:` values as data.
    Map the `_worklog/` prefix to the chosen vault and accept only
