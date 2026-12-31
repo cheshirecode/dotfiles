@@ -69,3 +69,24 @@ assert isinstance(pr, list) and all(isinstance(n, int) for n in pr), "pr must be
 
 print("frontmatter: round-trip preserved every shape ✓")
 PY
+
+TEMP="$(mktemp -d)"
+trap 'rm -rf "$TEMP"' EXIT
+active="$TEMP/people/tester/active"
+mkdir -p "$active"
+touch "$active/linked-task.md"
+cat > "$active/source-task.md" <<'EOF'
+---
+slug: source-task
+related: [linked-task]
+---
+Plain linked-task. Inline `linked-task`. URL https://example.invalid/?slug=linked-task.
+```text
+linked-task
+```
+EOF
+sed 's/^Plain linked-task\./Plain [[linked-task]]./' "$active/source-task.md" > "$TEMP/expected"
+for pass in 1 2; do
+  WORKLOG_REPO="$TEMP" "$WORKLOG_BIN/auto-slug-link.py" --apply --file="$active/source-task.md"
+  cmp "$TEMP/expected" "$active/source-task.md"
+done

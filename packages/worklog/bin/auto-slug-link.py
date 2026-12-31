@@ -40,6 +40,7 @@ SLUG_PATTERN = re.compile(
   r"(?!\]\])"
 )
 FENCE_RE = re.compile(r"^```")
+PROTECTED_INLINE_RE = re.compile(r"(`[^`\n]*`|[a-z][a-z0-9+.-]*://[^\s<>`]+)", re.IGNORECASE)
 
 
 def resolve_root(single_file: str | None = None) -> pathlib.Path:
@@ -89,12 +90,9 @@ def convert_body(body: str, known: set[str], scope_slug: str | None = None) -> t
     if in_fence:
       out_lines.append(line)
       continue
-    # Walk inline `...` segments, leaving them untouched.
-    parts = re.split(r"(`[^`\n]*`)", line)
-    for i, part in enumerate(parts):
-      if part.startswith("`") and part.endswith("`"):
-        continue  # inline code — leave alone
-
+    # Captured spans are inline code or URL tokens, including query values.
+    parts = PROTECTED_INLINE_RE.split(line)
+    for i in range(0, len(parts), 2):
       def repl(m: re.Match[str]) -> str:
         nonlocal changes
         slug = m.group(1)
@@ -105,7 +103,7 @@ def convert_body(body: str, known: set[str], scope_slug: str | None = None) -> t
         changes += 1
         return f"[[{slug}]]"
 
-      parts[i] = SLUG_PATTERN.sub(repl, part)
+      parts[i] = SLUG_PATTERN.sub(repl, parts[i])
     out_lines.append("".join(parts))
   return "\n".join(out_lines), changes
 
