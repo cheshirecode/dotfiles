@@ -64,6 +64,7 @@ func TestDispatchTableParity(t *testing.T) {
 		"post-rewrite-prompt": true,
 		"pr":                  true,
 		"pre-commit-scan":     true,
+		"python-runtime":      true,
 		"safe-commit-push":    true,
 		"task-guard":          true,
 	}
