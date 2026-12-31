@@ -35,7 +35,7 @@ flowchart TD
 - **Malformed YAML blocking onboarding:** Without `parse_frontmatter_fallback()`, a single broken task file would crash `init-scan.sh` and halt `/worklog init --full`. The fallback keeps onboarding moving while `_lint.py` surfaces the syntax error for repair.
 - **Duplicate proposals for already-shipped tickets:** Linear issues or Notion docs frequently lag behind merged GitHub PRs; checking merged/closed PRs in step 5 prevents proposing duplicate tasks for completed work.
 - **Notion IDs hidden in `external_refs:`:** Because `_init_scan.py` indexes `notion:` frontmatter and `https://www.notion.so/...` URLs directly, storing bare Notion IDs in `external_refs:` causes `init --full` to miss them (enforced as protocol guidance in `references/protocol.md`).
-- **Default `--light` vs explicit `--full`:** `/worklog init` defaults to `--minimal` preamble without external network scans; external Linear/Notion/GitHub scans run only on explicit `/worklog init --full`.
+- **Default `--light` vs explicit `--full`:** Default init uses the light preamble described above. External Linear, Notion, and GitHub scans run only on explicit `/worklog init --full`.
 
 ## Alternatives and consequences
 
