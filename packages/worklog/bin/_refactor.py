@@ -12,9 +12,10 @@ from pathlib import Path
 from yaml import SafeLoader, YAMLError, compose
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
+from _frontmatter import FRONTMATTER_RE
 from _integrity import problems
 from _reconcile_pr import authoritative_prs
-from okf import FRONTMATTER_RE, _parse_frontmatter
+from okf import _parse_frontmatter
 
 
 class Refusal(Exception):
@@ -56,7 +57,7 @@ def fields(node):
 
 def rewrite(text: str, old: str, new: str, *, source: bool = False) -> str:
     match = FRONTMATTER_RE.match(text)
-    end = match.end() if match else 0
+    end = match.start(2) if match else 0
     frontmatter, body = text[:end], text[end:]
     if old in frontmatter:
         raw = match[1]
