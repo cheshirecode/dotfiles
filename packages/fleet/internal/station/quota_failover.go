@@ -28,6 +28,7 @@ type quotaFailoverEnvelope struct {
 	FailedOver    bool                          `json:"failed_over"`
 	Peers         map[string]bool               `json:"peers,omitempty"`
 	Entries       map[string]QuotaFailoverEntry `json:"entries,omitempty"`
+	LastCutoverAt map[string]time.Time          `json:"last_cutover_at,omitempty"`
 	UpdatedAt     time.Time                     `json:"updated_at,omitempty"`
 }
 
@@ -79,6 +80,13 @@ func (s *Server) loadQuotaFailoverLocked() {
 			}
 			s.quotaPeerEntries = entries
 		}
+		if env.LastCutoverAt != nil {
+			last := make(map[string]time.Time, len(env.LastCutoverAt))
+			for k, v := range env.LastCutoverAt {
+				last[k] = v
+			}
+			s.quotaPeerLastCutover = last
+		}
 		return nil
 	})
 	if err != nil {
@@ -108,11 +116,19 @@ func (s *Server) saveQuotaFailoverLocked() error {
 			entries[k] = v
 		}
 	}
+	var lastCutover map[string]time.Time
+	if len(s.quotaPeerLastCutover) > 0 {
+		lastCutover = make(map[string]time.Time, len(s.quotaPeerLastCutover))
+		for k, v := range s.quotaPeerLastCutover {
+			lastCutover[k] = v
+		}
+	}
 	env := quotaFailoverEnvelope{
 		SchemaVersion: &ver,
 		FailedOver:    s.quotaFailedOver,
 		Peers:         peers,
 		Entries:       entries,
+		LastCutoverAt: lastCutover,
 		UpdatedAt:     s.nowFunc().UTC(),
 	}
 	return withPathLock(p, syscall.LOCK_EX, true, func() error {
@@ -155,6 +171,7 @@ func (s *Server) ClearQuotaFailover(lineage string) error {
 		s.quotaFailedOver = false
 		s.quotaPeerFailedOver = map[string]bool{}
 		s.quotaPeerEntries = map[string]QuotaFailoverEntry{}
+		s.quotaPeerLastCutover = map[string]time.Time{}
 		return s.saveQuotaFailoverLocked()
 	}
 	if s.quotaPeerFailedOver != nil {
@@ -162,6 +179,9 @@ func (s *Server) ClearQuotaFailover(lineage string) error {
 	}
 	if s.quotaPeerEntries != nil {
 		delete(s.quotaPeerEntries, lineage)
+	}
+	if s.quotaPeerLastCutover != nil {
+		delete(s.quotaPeerLastCutover, lineage)
 	}
 	any := false
 	for _, v := range s.quotaPeerFailedOver {

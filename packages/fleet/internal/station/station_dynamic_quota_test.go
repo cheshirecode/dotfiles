@@ -98,7 +98,7 @@ func TestCheckQuota_DynamicHarnessOrderSelection(t *testing.T) {
 func TestCheckQuota_ReconcilesLatchAfterRestart(t *testing.T) {
 	t.Parallel()
 
-	t.Run("restart on stand-in in hysteresis band reconciles latch and holds", func(t *testing.T) {
+	t.Run("restart on non-primary harness without latch does not infer failover", func(t *testing.T) {
 		t.Parallel()
 		runner := &fakeRunner{
 			terms: []hc.Terminal{
@@ -129,7 +129,6 @@ func TestCheckQuota_ReconcilesLatchAfterRestart(t *testing.T) {
 				},
 			},
 		})
-		// Simulates a freshly restarted station daemon where the in-memory latch is false.
 		if srv.quotaFailedOver {
 			t.Fatal("precondition: fresh server must start with quotaFailedOver=false")
 		}
@@ -137,15 +136,16 @@ func TestCheckQuota_ReconcilesLatchAfterRestart(t *testing.T) {
 			t.Fatalf("CheckQuota: %v", err)
 		}
 		if len(got) != 0 {
-			t.Fatalf("cycles = %v, want 0 in hysteresis band after restart", got)
+			t.Fatalf("cycles = %v, want 0 without explicit latch", got)
 		}
-		if !srv.quotaFailedOver {
-			t.Fatalf("quotaFailedOver = false, want true (reconciled from live fleet.harness=opencode)")
+		if srv.quotaFailedOver {
+			t.Fatalf("quotaFailedOver = true, want false (must not infer failover solely from live label)")
 		}
 	})
 
-	t.Run("restart on stand-in with quota refilled >15% hands back automatically", func(t *testing.T) {
+	t.Run("restart on stand-in with persisted latch and quota refilled >15% hands back automatically", func(t *testing.T) {
 		t.Parallel()
+		dir := t.TempDir()
 		runner := &fakeRunner{
 			terms: []hc.Terminal{
 				{
@@ -165,7 +165,7 @@ func TestCheckQuota_ReconcilesLatchAfterRestart(t *testing.T) {
 		var got []quotaCycleCall
 		srv := NewServer(ServerConfig{
 			HC:       hc.New(runner),
-			StateDir: t.TempDir(),
+			StateDir: dir,
 			Options: ServerOptions{
 				QuotaFunc: func(ctx context.Context) quota.QuotaSnapshot {
 					return quota.QuotaSnapshot{State: quota.StateOK, GeminiMinFraction: 0.25}
@@ -180,6 +180,14 @@ func TestCheckQuota_ReconcilesLatchAfterRestart(t *testing.T) {
 				},
 			},
 		})
+		if err := srv.SetQuotaFailover("lin-orch", QuotaFailoverEntry{
+			Provider:    "agy-usage",
+			FromHarness: "agy",
+			ToHarness:   "opencode",
+			Reason:      "quota_exhausted",
+		}); err != nil {
+			t.Fatalf("SetQuotaFailover: %v", err)
+		}
 		if err := srv.CheckQuota(context.Background()); err != nil {
 			t.Fatalf("CheckQuota: %v", err)
 		}
