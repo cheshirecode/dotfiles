@@ -1318,6 +1318,7 @@ type newOptions struct {
 	genCap         int
 	maxTabs        int
 	hasMax         bool
+	noQueue        bool
 	jsonOut        bool
 	taskWords      []string
 }
@@ -1461,6 +1462,8 @@ func parseNewArgs(args []string) (newOptions, error) {
 			opts.outlive = true
 		case "--bound", "--die-with-parent":
 			opts.outlive = false
+		case "--no-queue":
+			opts.noQueue = true
 		case "--json":
 			opts.jsonOut = true
 		default:
@@ -1630,18 +1633,22 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 		}
 		childCount := len(liveChildrenOf(ctx, liveTerms, parentAddr, parentLineage, deps))
 		if childCount >= *limits.Children {
-			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: parent has %d live child(ren), reached limits.toml children cap %d\n", childCount, *limits.Children)
-			return 3
+			bucketKey := parentLineage
+			if bucketKey == "" {
+				bucketKey = parentAddr
+			}
+			msg := fmt.Sprintf("new: refused: parent has %d live child(ren), reached limits.toml children cap %d", childCount, *limits.Children)
+			return handleSlotLimitRefusal(deps, opts, childrenBucket(bucketKey), "children", msg, effectiveScope, parentLineage, taskBody)
 		}
 	}
 	if opts.on == "" {
 		if limits.LocalTabs != nil && liveFleetCount >= *limits.LocalTabs {
-			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: live local fleet tabs %d reached limits.toml local_tabs cap %d\n", liveFleetCount, *limits.LocalTabs)
-			return 3
+			msg := fmt.Sprintf("new: refused: live local fleet tabs %d reached limits.toml local_tabs cap %d", liveFleetCount, *limits.LocalTabs)
+			return handleSlotLimitRefusal(deps, opts, localTabsBucket(effectiveScope), "local_tabs", msg, effectiveScope, parentLineage, taskBody)
 		}
 		if budgets.TotalLocalTabs != nil && liveFleetCount >= *budgets.TotalLocalTabs {
-			_, _ = fmt.Fprintf(deps.Stderr, "new: refused: live local fleet tabs %d reached budgets.toml total_local_tabs cap %d\n", liveFleetCount, *budgets.TotalLocalTabs)
-			return 3
+			msg := fmt.Sprintf("new: refused: live local fleet tabs %d reached budgets.toml total_local_tabs cap %d", liveFleetCount, *budgets.TotalLocalTabs)
+			return handleSlotLimitRefusal(deps, opts, localTabsBucket(effectiveScope), "total_local_tabs", msg, effectiveScope, parentLineage, taskBody)
 		}
 		if effectiveScope != "" && len(budgets.Scopes) > 0 {
 			for _, prefix := range scopePrefixes(effectiveScope) {
@@ -1651,8 +1658,8 @@ func cmdNew(ctx context.Context, args []string, deps Deps) int {
 				}
 				scopedCount := countFleetInScope(ctx, liveTerms, prefix, deps)
 				if scopedCount >= capVal {
-					_, _ = fmt.Fprintf(deps.Stderr, "new: refused: scope %q has %d live local fleet tab(s), reached budgets.toml cap %d\n", prefix, scopedCount, capVal)
-					return 3
+					msg := fmt.Sprintf("new: refused: scope %q has %d live local fleet tab(s), reached budgets.toml cap %d", prefix, scopedCount, capVal)
+					return handleSlotLimitRefusal(deps, opts, localTabsBucket(prefix), "scope_budget", msg, prefix, parentLineage, taskBody)
 				}
 			}
 		}
